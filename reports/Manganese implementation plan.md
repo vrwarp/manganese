@@ -21,17 +21,17 @@ It rests on nine research threads. Their notes, with a source for every claim, a
 - **Embedding:** a thin embedder directly on Blink rather than Chromium's content layer. Each tab gets its own renderer, in its own Worker group with its own Wasm memory.
 - **Services:** one separate instance runs Chromium's network service for all tabs.
 - **Host shell:** TypeScript on the page's main thread owns the browser UI, input and presentation.
-- **JavaScript:** V8 through the v8-wasm port if you accept AGPL; otherwise V8's ARM simulator for bring-up, at interpreter-of-an-interpreter speed.
+- **JavaScript:** manganese's own WebAssembly backend for V8, under Chromium's BSD licence. V8's ARM simulator carries bring-up, at interpreter-of-an-interpreter speed, until the backend lands. The AGPL v8-wasm port is ruled out and treated as off-limits source (4.5).
 - **Memory:** wasm32, fixed-size memories, and a tight thread budget.
 - **Network:** Chromium's `net/` and BoringSSL inside Wasm, over a [Wisp](https://github.com/MercuryWorkshop/wisp-protocol) WebSocket relay, so TLS stays end to end.
 - **Pixels:** software rasterization first, presented by WebGL2 texture upload from the page; Skia on WebGL2 later.
-- **Target:** Safari 27.3 on iPadOS 27.3 and later.
+- **Target:** the latest released Safari only, currently 27.3 on iPadOS 27.3. The floor moves up with each release.
 
 **The first month is measurement, not porting.** Phase 0 is four spikes: a device probe page for your iPads, an engine bake-off in Safari, a toolchain skeleton, and a relay smoke test. It ends in a gate that fixes the engine choice and the memory budgets.
 
-**Rough size:** 10–15 months to a usable beta for one lead directing coding agents, with a Mac, an iPad and a Linux build machine. That estimate is weakly grounded: the only data points are shotium (about a week for static rendering on an existing content-free embedder) and a reported $25,000 or so of model usage for Puter's Gecko port.
+**Rough size:** 18–30 months to a beta with usable JavaScript speed, for one lead directing coding agents, with a Mac, an iPad and a Linux build machine. The browser milestones are 10–15 months of that; the V8 backend runs alongside as its own track and is what sets the end date. That estimate is weakly grounded: the only data points are shotium (about a week for static rendering on an existing content-free embedder) and a reported $25,000 or so of model usage for Puter's Gecko port.
 
-**Decisions I need from you** are in section 9. The plan assumes these defaults until you say otherwise: AGPL is acceptable, users bring their own relay, and the minimum is Safari 27.3.
+**Decided:** everything manganese ships is under Chromium's BSD-style licence, so no AGPL code. Users bring their own relay; the project hosts none. Only the latest released Safari is supported, which is 27.3 today. **Still open** (section 9): which iPads you have, and where Chromium gets built.
 
 ## 2. What the research changed
 
@@ -40,7 +40,7 @@ It rests on nine research threads. Their notes, with a source for every claim, a
 | The findings document says | What the research found | What the plan does |
 |---|---|---|
 | Run V8 with `--jitless` (Ignition) | Jitless only stops code generation at run time. The interpreter's dispatch table holds addresses of machine-code builtins that `mksnapshot` generates per CPU; only 558 of about 2,553 builtins are C++. V8 has no portable interpreter and no Wasm target upstream. ([flags](https://chromium.googlesource.com/v8/v8/+/main/src/flags/flag-definitions.h), [interpreter.cc](https://chromium.googlesource.com/v8/v8/+/main/src/interpreter/interpreter.cc), [V8 blog](https://v8.dev/blog/jitless)) | Choose an engine strategy (4.5). |
-| Translating hot bytecode to Wasm modules is a design to build | It has been built. v8-wasm is a V8 port whose builtins are compiled to Wasm at build time and whose Sparkplug, Maglev and TurboFan emit Wasm modules at run time. It keeps V8's frames in linear memory, so garbage collection, deoptimization and stack walking work largely as on other CPUs. It is AGPL-3.0-or-later, single-author, and unproven on Safari. | Integrate rather than invent, subject to your licence decision. |
+| Translating hot bytecode to Wasm modules is a design to build | It has been built once, which proves it can be done. v8-wasm is a V8 port whose builtins are compiled to Wasm at build time and whose Sparkplug, Maglev and TurboFan emit Wasm modules at run time. It keeps V8's frames in linear memory, so garbage collection, deoptimization and stack walking work largely as on other CPUs. It is AGPL-3.0-or-later, single-author, and unproven on Safari. | Build an independent BSD backend; do not read or reuse v8-wasm's code (4.5). |
 | `WebAssembly.compile()` yields native ARM64 code | In Safari 27.3 it yields interpreter metadata. Each function gets machine code only after warm-up: baseline at a count of 150, optimizing at 50,000. Very large functions are never optimized. Optimizing large function bodies can transiently take several GiB ([repro](https://github.com/frankhinek/webkit-wasm-compiler-memory-repro)). ([OptionsList.h at the 27.3 tag](https://raw.githubusercontent.com/WebKit/WebKit/WebKit-7626.1.17/Source/JavaScriptCore/runtime/OptionsList.h)) | Batch generated code, cap function size, retune tier-up thresholds for Safari, and measure in Phase 0. |
 | Drop cold instances and Safari reclaims their code | Reclamation is plausible from the source but unverified. What is certain is that all JIT code in the process shares a fixed 512 MB pool. When it fills, tier-up fails quietly, but the stubs created for every function import of every new module must succeed, and the process crashes if they cannot be allocated. ([ExecutableAllocator.cpp](https://raw.githubusercontent.com/WebKit/WebKit/WebKit-7626.1.17/Source/JavaScriptCore/jit/ExecutableAllocator.cpp)) | Generated modules import as few functions as possible; cap and evict generated code. |
 | iPadOS kills the WebContent process at about 2 GB | That is the iPhone limit. WebKit's source says iPads impose no per-process limit and are bounded by a device-dependent task limit. Data points: "4GB+" on an 8 GB iPad (Apple engineer, 2024) and a kill at 5,120 MiB on an 8 GB iPad Air M3 (third party). Apple does not document the numbers. ([bug 268816](https://bugs.webkit.org/show_bug.cgi?id=268816), [MemoryFootprintMonitor.cpp](https://raw.githubusercontent.com/WebKit/WebKit/main/Source/WebKit/UIProcess/MemoryFootprintMonitor.cpp)) | Keep about 2 GB as the design budget, measure each device, and budget address space as well as bytes (4.3). |
@@ -80,7 +80,7 @@ It rests on nine research threads. Their notes, with a source for every claim, a
 
 - The project is open source and non-commercial.
 - One lead works with coding agents, and has a Mac, at least one iPad, and a persistent Linux build machine.
-- The minimum is Safari 27.3. It is the first release with the `terminate()` fix, multi-memory in the engine, `ImageDecoder`, and upload streams; JSPI arrived in 27.0.
+- Only the latest released Safari is supported: 27.3 today, and the floor moves with each release. 27.3 is the first release with the `terminate()` fix, multi-memory in the engine, `ImageDecoder`, and upload streams; JSPI arrived in 27.0.
 - Desktop Chrome and Safari are used for fast iteration, but the iPad is the acceptance target.
 
 **The bar to beat.** Real Chromium already runs in a tab inside a Wasm Linux virtual machine ([sidebyside](https://github.com/michidk/sidebyside) on [unkernel](https://github.com/pithings/unkernel)). It costs about 2 GiB of memory per browser, about a minute to the first window and hundreds of MiB of download, and its author says "pages are slow". Manganese is worth building only if it lands well under 1 GB per tab, paints in seconds, and downloads tens of MB.
@@ -188,23 +188,33 @@ Starting a Worker is asynchronous and slow (orivon measures 100 ms or more), so 
 
 There is no cheap fourth option. Interpreter-only engines compiled to Wasm measure 40–150× slower than native V8 on compute-heavy code ([benchmark, 2026-12-23](https://00f.net/2026/12/23/the-overhead-of-running-javascript-in-webassembly/)). Binding Blink to Safari's own JavaScript engine does not look plausible either: Blink needs interceptors, cross-origin access checks, microtask control and cross-heap tracing that a host engine reachable only through JavaScript cannot provide.
 
-**Recommendation: A, if AGPL is acceptable.** It converts the largest subproject from "write a compiler backend" into "integrate and validate one". If AGPL is not acceptable, use B to unblock everything else while you either approach v8-wasm's author about licensing or start C. In that case keep implementers away from v8-wasm's source, so that an independent backend stays independent.
+**Decision: B now, C as the product engine.** AGPL is ruled out, so option A is out. B unblocks Blink, bindings and every browser milestone with upstream BSD code. C is a separate track that starts in Phase 0 and replaces B piece by piece.
 
-**What option A must prove on Safari (spike 0.2):**
+**Clean-room rule for C.** Nobody working on the backend, human or agent, reads v8-wasm's or orivon's source or patches, and no session that has read them writes backend code. The design is derived from V8's own ports and documentation. One thing to settle: the research notes in this repository summarize orivon's published design documents and quote a few constants from one v8-wasm header. Those are facts and ideas rather than code, but if you want strict hygiene, delete those passages before backend work starts.
 
-- **It validates.** It relies on tail calls (Safari 18.2), `exnref` exceptions (18.4), typed function tables and three tables.
+**How C is staged**, each stage shippable on its own:
+
+1. **E0, simulator.** V8 in lite mode targeting 32-bit ARM, with its simulator compiled to Wasm. Correct, very slow.
+2. **E1, builtins as Wasm.** A Wasm target for V8's build-time pipeline, so `mksnapshot` emits every bytecode handler and stub as a Wasm function linked into the module. This needs a Wasm assembler, an emitter fed from Turboshaft's machine-level graph, about 80–100 hand-written trampolines, and V8's frames kept in linear memory so the collector and unwinder can walk them. It removes the simulator and should bring speed to roughly native-jitless territory.
+3. **E2, baseline tier.** A Sparkplug-style compiler that turns hot bytecode into Wasm modules at run time. Sparkplug frames match interpreter frames, so no deoptimization is needed.
+4. **E3, optimizing tier.** Maglev or TurboFan output through the same emitter, with deoptimization back to interpreter frames.
+
+Spike 0.2 also tests one shortcut: translating the ARM builtins to Wasm ahead of time. Nobody has published this; if it works it gives an E1-class speedup early for much less work.
+
+**Constraints Safari puts on any Wasm backend:**
+
+- **Features.** Tail calls (Safari 18.2) for handler dispatch, though one 2026 measurement found tail-call dispatch slower than a switch loop in other engines, so measure both.
 - **One exception flavor per module.** Safari rejects a module that mixes legacy and new-style exceptions. Emscripten and Rust both default to legacy, so everything in the build that uses Wasm exceptions at all (`longjmp` support, V8) must be switched to the new format.
 - **Tier-up timing.** New code starts in Safari's interpreter, so V8's own tier-up thresholds need retuning.
-- **Function size.** Generated functions should stay well under Safari's optimization cliff and compile spike; orivon already splits oversized functions.
+- **Function size.** Generated functions should stay well under Safari's optimization cliff and compile spike.
 - **JIT pool behavior**, including the import-stub crash path.
-- **Stack budget.** v8-wasm's constants assume about 944 KB of host stack; WebKit Workers appear to have 512 KB.
-- **Version alignment.** v8-wasm is based on V8 15.4 and orivon moved it to 15.6 (section 5).
+- **Stack budget.** WebKit Workers appear to have 512 KB of stack; count depth and fail with a JavaScript `RangeError` before Safari's limit.
 
-**Guest WebAssembly** is handed to Safari's engine, as the findings document proposes; orivon already does this for modules that use only numeric types. V8's own Wasm interpreter is not available on a 32-bit target.
+**Guest WebAssembly** is handed to Safari's engine, as the findings document proposes. V8's own Wasm interpreter is not available on a 32-bit target.
 
 ### 4.6 Garbage collection
 
-**V8's heap needs nothing special.** It is precise: C++ code holds objects through handles in linear memory, and with option A the JavaScript frames are in linear memory too.
+**V8's heap needs nothing special.** It is precise: C++ code holds objects through handles in linear memory, and JavaScript frames are in linear memory in both the simulator and the planned backend.
 
 **Blink's C++ heap is created with `kNoConservativeStackScan`.** Collections then run only from top-level tasks, when no C++ frames hold pointers. V8 16.2 has explicit support: a major collection that happens with a stack skips the C++ heap and posts a stackless follow-up task.
 
@@ -260,7 +270,7 @@ Whether the pinned V8 has the same support as 16.2 must be checked. If long task
 - **What it sees:** destination host and port, timing and volume. It does not see content, cookies or passwords.
 - **Where it runs:** on a small VM or container, using [epoxy-server](https://github.com/MercuryWorkshop/epoxy-tls) (Rust) or wisp-js. Cloudflare's terms forbid using its services "to provide a virtual private network or other similar proxy services", and Deno Deploy lists forward proxies as unacceptable. Fly.io charges $0.02 per GB of egress in North America and Europe.
 - **Abuse controls:** authentication (Wisp v2 has password and Ed25519 extensions), per-user rate and stream limits, default-deny for private and loopback ranges, port 25 blocked, and a stated logging policy.
-- **Recommended model:** users bring their own relay, with a rate-limited demonstration relay for first-time visitors. That keeps you from operating an open proxy.
+- **Model (decided):** users bring their own relay and the project hosts none, so you never operate a proxy. The deliverables are a one-command relay deployment, a setup screen that takes a relay URL and credential, and clear documentation. The abuse controls above become the relay's shipped defaults.
 
 **Known weaknesses:**
 
@@ -310,8 +320,7 @@ The research did not reach how Flutter, Google Docs or Figma handle text input o
 
 **Which Chromium to pin.** Chrome has shipped a milestone every two weeks since M153; Extended Stable still moves every eight weeks.
 
-- **With engine option A, pin M156.** Its V8 is 15.6 (V8's version number tracks the Chrome milestone), which is the version orivon's patches target, and it is one milestone after shotium's base (155). Both donor patch sets apply with the least rework. M156 is at the end of its Extended Stable life, so this pin trades freshness for a faster start.
-- **With option B, pin M160.** It is the new Extended Stable (branch 8195, V8 16.0) and carries long-term-support dates into September 2027.
+- **Pin M160.** It is the new Extended Stable (branch 8195, V8 16.0) and carries long-term-support dates into September 2027. shotium's BSD patches are based on 155 and need a five-milestone rebase.
 - **Hold the pin through M3.** Then move on the eight-week Extended Stable cadence. Do not chase two-week milestones.
 
 **Toolchain.**
@@ -320,7 +329,8 @@ The research did not reach how Flutter, Google Docs or Figma handle text input o
 - **Later, evaluate Chromium's own clang** through `EM_LLVM_ROOT`, for the clang plugins and cross-language LTO. The libc++ mismatch (Emscripten ships 23.1.3; Chromium expects trunk with its own hardening) is the main open toolchain risk.
 - **Rust:** add `wasm32-unknown-emscripten` to Chromium's Rust configuration and regenerate the crate build files. Chromium builds the standard library from source in-tree, so no new compiler is needed. Build with `panic=abort`.
 - **Uniform flags across C++, Rust and system libraries:** `-pthread`, one exception format, `-msimd128`, no C++ exceptions, and Wasm-based `longjmp` for the few libraries that need it.
-- **V8's snapshot:** with option A, `mksnapshot` itself runs as Wasm at build time and writes the builtins as a Wasm object file that is linked into the module, as orivon does. v8-wasm is built with a WASIX toolchain today, so moving it to Emscripten is part of the integration work.
+- **V8's snapshot:** for the simulator build, start with upstream's ia32-hosted `mksnapshot` and load the ARM builtins as data. For the backend, `mksnapshot` writes builtins as a Wasm object file linked into the module; running `mksnapshot` itself as Wasm under Node guarantees matching layouts.
+- **Licence hygiene:** every dependency in the shipped page must be BSD-compatible. wisp-js and libcurl.js are LGPL, so they are for spikes and the server side only; the in-page Wisp client is written fresh from the CC BY specification. Puter's port is MPL and is a reference, not a source of code.
 - **No dynamic linking.** Emscripten calls it experimental with threads, and LibreOffice's Wasm port concluded "you can't use modules and threads". Generated code is installed by manganese's own loader.
 - **Ship without the name section.** In shotium the function names alone were 44 MiB, larger than the code.
 - **Module splitting is deferred.** Emscripten's `wasm-split` integration is a profile-guided prototype, and each thread compiles the deferred module separately.
@@ -361,17 +371,28 @@ Three workstreams run in parallel from M1: renderer (Blink and V8), services and
 | Spike | What it does | Output |
 |---|---|---|
 | 0.1 Device probe | A static, cross-origin-isolated page you open on each iPad. It measures the items in section 10. | `docs/device-matrix.md` and the probe page |
-| 0.2 Engine bake-off | Build v8-wasm's shell, write the small host that installs generated code, and run it in Safari 27.3 on a Mac and then an iPad: smoke tests, an mjsunit subset, five benchmarks. If AGPL is ruled out, do the same for the ARM-simulator build. | Correctness, slowdown against Safari's own engine, time to tier-up, peak memory, JIT-pool behavior |
+| 0.2 Engine bring-up | Build V8's shell for wasm32 with the ARM simulator and run it in Safari 27.3 on a Mac and then an iPad: smoke tests, an mjsunit subset, five benchmarks. Prototype the backend's riskiest parts in isolation: tail-call versus switch dispatch, run-time module install, and ahead-of-time translation of a handful of ARM builtins. | Correctness, slowdown against Safari's own engine, module-install cost, JIT-pool behavior, a go or no-go on the translation shortcut |
 | 0.3 Toolchain skeleton | Check out the pin, enable the Wasm toolchain and Rust target, and build `base`, `url`, `skia` and `net` with selected unit tests. | Test subsets green in Safari on an iPad; a Skia test draws to a canvas; nightly CI |
 | 0.4 Relay smoke test | Deploy a Wisp server with authentication; from a Worker in Safari on an iPad, make TLS requests through it with an existing client such as libcurl.js. | Throughput, latency, backgrounding and backpressure behavior; server and auth choice |
 
 **Gate G1.** Proceed to M1 when all three hold:
 
-1. An engine option validates and passes the smoke tests in Safari on the iPad.
+1. The simulator build passes the smoke tests in Safari on the iPad.
 2. The device matrix shows at least 1.5 GB of usable footprint and at least three coexisting 512 MiB shared memories on the target iPad.
 3. Worker stack depth is workable, with or without a JSPI stack hop.
 
-If the chosen engine fails the first test, fall back to its builtins-only mode or to option B, and accept interpreter speed through M3 while deciding. If the second or third fails, the scope has to shrink before any porting starts.
+If the second or third fails, the scope has to shrink before any porting starts.
+
+### Engine track (parallel to M1–M6)
+
+| Stage | Delivers | Exit criteria | Rough size |
+|---|---|---|---|
+| **E0** | Simulator build integrated in the renderer | Blink's bindings run; mjsunit subset passes | Part of M1–M2 |
+| **E1** | Builtins and bytecode handlers as Wasm | test262 and mjsunit at parity with the simulator build; at least 10× faster than E0 | 6–10 months |
+| **E2** | Baseline tier at run time | Same suites with the tier forced on; measurable gain on Speedometer 3 | 3–5 months |
+| **E3** | Optimizing tier with deoptimization | Same suites under stress modes; M5's speed target met | 6–12 months |
+
+M1–M4 ship on E0. M5's speed target needs at least E1, and "fast enough" in any real sense needs E2.
 
 ### Milestones
 
@@ -414,18 +435,19 @@ These are opening positions for a target iPad, to be replaced by measured values
 | **No stack scanning for Oilpan.** A long task cannot free DOM memory. | M2 soak | Budget headroom; break up work where the embedder controls it; `--spill-pointers` as a fallback. |
 | **Toolchain.** The libc++ mismatch, Rust on Emscripten, and Emscripten's thread runtime (an audit in December 2026 found 64 of 105 new thread tests failing). | Spike 0.3 | Follow shotium's working recipe first; keep a small set of long-lived threads. |
 | **Rebase treadmill.** Upstream moves every two weeks and does not keep unusual configurations green; the tvOS port "has been broken frequently". | First rebase after M3 | Pin Extended Stable; keep patches small and platform code in the overlay; own CI from Phase 0. |
-| **Dependence on v8-wasm.** One author; its host with code install is unreleased. | Spike 0.2 | Decide at G1 with data; keep option B buildable as an escape hatch. |
-| **Licence.** AGPL covers the shipped renderer as a whole and obliges you to offer source to users. | Now | Decide before spike 0.2 (section 9). |
-| **Relay.** Abuse, cost, hosting terms, IP reputation. | Spike 0.4; M3 | Bring-your-own relay by default; authentication and quotas; egress filtering. |
+| **The V8 backend is a compiler project.** It is the largest single item and must track V8's fast-moving internals at every rebase. | E1 slipping past M4 | Stage it (E0–E3); keep the simulator as a permanent fallback and test oracle; hook in at Turboshaft's machine level, the most stable seam. |
+| **Slow JavaScript for a long time.** Until E1, script-heavy sites are close to unusable. | M2 | Set expectations; prioritize E1; test the translation shortcut in 0.2. |
+| **Licence contamination.** An AGPL V8 port exists and is easy to stumble into. | Now | The clean-room rule in 4.5; a dependency licence check in CI. |
+| **Relay setup is a barrier.** Every user must deploy a server before the first page loads. | M3 | One-command deployment; safe defaults (authentication, egress filtering); a setup screen that tests the connection. |
 | **Safari regressions.** Shared-memory growth broke twice in three years; WebGPU and WebTransport are still settling. | Each Safari beta | Avoid the fragile features (no growth, WebGL2, WebSocket); run the probe page on every beta. |
 | **Text input fidelity.** IME ordering and dictation bugs were fixed as late as 27.0 and 27.3. | M4 | Design work before M4; test matrix of keyboards and input methods. |
 | **Sites that refuse to work.** Anti-bot systems, DRM, missing WebRTC. | M3 site list | Publish a compatibility list; do not promise parity. |
 
 ## 9. Decisions needed from you
 
-1. **Is AGPL acceptable?** It decides the engine. Yes means option A and a realistic path to usable speed. No means option B for bring-up and either a licensing conversation with v8-wasm's author or a much larger project. This is the one decision that changes the schedule by many months. I am not giving legal advice.
-2. **Who runs the relay?** I recommend bring-your-own plus a rate-limited demo. A hosted relay for everyone makes you a proxy operator, with the cost and abuse exposure that implies.
-3. **Is Safari 27.3 an acceptable minimum?** It is two weeks old. Supporting 27.0–27.2 is possible but gives up the `terminate()` fix and the multi-memory shim.
+1. **Licence: decided.** Chromium's BSD-style licence throughout, no AGPL, and you accepted the larger project. The remaining question is whether to scrub the v8-wasm passages from the research notes (4.5). I am not giving legal advice.
+2. **Relay: decided.** Users bring their own; the project hosts none.
+3. **Safari: decided.** Only the latest released version is supported, so workarounds for older releases are dropped as each new one ships.
 4. **Which iPads do you have?** The budgets in section 7 depend on RAM class, and the lowest-memory device you care about sets them.
 5. **Where will it be built?** Someone has to provide a persistent 32-core builder; the cloud sessions cannot.
 
@@ -437,7 +459,8 @@ Everything below is scheduled for Phase 0. Until then, treat the matching statem
 
 | Question | Why it matters | Resolved by |
 |---|---|---|
-| Does v8-wasm validate and run correctly in Safari 27.3, and how fast? | Engine choice | 0.2 |
+| How slow is the simulator build in Safari, and does ahead-of-time translation of ARM builtins work? | How long JavaScript stays slow | 0.2 |
+| Is tail-call dispatch faster or slower than a switch loop in Safari? | Backend design | 0.2 |
 | What footprint kills the tab on each of your iPads? | Every memory budget | 0.1 |
 | How many shared memories of 512 MiB and 1 GiB can coexist, and which get the fast path? | Number of live tabs | 0.1 |
 | Do untouched pages of a fixed-size memory stay out of the footprint? | The fixed-size memory rule | 0.1 |
