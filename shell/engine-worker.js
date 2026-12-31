@@ -14,6 +14,7 @@ const inFlight = new Map();
 let size = { width: 0, height: 0 };
 let started = false;  // The engine takes no calls before manganese_start.
 let earlyResize;
+let storage = {};  // Each site's localStorage, in the engine's own encoding.
 
 function withString(value, use) {
   const length = engine.lengthBytesUTF8(value) + 1;
@@ -83,6 +84,11 @@ const host = {
   console(level, text) { postMessage({ type: 'console', level, text }); },
   committed(url) { postMessage({ type: 'committed', url }); },
   title(title) { postMessage({ type: 'title', title }); },
+  storageLoad(origin) { return storage[origin] ?? null; },
+  storageSave(origin, json) {
+    storage[origin] = json;
+    postMessage({ type: 'storage', origin, json });
+  },
   canvasTexture() { return context?.getCurrentTexture(); },
 };
 
@@ -151,8 +157,9 @@ function tick() {
 }
 
 const commands = {
-  async start({ canvas, width, height, scale, fonts, relayToken }) {
+  async start({ canvas, width, height, scale, fonts, relayToken, siteStorage }) {
     token = relayToken;
+    storage = siteStorage;
     size = { width, height };
     const device = await openGpu(canvas);
     context ??= canvas.getContext('2d', { alpha: false });

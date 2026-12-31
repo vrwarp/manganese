@@ -10,6 +10,9 @@ const START = parameters.get('url') ?? 'https://vibe-grimoire.vrwarp.com/';
 // Laid out in CSS pixels, drawn at this multiple of them.
 const scale = Number(parameters.get('scale') ?? devicePixelRatio);
 
+// Sites' localStorage is kept in this page's own, under this prefix.
+const STORAGE = 'site:';
+
 const history = [];
 let position = -1;
 let moving = false;
@@ -56,6 +59,13 @@ const handlers = {
     $('address').value = url;
     $('back').disabled = position <= 0;
     $('forward').disabled = position >= history.length - 1;
+  },
+  storage({ origin, json }) {
+    try {
+      localStorage.setItem(STORAGE + origin, json);
+    } catch (error) {
+      console.warn(`${origin} was not saved: ${error.message}`);
+    }
   },
   title({ title }) { document.title = title || 'manganese'; },
   frame({ time }) { status(`${Math.round(time)} ms`); },
@@ -164,12 +174,16 @@ keys.addEventListener('compositionend', sendText);
 
 new ResizeObserver(() => send('resize', viewSize())).observe($('view'));
 
+const siteStorage = Object.fromEntries(Object.entries(localStorage)
+    .filter(([key]) => key.startsWith(STORAGE))
+    .map(([key, value]) => [key.slice(STORAGE.length), value]));
+
 const { width, height } = viewSize();
 canvas.width = width;
 canvas.height = height;
 const offscreen = canvas.transferControlToOffscreen();
 worker.postMessage({
-  type: 'start', canvas: offscreen, width, height, scale,
+  type: 'start', canvas: offscreen, siteStorage, width, height, scale,
   relayToken: parameters.get('token') ?? '',
   fonts: ['/dist/fonts/Arimo.ttf', '/dist/fonts/Arimo-Italic.ttf',
           '/dist/fonts/Tinos.ttf', '/dist/fonts/Cousine.ttf',
