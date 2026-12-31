@@ -16,10 +16,26 @@ import os
 import re
 import sys
 
+# Some generated files are not UTF-8.
+import functools
+open = functools.partial(open, encoding='latin-1', newline='')
+
 DIRS = ('third_party/blink/', 'services/', 'components/', 'content/', 'device/',
         'gpu/', 'media/', 'ui/', 'cc/', 'mojo/', 'third_party/perfetto/',
         'storage/', 'url/', 'printing/', 'skia/public', 'google_apis/',
         'third_party/metrics_proto')
+# Not compiled at all. Blink needs these to link, not to run: they serve
+# features the engine has no use for, and calling one aborts.
+DROP = ('third_party/webrtc/', 'third_party/angle/', 'third_party/dawn/src/tint/',
+        'third_party/dawn/src/dawn/', 'third_party/tflite', 'third_party/ruy/',
+        'third_party/opus/', 'third_party/iamf_tools/', 'third_party/dav1d/',
+        'third_party/cld_3/', 'third_party/libzip/', 'third_party/flac/',
+        'third_party/perfetto/src/trace_processor/', 'net/third_party/quiche/',
+        'third_party/libaom/', 'third_party/crc32c/', 'third_party/libsrtp/', 'third_party/usrsctp/',
+        'gpu/command_buffer/service/', 'gpu/ipc/service/',
+        'third_party/pffft/', 'third_party/pthreadpool/',
+        'third_party/XNNPACK/', 'third_party/xnnpack/',
+        'third_party/cpuinfo/', 'third_party/fp16/')
 SKIP = ('third_party/blink/renderer/manganese/',)
 UNIT = 40
 TOOLCHAIN = 'wasm'
@@ -35,6 +51,22 @@ def main():
   for root, _, names in os.walk(os.path.join(out, TOOLCHAIN, 'obj')):
     files += [os.path.join(root, n) for n in names if n.endswith('.ninja')]
   units = 0
+  dropped = set()
+  for path in files:
+    rel = os.path.relpath(path, os.path.join(out, TOOLCHAIN, 'obj'))
+    if not (rel.startswith(DROP) or os.path.dirname(rel) + '/' in DROP):
+      continue
+    lines, keep = open(path).read().split('\n'), []
+    skipping = False
+    for line in lines:
+      m = re.match(r'^build (\S+\.o): %s_(?:cxx|cc|asm)\b' % TOOLCHAIN, line)
+      if m:
+        dropped.add(m.group(1))
+        skipping = True
+      elif not (skipping and line.startswith('  ')):
+        skipping = False
+        keep.append(line)
+    open(path, 'w').write('\n'.join(keep))
   for path in sorted(files):
     rel = os.path.relpath(path, os.path.join(out, TOOLCHAIN, 'obj')) 
     if not rel.startswith(DIRS) or rel.startswith(SKIP):
@@ -115,6 +147,9 @@ def main():
       words, seen, result = line.split(' '), set(), []
       hit = False
       for w in words:
+        if w in dropped:
+          hit = True
+          continue
         if w in replaced:
           hit = True
           w = replaced[w]
@@ -124,6 +159,11 @@ def main():
         result.append(w)
       if hit:
         lines[i] = ' '.join(result)
+        changed = True
+    for i, line in enumerate(lines):
+      if '.gch: %s_cxx ' % TOOLCHAIN in line:
+        lines[i] = line.replace('.gch: %s_cxx ' % TOOLCHAIN,
+                                '.gch: %s_cxx_pch ' % TOOLCHAIN, 1)
         changed = True
     if changed:
       open(path, 'w').write('\n'.join(lines))
@@ -136,13 +176,18 @@ def main():
     unity = rule.replace('rule %s_cxx' % TOOLCHAIN, 'rule %s_cxx_unity' % TOOLCHAIN)
     unity = unity.replace('command = ', 'command = python3 %s/unitycc.py ' % here, 1)
     unity = unity.replace('description = CXX', 'description = UNITY')
-    text = text.replace(rule, rule + unity, 1)
+    # Clang takes a header compiled under a module's name for a module.
+    pch = rule.replace('rule %s_cxx' % TOOLCHAIN, 'rule %s_cxx_pch' % TOOLCHAIN)
+    pch = re.sub(r' -fmodule-name="[^"]*"', '', pch)
+    pch = re.sub(r'-o \S+', '-o ${out}', pch).replace('CXX ', 'PCH ')
+    text = text.replace(rule, rule + unity + pch, 1)
     open(path, 'w').write(text)
   path = os.path.join(out, 'build.ninja')
   text = open(path).read()
   text = re.sub(r'^build build\.ninja.*\n(?:  .*\n)+', '', text, flags=re.M)
   open(path, 'w').write(text)
-  print('%d sources in %d units' % (len(replaced), units))
+  print('%d sources in %d units, %d dropped' %
+        (len(replaced), units, len(dropped)))
 
 
 if __name__ == '__main__':

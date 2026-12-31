@@ -5,7 +5,8 @@
 // The thin embedder: one page, one frame tree, driven by its host's event
 // loop. There is no browser process; navigations are fetched and committed
 // here, following core/frame/frame_test_helpers.cc. There is no compositor
-// either: each frame is recorded by Blink and played into a bitmap.
+// either: each frame is recorded by Blink and drawn with WebGPU, or into a
+// bitmap if the host has no GPU.
 
 #include <emscripten/emscripten.h>
 #include <stdint.h>
@@ -29,6 +30,7 @@
 #include "third_party/blink/public/common/input/web_mouse_event.h"
 #include "third_party/blink/public/common/input/web_mouse_wheel_event.h"
 #include "third_party/blink/public/mojom/frame/policy_container.mojom-blink.h"
+#include "third_party/blink/public/mojom/page/prerender_page_param.mojom.h"
 #include "third_party/blink/public/mojom/page/widget.mojom-blink.h"
 #include "third_party/blink/public/mojom/widget/platform_widget.mojom-blink.h"
 #include "third_party/blink/public/platform/scheduler/web_agent_group_scheduler.h"
@@ -56,7 +58,9 @@
 #include "third_party/blink/renderer/core/page/focus_controller.h"
 #include "third_party/blink/renderer/core/page/page.h"
 #include "third_party/blink/renderer/core/paint/paint_layer_scrollable_area.h"
+#include "third_party/blink/renderer/manganese/browser_interfaces.h"
 #include "third_party/blink/renderer/manganese/fetch_loader.h"
+#include "third_party/blink/renderer/manganese/gpu_presenter.h"
 #include "third_party/blink/renderer/manganese/host_fonts.h"
 #include "third_party/blink/renderer/manganese/runtime.h"
 #include "third_party/blink/renderer/platform/heap/thread_state.h"
@@ -95,6 +99,15 @@ viz::FrameSinkId NextFrameSinkId() {
 // One frame of the page.
 class FrameClient final : public blink::WebLocalFrameClient {
  public:
+  void DidCommitNavigation(
+      blink::WebHistoryCommitType commit_type,
+      bool should_reset_browser_interface_broker,
+      const network::ParsedPermissionsPolicy& permissions_policy_header,
+      const blink::DocumentPolicyFeatureState& document_policy_header)
+      override {
+    ProvideStorageAreas(frame_);
+  }
+
   FrameClient() = default;
   ~FrameClient() override = default;
 
@@ -106,7 +119,7 @@ class FrameClient final : public blink::WebLocalFrameClient {
     }
     const blink::KURL url = info->url_request.Url();
     if (blink::DocumentLoader::WillLoadUrlAsEmpty(url) ||
-        !url.ProtocolIsInHTTPFamily()) {
+        !url.ProtocolIsInHttpFamily()) {
       Commit(blink::WebNavigationParams::CreateFromInfo(*info));
       return;
     }
@@ -206,7 +219,7 @@ class FrameClient final : public blink::WebLocalFrameClient {
     params->url = blink::WebURL(blink::KURL(host.url));
     blink::WebString mime_type = response.MimeType();
     blink::WebNavigationParams::FillStaticResponse(
-        params.get(), mime_type, response.TextEncodingName(),
+        params.get(), mime_type, blink::WebString::FromUtf8("UTF-8"),
         base::as_chars(base::span(host.body)));
     params->response = response;
     Commit(std::move(params));
@@ -214,10 +227,8 @@ class FrameClient final : public blink::WebLocalFrameClient {
 
   void Commit(std::unique_ptr<blink::WebNavigationParams> params) {
     const blink::KURL url = params->url;
-    if (!owned_by_frame_ || params->storage_key.IsNull()) {
-      params->storage_key = blink::BlinkStorageKey::CreateFirstParty(
-          blink::SecurityOrigin::Create(url));
-    }
+    params->storage_key =
+        blink::StorageKey::CreateFirstParty(url::Origin::Create(GURL(url)));
     params->navigation_timings.navigation_start = base::TimeTicks::Now();
     params->navigation_timings.fetch_start = base::TimeTicks::Now();
     mojo::AssociatedRemote<blink::mojom::blink::PolicyContainerHost> host;
@@ -246,21 +257,20 @@ class Engine final : public blink::WebViewClient,
 
   void Start(int width, int height, float scale) {
     blink::scheduler::WebThreadScheduler* scheduler = InitializeRuntime();
-    std::ignore = scheduler;
-    agent_group_scheduler_ = blink::ThreadScheduler::Current()
-                                 ->ToMainThreadScheduler()
-                                 ->CreateAgentGroupScheduler();
+    has_gpu_ = InitializeGpu();
+    agent_group_scheduler_ = scheduler->CreateWebAgentGroupScheduler();
     web_view_ = blink::To<blink::WebViewImpl>(blink::WebView::Create(
         this, /*is_hidden=*/false, /*prerender_param=*/nullptr,
         /*fenced_frame_mode=*/std::nullopt, /*compositing_enabled=*/false,
         /*widgets_never_composited=*/true, /*opener=*/nullptr,
         mojo::NullAssociatedReceiver(), *agent_group_scheduler_,
-        /*session_storage_namespace_id=*/std::string(),
+        /*session_storage_namespace_id=*/"manganese",
         /*page_base_background_color=*/std::nullopt,
         base::UnguessableToken::Create(), /*color_provider_colors=*/nullptr,
         /*history_index=*/-1, /*history_length=*/0));
     blink::WebSettings* settings = web_view_->GetSettings();
     settings->SetJavaScriptEnabled(true);
+    settings->SetLocalStorageEnabled(true);
     settings->SetLoadsImagesAutomatically(true);
     settings->SetDOMPasteAllowed(true);
     settings->SetPluginsEnabled(false);
@@ -281,7 +291,8 @@ class Engine final : public blink::WebViewClient,
   void Resize(int width, int height, float scale) {
     scale_ = scale;
     size_ = gfx::Size(width, height);
-    web_view_->SetZoomFactorForDeviceScaleFactor(scale);
+    web_view_->SetZoomFactorForDeviceScaleFactor(scale,
+                                                 /*text_scale_multiplier=*/1);
     Widget()->Resize(size_);
     web_view_->GetPage()->GetVisualViewport();
     needs_frame_ = true;
@@ -289,29 +300,33 @@ class Engine final : public blink::WebViewClient,
 
   void Navigate(const GURL& url) { main_client_.NavigateFromHost(url); }
 
-  // Runs what is ready to run. Collects garbage when enough has been
-  // allocated: only here does no frame hold a pointer into Blink's heap.
+  // Runs what is ready to run.
   void Tick() {
     base::RunLoop().RunUntilIdle();
-    const size_t used =
-        blink::ThreadState::Current()->cpp_heap().GetHeapHandle()
-            ? static_cast<size_t>(emscripten_get_heap_size())
-            : 0;
-    std::ignore = used;
   }
 
-  // Draws a frame if one is due. Returns its pixels, or null.
-  const void* Frame() {
+  // Draws a frame if one is due: kNoFrame if none was, kPresented if it went
+  // to the canvas through WebGPU, or else the address of its pixels.
+  static constexpr uintptr_t kNoFrame = 0;
+  static constexpr uintptr_t kPresented = 1;
+  uintptr_t Frame() {
     if (!needs_frame_) {
-      return nullptr;
+      return kNoFrame;
     }
     needs_frame_ = false;
     web_view_->GetPage()->Animate(base::TimeTicks::Now());
     if (!MainFrame()) {
-      return nullptr;
+      return kNoFrame;
     }
     Widget()->UpdateLifecycle(blink::WebLifecycleUpdate::kAll,
                               blink::DocumentUpdateReason::kBeginMainFrame);
+    if (SkCanvas* gpu_canvas = has_gpu_ ? BeginGpuFrame() : nullptr) {
+      gpu_canvas->clear(SK_ColorWHITE);
+      cc::SkiaPaintCanvas canvas(gpu_canvas);
+      web_view_->PaintContent(&canvas, gfx::Rect(size_));
+      EndGpuFrame();
+      return kPresented;
+    }
     if (bitmap_.width() != size_.width() || bitmap_.height() != size_.height()) {
       bitmap_.allocPixels(SkImageInfo::Make(size_.width(), size_.height(),
                                             kRGBA_8888_SkColorType,
@@ -321,7 +336,7 @@ class Engine final : public blink::WebViewClient,
     sk_canvas.clear(SK_ColorWHITE);
     cc::SkiaPaintCanvas canvas(&sk_canvas);
     web_view_->PaintContent(&canvas, gfx::Rect(size_));
-    return bitmap_.getPixels();
+    return reinterpret_cast<uintptr_t>(bitmap_.getPixels());
   }
 
   void Mouse(blink::WebInputEvent::Type type,
@@ -439,7 +454,8 @@ class Engine final : public blink::WebViewClient,
   bool Scroll(blink::ScrollableArea* area, const gfx::Vector2dF& delta) {
     const blink::ScrollOffset before = area->GetScrollOffset();
     area->SetScrollOffset(area->ClampScrollOffset(before + delta),
-                          blink::mojom::blink::ScrollType::kUser);
+                          blink::mojom::blink::ScrollType::kUser,
+                          cc::ScrollSourceType::kNone);
     needs_frame_ = true;
     return area->GetScrollOffset() != before;
   }
@@ -471,6 +487,7 @@ class Engine final : public blink::WebViewClient,
   gfx::Size size_;
   float scale_ = 1;
   bool needs_frame_ = true;
+  bool has_gpu_ = false;
   SkBitmap bitmap_;
 };
 
@@ -504,7 +521,7 @@ EMSCRIPTEN_KEEPALIVE void manganese_tick() {
   Engine::Get().Tick();
 }
 
-EMSCRIPTEN_KEEPALIVE const void* manganese_frame() {
+EMSCRIPTEN_KEEPALIVE uintptr_t manganese_frame() {
   return Engine::Get().Frame();
 }
 

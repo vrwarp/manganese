@@ -1,0 +1,162 @@
+// Copyright 2026 The Manganese Authors
+// Use of this source code is governed by a BSD-style license that can be
+// found in the LICENSE file.
+
+#include "third_party/blink/renderer/manganese/gpu_presenter.h"
+
+#include <emscripten/emscripten.h>
+#include <webgpu/webgpu.h>
+#include <webgpu/webgpu_cpp.h>
+
+#include <list>
+#include <memory>
+#include <unordered_map>
+#include <utility>
+
+#include "third_party/skia/include/core/SkCanvas.h"
+#include "third_party/skia/include/core/SkColorSpace.h"
+#include "third_party/skia/include/core/SkImage.h"
+#include "third_party/skia/include/core/SkSurface.h"
+#include "third_party/skia/include/gpu/graphite/BackendTexture.h"
+#include "third_party/skia/include/gpu/graphite/Context.h"
+#include "third_party/skia/include/gpu/graphite/ContextOptions.h"
+#include "third_party/skia/include/gpu/graphite/GraphiteTypes.h"
+#include "third_party/skia/include/gpu/graphite/Image.h"
+#include "third_party/skia/include/gpu/graphite/ImageProvider.h"
+#include "third_party/skia/include/gpu/graphite/Recorder.h"
+#include "third_party/skia/include/gpu/graphite/Recording.h"
+#include "third_party/skia/include/gpu/graphite/Surface.h"
+#include "third_party/skia/include/gpu/graphite/dawn/DawnBackendContext.h"
+#include "third_party/skia/include/gpu/graphite/dawn/DawnGraphiteTypes.h"
+
+EM_JS_DEPS(manganese_gpu, "$WebGPU,emscripten_webgpu_get_device");
+EM_JS(int, manganese_js_has_gpu, (), {
+  return Module["preinitializedWebGPUDevice"] ? 1 : 0;
+});
+EM_JS(WGPUTexture, manganese_js_canvas_texture, (), {
+  const texture = Module["host"]["canvasTexture"]();
+  return texture ? WebGPU.importJsTexture(texture) : 0;
+});
+extern "C" WGPUDevice emscripten_webgpu_get_device(void);
+
+namespace manganese {
+
+namespace {
+
+namespace graphite = skgpu::graphite;
+
+// Graphite draws only textures and asks for the rest to be turned into them.
+class UploadedImages final : public graphite::ImageProvider {
+ public:
+  sk_sp<SkImage> findOrCreate(graphite::Recorder* recorder,
+                              const SkImage* image,
+                              SkImage::RequiredProperties properties) override {
+    const uint64_t key =
+        (uint64_t{image->uniqueID()} << 1) | (properties.fMipmapped ? 1 : 0);
+    if (auto it = by_key_.find(key); it != by_key_.end()) {
+      images_.splice(images_.begin(), images_, it->second);
+      return it->second->second;
+    }
+    sk_sp<SkImage> texture =
+        SkImages::TextureFromImage(recorder, image, properties);
+    if (!texture) {
+      return nullptr;
+    }
+    bytes_ += texture->textureSize();
+    images_.emplace_front(key, texture);
+    by_key_[key] = images_.begin();
+    while (bytes_ > kBudget && images_.size() > 1) {
+      bytes_ -= images_.back().second->textureSize();
+      by_key_.erase(images_.back().first);
+      images_.pop_back();
+    }
+    return texture;
+  }
+
+ private:
+  static constexpr size_t kBudget = 128 * 1024 * 1024;
+  using Entry = std::pair<uint64_t, sk_sp<SkImage>>;
+  std::list<Entry> images_;
+  std::unordered_map<uint64_t, std::list<Entry>::iterator> by_key_;
+  size_t bytes_ = 0;
+};
+
+struct Gpu {
+  wgpu::Instance instance;
+  wgpu::Device device;
+  std::unique_ptr<graphite::Context> context;
+  std::unique_ptr<graphite::Recorder> recorder;
+  wgpu::Texture texture;
+  sk_sp<SkSurface> surface;
+};
+
+Gpu* g_gpu = nullptr;
+
+}  // namespace
+
+bool InitializeGpu() {
+  if (!manganese_js_has_gpu()) {
+    return false;
+  }
+  auto gpu = std::make_unique<Gpu>();
+  gpu->instance = wgpu::CreateInstance(nullptr);
+  gpu->device = wgpu::Device::Acquire(emscripten_webgpu_get_device());
+
+  graphite::DawnBackendContext backend;
+  backend.fInstance = gpu->instance;
+  backend.fDevice = gpu->device;
+  backend.fQueue = gpu->device.GetQueue();
+  // No fTick: waiting for the GPU would mean returning to the event loop, so
+  // the context is a non-yielding one and never waits.
+  graphite::ContextOptions options;
+  options.fGpuBudgetInBytes = 128 * 1024 * 1024;
+  gpu->context = graphite::ContextFactory::MakeDawn(backend, options);
+  if (!gpu->context) {
+    return false;
+  }
+  graphite::RecorderOptions recorder_options;
+  recorder_options.fImageProvider = sk_make_sp<UploadedImages>();
+  recorder_options.fGpuBudgetInBytes = 128 * 1024 * 1024;
+  recorder_options.fRequireOrderedRecordings = true;
+  gpu->recorder = gpu->context->makeRecorder(recorder_options);
+  if (!gpu->recorder) {
+    return false;
+  }
+  g_gpu = gpu.release();
+  return true;
+}
+
+SkCanvas* BeginGpuFrame() {
+  if (!g_gpu) {
+    return nullptr;
+  }
+  g_gpu->context->checkAsyncWorkCompletion();
+  g_gpu->texture = wgpu::Texture::Acquire(manganese_js_canvas_texture());
+  if (!g_gpu->texture) {
+    return nullptr;
+  }
+  SkSurfaceProps props(0, kUnknown_SkPixelGeometry);
+  g_gpu->surface = SkSurfaces::WrapBackendTexture(
+      g_gpu->recorder.get(),
+      graphite::BackendTextures::MakeDawn(g_gpu->texture.Get()),
+      SkColorSpace::MakeSRGB(), &props);
+  if (!g_gpu->surface) {
+    g_gpu->texture = nullptr;
+    return nullptr;
+  }
+  return g_gpu->surface->getCanvas();
+}
+
+void EndGpuFrame() {
+  if (std::unique_ptr<graphite::Recording> recording =
+          g_gpu->recorder->snap()) {
+    graphite::InsertRecordingInfo info;
+    info.fRecording = recording.get();
+    g_gpu->context->insertRecording(info);
+    g_gpu->context->submit();
+  }
+  g_gpu->surface = nullptr;
+  g_gpu->texture = nullptr;
+}
+
+}  // namespace manganese

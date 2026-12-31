@@ -23,6 +23,7 @@ import http from 'node:http';
 import https from 'node:https';
 import net from 'node:net';
 import path from 'node:path';
+import { pipeline } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import zlib from 'node:zlib';
 
@@ -34,6 +35,8 @@ const LOOPBACK = ['127.0.0.1', '::1', 'localhost'].includes(HOST);
 const TOKEN = process.env.TOKEN ?? (LOOPBACK ? '' : randomBytes(12).toString('hex'));
 const MAX_BODY = 64 * 1024 * 1024;
 const MAX_REDIRECTS = 10;
+// Node's 16 KB is too small for large cookies and security policies.
+const MAX_HEADERS = 256 * 1024;
 
 const blocked = new net.BlockList();
 for (const [range, bits] of [
@@ -67,7 +70,7 @@ const HOP_BY_HOP = new Set(['connection', 'keep-alive', 'transfer-encoding',
   'upgrade', 'proxy-authenticate', 'proxy-authorization', 'te', 'trailer',
   'host', 'content-length', 'accept-encoding']);
 
-function requestOnce(url, method, headers, body) {
+function requestOnce(url, method, headers, body, signal) {
   return new Promise((resolve, reject) => {
     const target = new URL(url);
     if (!['http:', 'https:'].includes(target.protocol)) {
@@ -83,17 +86,17 @@ function requestOnce(url, method, headers, body) {
     }
     if (body.length) out['content-length'] = body.length;
     const request = (target.protocol === 'https:' ? https : http).request(
-        target, { method, headers: out, lookup: guardedLookup, timeout: 30000 },
-        resolve);
+        target, { method, headers: out, lookup: guardedLookup, timeout: 30000,
+                  maxHeaderSize: MAX_HEADERS, signal }, resolve);
     request.on('timeout', () => request.destroy(new Error('timed out')));
     request.on('error', reject);
     request.end(body);
   });
 }
 
-async function follow(url, method, headers, body) {
+async function follow(url, method, headers, body, signal) {
   for (let i = 0; i <= MAX_REDIRECTS; ++i) {
-    const response = await requestOnce(url, method, headers, body);
+    const response = await requestOnce(url, method, headers, body, signal);
     const location = response.headers.location;
     if (![301, 302, 303, 307, 308].includes(response.statusCode) || !location) {
       return { response, url };
@@ -105,7 +108,7 @@ async function follow(url, method, headers, body) {
           !['authorization', 'cookie'].includes(name.toLowerCase()));
     }
     url = next.href;
-    if (response.statusCode === 303 ||
+    if ((response.statusCode === 303 && method !== 'HEAD') ||
         (response.statusCode < 303 && method === 'POST')) {
       method = 'GET';
       body = Buffer.alloc(0);
@@ -115,17 +118,25 @@ async function follow(url, method, headers, body) {
   throw new Error('too many redirects');
 }
 
-function decoded(response) {
+// The streams that turn a response's bytes into its body.
+function decoders(method, response) {
+  // No body to decode, whatever the headers say.
+  if (method === 'HEAD' || [204, 304].includes(response.statusCode)) return [];
   switch ((response.headers['content-encoding'] ?? '').toLowerCase()) {
-    case 'gzip': case 'x-gzip': return response.pipe(zlib.createGunzip());
-    case 'deflate': return response.pipe(zlib.createInflate());
-    case 'br': return response.pipe(zlib.createBrotliDecompress());
-    default: return response;
+    case 'gzip': case 'x-gzip': return [zlib.createGunzip()];
+    case 'deflate': return [zlib.createInflate()];
+    case 'br': return [zlib.createBrotliDecompress()];
+    default: return [];
   }
 }
 
 function authorized(request) {
-  if (!TOKEN) return true;
+  // Without a token, only a page this relay served: a name that some site has
+  // pointed at this machine arrives as that name.
+  if (!TOKEN) {
+    return /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i.test(
+        request.headers.host ?? '');
+  }
   const given = Buffer.from(String(request.headers['x-manganese-token'] ?? ''));
   const wanted = Buffer.from(TOKEN);
   return given.length === wanted.length && timingSafeEqual(given, wanted);
@@ -140,10 +151,16 @@ async function handleFetch(request, reply) {
     if (size > MAX_BODY) return reply.writeHead(413).end();
     chunks.push(chunk);
   }
+  // The page cancels a request by hanging up.
+  const cancel = new AbortController();
+  reply.on('close', () => {
+    if (!reply.writableFinished) cancel.abort();
+  });
   try {
     const { url, method, headers } = JSON.parse(Buffer.from(
         String(request.headers['x-manganese-request']), 'base64').toString());
-    const result = await follow(url, method, headers, Buffer.concat(chunks));
+    const result = await follow(url, method, headers, Buffer.concat(chunks),
+                                cancel.signal);
     const { rawHeaders } = result.response;
     const pairs = [];
     for (let i = 0; i < rawHeaders.length; i += 2) {
@@ -159,9 +176,9 @@ async function handleFetch(request, reply) {
         status: result.response.statusCode, url: result.url, headers: pairs,
       })).toString('base64'),
     });
-    const body = decoded(result.response);
-    body.on('error', () => reply.destroy());
-    body.pipe(reply);
+    // A failure anywhere cuts the reply off, so the page sees an error.
+    pipeline(result.response, ...decoders(method, result.response), reply,
+             () => {});
   } catch (error) {
     reply.writeHead(502, { 'content-type': 'text/plain' }).end(error.message);
   }
@@ -189,6 +206,7 @@ function handleStatic(request, reply) {
   };
   const compressed = `${file}.br`;
   if (existsSync(compressed) &&
+      statSync(compressed).mtimeMs >= statSync(file).mtimeMs &&
       /\bbr\b/.test(String(request.headers['accept-encoding']))) {
     headers['content-encoding'] = 'br';
     reply.writeHead(200, headers);
@@ -199,14 +217,18 @@ function handleStatic(request, reply) {
   createReadStream(file).pipe(reply);
 }
 
-http.createServer((request, reply) => {
-  const { pathname } = new URL(request.url, 'http://x');
-  if (pathname === '/fetch' && request.method === 'POST') {
-    handleFetch(request, reply).catch(() => reply.destroy());
-  } else if (request.method === 'GET' || request.method === 'HEAD') {
-    handleStatic(request, reply);
-  } else {
-    reply.writeHead(405).end();
+http.createServer({ maxHeaderSize: MAX_HEADERS }, (request, reply) => {
+  try {
+    const { pathname } = new URL(request.url, 'http://x');
+    if (pathname === '/fetch' && request.method === 'POST') {
+      handleFetch(request, reply).catch(() => reply.destroy());
+    } else if (request.method === 'GET' || request.method === 'HEAD') {
+      handleStatic(request, reply);
+    } else {
+      reply.writeHead(405).end();
+    }
+  } catch {
+    reply.writeHead(400).end('bad request');  // A malformed path.
   }
 }).listen(PORT, HOST, () => {
   console.log(`manganese: http://${HOST}:${PORT}/${TOKEN ? `#token=${TOKEN}` : ''}`);

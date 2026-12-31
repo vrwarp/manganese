@@ -7,12 +7,14 @@ const canvas = $('page');
 const keys = $('keys');
 const parameters = new URLSearchParams(location.hash.slice(1));
 const START = parameters.get('url') ?? 'https://vibe-grimoire.vrwarp.com/';
-// Text is laid out for CSS pixels and drawn at this multiple of them.
-const scale = Number(parameters.get('scale') ?? 1);
+// Laid out in CSS pixels, drawn at this multiple of them.
+const scale = Number(parameters.get('scale') ?? devicePixelRatio);
 
 const history = [];
 let position = -1;
 let moving = false;
+let ready = false;
+let first = START;  // What to load once the engine is ready.
 
 const worker = new Worker('engine-worker.js', { type: 'module' });
 const send = (type, values = {}) => worker.postMessage({ type, ...values });
@@ -25,22 +27,30 @@ function viewSize() {
 }
 
 function navigate(url) {
-  if (!/^[a-z][a-z0-9+.-]*:/i.test(url)) url = `https://${url}`;
+  // A colon before a digit is a port, not a scheme.
+  if (!/^[a-z][a-z0-9+.-]*:(?!\d)/i.test(url)) url = `https://${url}`;
   status('Loading…');
-  send('navigate', { url });
+  if (ready) send('navigate', { url });
+  else first = url;
 }
 
 function step(by) {
+  if (history[position + by] === undefined) return;
   position += by;
   moving = true;
   navigate(history[position]);
 }
 
 const handlers = {
-  ready() { navigate(START); },
+  ready() {
+    ready = true;
+    navigate(first);
+  },
   committed({ url }) {
-    if (moving) moving = false;
-    else if (url !== history[position]) {
+    if (moving) {
+      moving = false;
+      history[position] = url;  // It may have redirected.
+    } else if (url !== history[position]) {
       history.splice(++position, Infinity, url);
     }
     $('address').value = url;
@@ -55,7 +65,8 @@ const handlers = {
   crash({ text }) { status('Crashed'); console.error(text); },
 };
 worker.onmessage = ({ data }) => handlers[data.type]?.(data);
-worker.onerror = (event) => handlers.crash({ text: event.message });
+worker.onerror = (event) =>
+    handlers.crash({ text: event.message || 'engine worker failed to load' });
 
 $('go').addEventListener('submit', (event) => {
   event.preventDefault();
@@ -141,13 +152,15 @@ keys.addEventListener('keyup', (e) => {
   send('key', { kind: 2, key: e.key, code: e.code, keyCode: e.keyCode, modifiers: modifiers(e), text: '' });
 });
 // Software keyboards and input methods report text, not keys.
-keys.addEventListener('input', (e) => {
-  if (e.isComposing) return;
+function sendText() {
   for (const character of keys.value) {
     send('key', { kind: 1, key: character, code: '', keyCode: 0, modifiers: 0, text: character });
   }
   keys.value = '';
-});
+}
+keys.addEventListener('input', (e) => { if (!e.isComposing) sendText(); });
+// Not every browser sends an input event after composing ends.
+keys.addEventListener('compositionend', sendText);
 
 new ResizeObserver(() => send('resize', viewSize())).observe($('view'));
 

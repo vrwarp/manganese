@@ -48,11 +48,28 @@ action("embedded_paks") {
   ]
 }
 
+# Compiled against the page's WebGPU rather than Dawn's.
+source_set("gpu_presenter") {
+  sources = [
+    "gpu_presenter.cc",
+    "gpu_presenter.h",
+  ]
+  defines = [ "SK_DAWN" ]
+  deps = [
+    "//skia",
+    "//third_party/dawn/src/emdawnwebgpu",
+  ]
+}
+
 executable("engine") {
   output_name = "manganese"
 
   sources = [
+    "browser_interfaces.cc",
+    "browser_interfaces.h",
     "engine.cc",
+    "engine_crypto.cc",
+    "engine_crypto.h",
     "fetch_loader.cc",
     "fetch_loader.h",
     "host_fonts.cc",
@@ -60,6 +77,8 @@ executable("engine") {
     "resources.h",
     "runtime.cc",
     "runtime.h",
+    "silent_audio_device.cc",
+    "silent_audio_device.h",
   ]
   sources += get_target_outputs(":embedded_paks")
 
@@ -71,6 +90,7 @@ executable("engine") {
 
   deps = [
     ":embedded_paks",
+    ":gpu_presenter",
     "//base",
     "//base:i18n",
     "//cc/paint",

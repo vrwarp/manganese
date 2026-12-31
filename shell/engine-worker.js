@@ -8,10 +8,12 @@
 import createEngine from '/dist/manganese.mjs';
 
 let engine;
-let context;
+let context;  // GPUCanvasContext, or 2D where there is no GPU.
 let token = '';
 const inFlight = new Map();
 let size = { width: 0, height: 0 };
+let started = false;  // The engine takes no calls before manganese_start.
+let earlyResize;
 
 function withString(value, use) {
   const length = engine.lengthBytesUTF8(value) + 1;
@@ -43,6 +45,7 @@ function answer(id, status, url, headers, body) {
 const host = {
   async fetch(id, url, method, headers, body) {
     const controller = new AbortController();
+    let response;
     inFlight.set(id, controller);
     const pairs = headers.split('\n').filter(Boolean).map((line) => {
       const colon = line.indexOf(':');
@@ -63,14 +66,15 @@ const host = {
       const meta = JSON.parse(decodeURIComponent(escape(atob(
           reply.headers.get('x-manganese-response')))));
       const bytes = new Uint8Array(await reply.arrayBuffer());
-      if (!inFlight.delete(id)) return;
-      answer(id, meta.status, meta.url,
-             meta.headers.map(([n, v]) => `${n}: ${v}`).join('\n'), bytes);
+      response = [meta.status, meta.url,
+                  meta.headers.map(([n, v]) => `${n}: ${v}`).join('\n'), bytes];
     } catch (error) {
-      if (!inFlight.delete(id)) return;
+      if (!inFlight.has(id)) return;  // Cancelled.
       postMessage({ type: 'console', level: 3, text: `${url}: ${error.message}` });
-      answer(id, 0, url, '', new Uint8Array());
+      response = [0, url, '', new Uint8Array()];
     }
+    // Outside the try: a trap in the engine is a crash, not a failed request.
+    if (inFlight.delete(id)) answer(id, ...response);
   },
   cancel(id) {
     inFlight.get(id)?.abort();
@@ -79,7 +83,40 @@ const host = {
   console(level, text) { postMessage({ type: 'console', level, text }); },
   committed(url) { postMessage({ type: 'committed', url }); },
   title(title) { postMessage({ type: 'title', title }); },
+  canvasTexture() { return context?.getCurrentTexture(); },
 };
+
+// A device with what the adapter offers that Graphite can use, or null.
+async function openGpu(canvas) {
+  const adapter = await navigator.gpu?.requestAdapter(
+      { powerPreference: 'high-performance' });
+  if (!adapter) return null;
+  const wanted = ['float32-filterable', 'texture-compression-astc',
+                  'texture-compression-etc2', 'texture-compression-bc',
+                  'dual-source-blending', 'rg11b10ufloat-renderable'];
+  const device = await adapter.requestDevice({
+    requiredFeatures: wanted.filter((name) => adapter.features.has(name)),
+    requiredLimits: {
+      maxTextureDimension2D: adapter.limits.maxTextureDimension2D,
+      maxBufferSize: adapter.limits.maxBufferSize,
+      maxStorageBufferBindingSize: adapter.limits.maxStorageBufferBindingSize,
+    },
+  });
+  device.addEventListener('uncapturederror', ({ error }) =>
+      host.console(3, `WebGPU: ${error.message}`));
+  device.lost.then(({ reason, message }) =>
+      postMessage({ type: 'crash', text: `WebGPU device lost: ${reason} ${message}` }));
+  const gpuContext = canvas.getContext('webgpu');
+  gpuContext.configure({
+    device,
+    format: navigator.gpu.getPreferredCanvasFormat(),
+    usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING |
+           GPUTextureUsage.COPY_SRC | GPUTextureUsage.COPY_DST,
+    alphaMode: 'opaque',
+  });
+  context = gpuContext;
+  return device;
+}
 
 let timer = 0;
 let lastFrame = 0;
@@ -101,7 +138,7 @@ function tick() {
       lastFrame = performance.now();
       idleTicks = 0;
       const { width, height } = size;
-      context.putImageData(new ImageData(new Uint8ClampedArray(
+      if (pixels > 1) context.putImageData(new ImageData(new Uint8ClampedArray(
           engine.HEAPU8.buffer, pixels, width * height * 4), width, height), 0, 0);
       postMessage({ type: 'frame', time: lastFrame - now });
     } else {
@@ -117,9 +154,11 @@ const commands = {
   async start({ canvas, width, height, scale, fonts, relayToken }) {
     token = relayToken;
     size = { width, height };
-    context = canvas.getContext('2d', { alpha: false });
+    const device = await openGpu(canvas);
+    context ??= canvas.getContext('2d', { alpha: false });
     engine = await createEngine({
       host,
+      preinitializedWebGPUDevice: device,
       print: (text) => host.console(1, text),
       printErr: (text) => host.console(2, text),
     });
@@ -128,14 +167,21 @@ const commands = {
       withBytes(bytes, (p) => engine._manganese_add_font(p, bytes.length));
     }
     engine._manganese_start(width, height, scale);
-    postMessage({ type: 'ready' });
+    started = true;
+    if (earlyResize) commands.resize(earlyResize);
+    postMessage({ type: 'ready', gpu: !!device });
     schedule(0);
   },
   navigate({ url }) {
     withString(url, (p) => engine._manganese_navigate(p));
   },
-  resize({ width, height, scale }) {
-    if (!engine || (width === size.width && height === size.height)) return;
+  resize(message) {
+    const { width, height, scale } = message;
+    if (!started) {
+      earlyResize = message;
+      return;
+    }
+    if (width === size.width && height === size.height) return;
     size = { width, height };
     context.canvas.width = width;
     context.canvas.height = height;
@@ -157,17 +203,21 @@ const commands = {
 };
 
 self.onmessage = async ({ data }) => {
+  // Input during startup is dropped.
+  if (!started && data.type !== 'start' && data.type !== 'resize') return;
   try {
     await commands[data.type](data);
-    if (engine) {
+    if (started) {
       idleTicks = 0;
       schedule(0);
     }
   } catch (error) {
     postMessage({ type: 'crash', text: `${error.message}\n${error.stack}` });
-    throw error;
   }
 };
 self.addEventListener('error', (event) => {
   postMessage({ type: 'crash', text: `${event.message}\n${event.error?.stack}` });
+});
+self.addEventListener('unhandledrejection', ({ reason }) => {
+  postMessage({ type: 'crash', text: `${reason?.message}\n${reason?.stack}` });
 });

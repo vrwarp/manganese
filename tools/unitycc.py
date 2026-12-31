@@ -16,6 +16,22 @@ import subprocess
 import sys
 
 
+def scope_directive(path, text):
+  """Generated bindings each say `using namespace` of their own callbacks, which
+  are named alike in all of them. Says it inside each function instead, and
+  gives constants names of their own."""
+  stem = os.path.splitext(os.path.basename(path))[0]
+  names = set(re.findall(r'^(?:static )?const(?:expr)? [^=(\n]*?\b(k\w+)(?:\[\])? ?[={]', text, re.M))
+  m = re.search(r'^using namespace (v8_\w+);$', text, re.M)
+  if m:
+    head, tail = text[:m.start()], text[m.end():]
+    tail = re.sub(r'^(?!namespace|static|struct|class|enum|switch|else|\}|\{)(\S[^=\n]*\) (?:const )?\{)$',
+                  r'\1 using namespace %s;' % m.group(1), tail, flags=re.M)
+    text = head + tail
+  return ''.join('#define %s %s_%s\n' % (n, n, stem) for n in names) + text + \
+      ''.join('\n#undef %s' % n for n in names) + '\n'
+
+
 def main():
   command = sys.argv[1:]
   source = command[command.index('-c') + 1]
@@ -27,16 +43,26 @@ def main():
   if os.path.exists(apart_file):
     apart = [s for s in open(apart_file).read().split('\n') if s in sources]
   parts, deps, serial = [], [], [0]
+  scoped = {}
+  if '/renderer/bindings/' in source:
+    for n, s in enumerate(sources):
+      text = scope_directive(s, open(s).read())
+      if text:
+        scoped[s] = '%s.scoped%d.cc' % (source, n)
+        open(scoped[s], 'w').write(text)
 
   def compile_part(members):
     n = serial[0]
     serial[0] += 1
-    unit = '%s.%d.cc' % (source, n) if len(members) != len(sources) else source
+    whole = len(members) == len(sources) and not scoped
+    unit = source if whole else '%s.%d.cc' % (source, n)
     if unit != source:
       if len(members) == 1:
         unit = members[0]
       else:
-        open(unit, 'w').write(''.join('#include "%s"\n' % m for m in members))
+        open(unit, 'w').write(''.join(
+            '#include "%s"\n' % os.path.abspath(scoped.get(m, m))
+            for m in members))
     obj, dep = '%s.%d.o' % (output, n), '%s.%d.d' % (output, n)
     args = list(command)
     args[args.index('-c') + 1] = unit
@@ -50,6 +76,7 @@ def main():
       return None
     return result.stderr
 
+  originals = {os.path.abspath(v): k for k, v in scoped.items()}
   failures = []
   together = [s for s in sources if s not in apart]
   while together:
@@ -62,12 +89,14 @@ def main():
     blamed = set()
     for m in re.finditer(r'^(\S+?):\d+:\d+: (?:fatal )?error: ', errors, re.M):
       p = os.path.abspath(m.group(1))
+      p = originals.get(p, p)
       if p in together:
         blamed.add(p)
     if not blamed:
       # In a header, on behalf of whoever included it last.
       for m in re.finditer(r'^In file included from (\S+?):\d+[:,]', errors, re.M):
         p = os.path.abspath(m.group(1))
+        p = originals.get(p, p)
         if p in together:
           blamed.add(p)
     if not blamed or len(blamed) == len(together):
@@ -91,11 +120,14 @@ def main():
     subprocess.run([lld, '-r', '-o', output, *parts], check=True)
     for p in parts:
       os.remove(p)
-  seen = set()
+  seen = set(scoped)
   for d in deps:
     text = open(d).read().replace('\\\n', ' ')
-    seen.update(text.split(':', 1)[1].split())
+    seen.update(f for f in text.split(':', 1)[1].split()
+                if '.cc.scoped' not in f)
     os.remove(d)
+  for name in scoped.values():
+    os.remove(name)
   with open(depfile, 'w') as f:
     f.write('%s: %s\n' % (output, ' '.join(sorted(seen))))
   return 0

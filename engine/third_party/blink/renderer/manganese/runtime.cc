@@ -23,14 +23,15 @@
 #include "base/memory/discardable_memory.h"
 #include "base/memory/discardable_memory_allocator.h"
 #include "base/memory/raw_ptr.h"
-#include "base/memory_coordinator/memory_consumer.h"
+#include "base/memory/ref_counted_memory.h"
+#include "base/memory_coordinator/dummy_memory_consumer_registry.h"
+#include "base/memory_coordinator/memory_consumer_registry.h"
 #include "base/message_loop/message_pump.h"
 #include "base/no_destructor.h"
 #include "base/observer_list.h"
 #include "base/path_service.h"
 #include "base/task/single_thread_task_runner.h"
 #include "base/task/thread_pool.h"
-#include "components/webcrypto/webcrypto_impl.h"
 #include "mojo/core/embedder/embedder.h"
 #include "mojo/public/cpp/bindings/binder_map.h"
 #include "skia/ext/font_utils.h"
@@ -40,6 +41,10 @@
 #include "third_party/blink/public/web/blink.h"
 #include "third_party/blink/renderer/manganese/host_fonts.h"
 #include "third_party/blink/renderer/manganese/resources.h"
+#include "third_party/blink/public/platform/web_audio_device.h"
+#include "third_party/blink/renderer/manganese/browser_interfaces.h"
+#include "third_party/blink/renderer/manganese/engine_crypto.h"
+#include "third_party/blink/renderer/manganese/silent_audio_device.h"
 #include "third_party/skia/include/core/SkGraphics.h"
 #include "ui/base/l10n/l10n_util.h"
 #include "ui/base/resource/resource_bundle.h"
@@ -93,20 +98,6 @@ class HeapDiscardableMemoryAllocator final
   size_t allocated_ = 0;
 };
 
-class MemoryConsumerRegistry final : public base::MemoryConsumerRegistry {
- public:
-  MemoryConsumerRegistry() = default;
-  ~MemoryConsumerRegistry() override { NotifyDestruction(); }
-
- private:
-  void OnMemoryConsumerAdded(uint32_t consumer_id,
-                             std::string_view consumer_name,
-                             base::MemoryConsumerTraits traits,
-                             base::MemoryConsumer* consumer) override {}
-  void OnMemoryConsumerRemoved(uint32_t consumer_id,
-                               base::MemoryConsumer* consumer) override {}
-};
-
 class EnginePlatform final : public blink::Platform {
  public:
   bool HasDataResource(int resource_id) const override {
@@ -118,7 +109,7 @@ class EnginePlatform final : public blink::Platform {
     scoped_refptr<base::RefCountedMemory> bytes =
         ui::ResourceBundle::GetSharedInstance().LoadDataResourceBytesForScale(
             resource_id, scale_factor);
-    return bytes ? blink::WebData(*bytes) : blink::WebData();
+    return bytes ? blink::WebData(base::span(*bytes)) : blink::WebData();
   }
   std::string GetDataResourceString(int resource_id) override {
     return ui::ResourceBundle::GetSharedInstance().LoadDataResourceString(
@@ -132,6 +123,23 @@ class EnginePlatform final : public blink::Platform {
   blink::WebString DefaultLocale() override {
     return blink::WebString::FromUtf8("en-US");
   }
+  double AudioHardwareSampleRate() override {
+    return SilentAudioDevice::kSampleRate;
+  }
+  size_t AudioHardwareBufferSize() override {
+    return SilentAudioDevice::kFramesPerBuffer;
+  }
+  unsigned AudioHardwareOutputChannels() override {
+    return SilentAudioDevice::kChannels;
+  }
+  std::unique_ptr<blink::WebAudioDevice> CreateAudioDevice(
+      const blink::WebAudioSinkDescriptor& sink_descriptor,
+      unsigned number_of_output_channels,
+      const blink::WebAudioLatencyHint& latency_hint,
+      std::optional<float> context_sample_rate,
+      media::AudioRendererSink::RenderCallback*) override {
+    return std::make_unique<SilentAudioDevice>();
+  }
   blink::WebCrypto* Crypto() override { return &crypto_; }
   blink::WebString UserAgent() override {
     return blink::WebString::FromUtf8(
@@ -140,7 +148,7 @@ class EnginePlatform final : public blink::Platform {
   }
 
  private:
-  webcrypto::WebCryptoImpl crypto_;
+  EngineCrypto crypto_;
 };
 
 }  // namespace
@@ -165,7 +173,7 @@ blink::scheduler::WebThreadScheduler* InitializeRuntime() {
   resources.AddDataPackFromBuffer(DataPak(), ui::kScaleFactorNone);
   l10n_util::GetApplicationLocale(std::string());
 
-  skia::OverrideDefaultSkFontMgrFactory([] { return HostFontManager(); });
+  skia::OverrideDefaultSkFontMgr(HostFontManager());
 
   mojo::core::Init();
 
@@ -185,7 +193,7 @@ blink::scheduler::WebThreadScheduler* InitializeRuntime() {
       base::SingleThreadTaskRunner::GetCurrentDefault());
 
   static base::NoDestructor<
-      base::ScopedMemoryConsumerRegistry<MemoryConsumerRegistry>>
+      base::ScopedMemoryConsumerRegistry<base::DummyMemoryConsumerRegistry>>
       memory_consumers;
   static base::NoDestructor<HeapDiscardableMemoryAllocator> discardable;
   base::DiscardableMemoryAllocator::SetInstance(discardable.get());
