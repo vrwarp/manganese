@@ -210,6 +210,7 @@ blink::scheduler::WebThreadScheduler* InitializeRuntime() {
   static base::NoDestructor<EnginePlatform> platform;
   static base::NoDestructor<mojo::BinderMap> binders;
   blink::Initialize(platform.get(), binders.get(), scheduler->get());
+  InitializeBrowserInterfaces();
   return scheduler->get();
 }
 

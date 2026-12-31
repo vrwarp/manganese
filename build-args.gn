@@ -26,7 +26,6 @@ v8_enable_temporal_support = false
 use_v8_context_snapshot = false
 enable_nacl = false
 enable_backup_ref_ptr_support = false
-is_p2p_enabled = false
 chrome_pgo_phase = 0
 enable_dangling_raw_ptr_checks = false
 enable_expensive_dchecks = false

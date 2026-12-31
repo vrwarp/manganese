@@ -3129,6 +3129,31 @@ index 00cbcd2..8e66e95 100644
  #endif
  
  #endif  // THIRD_PARTY_BLINK_RENDERER_CORE_PRECOMPILE_CORE_H_
+diff --git a/third_party/blink/renderer/core/workers/dedicated_worker.cc b/third_party/blink/renderer/core/workers/dedicated_worker.cc
+index 15b3286..b897a44 100644
+--- a/third_party/blink/renderer/core/workers/dedicated_worker.cc
++++ b/third_party/blink/renderer/core/workers/dedicated_worker.cc
+@@ -80,6 +80,12 @@ DedicatedWorker* DedicatedWorker::Create(
+     return nullptr;
+   }
+ 
++#if defined(__EMSCRIPTEN__)
++  // There is no second thread to run it on.
++  exception_state.ThrowDOMException(DOMExceptionCode::kNotSupportedError,
++                                    "Workers are not supported.");
++  return nullptr;
++#else
+   String compliant_url = TrustedTypesCheckForScriptURL(
+       url, context, trusted_types_names::kWorker,
+       trusted_types_names::kConstructor, exception_state);
+@@ -103,6 +109,7 @@ DedicatedWorker* DedicatedWorker::Create(
+   worker->UpdateStateIfNeeded();
+   worker->Start();
+   return worker;
++#endif
+ }
+ 
+ DedicatedWorker::DedicatedWorker(ExecutionContext* context,
 diff --git a/third_party/blink/renderer/modules/accessibility/BUILD.gn b/third_party/blink/renderer/modules/accessibility/BUILD.gn
 index 12a864b..9ae848b 100644
 --- a/third_party/blink/renderer/modules/accessibility/BUILD.gn
@@ -3240,6 +3265,25 @@ index 106c82a..ddeb63b 100644
    ]
    configs -= [ "//build/config/compiler:default_symbols" ]
    configs += blink_symbols_config
+diff --git a/third_party/blink/renderer/modules/webaudio/offline_audio_destination_handler.cc b/third_party/blink/renderer/modules/webaudio/offline_audio_destination_handler.cc
+index 5015f11..212756b 100644
+--- a/third_party/blink/renderer/modules/webaudio/offline_audio_destination_handler.cc
++++ b/third_party/blink/renderer/modules/webaudio/offline_audio_destination_handler.cc
+@@ -365,9 +365,14 @@ void OfflineAudioDestinationHandler::PrepareTaskRunnerForRendering() {
+   } else {
+     if (!render_thread_) {
+       // The context started from the non-AudioWorklet mode.
++#if defined(__EMSCRIPTEN__)
++      render_thread_task_runner_ = Context()->GetExecutionContext()->GetTaskRunner(
++          TaskType::kInternalMedia);
++#else
+       render_thread_ = NonMainThread::CreateThread(
+           ThreadCreationParams(ThreadType::kOfflineAudioRenderThread));
+       render_thread_task_runner_ = render_thread_->GetTaskRunner();
++#endif
+     }
+   }
+ 
 diff --git a/third_party/blink/renderer/modules/webgl/BUILD.gn b/third_party/blink/renderer/modules/webgl/BUILD.gn
 index d611207..75bc436 100644
 --- a/third_party/blink/renderer/modules/webgl/BUILD.gn
@@ -3291,6 +3335,28 @@ index 4d6a9ef..8f8e39e 100644
  
    if (is_win) {
      sources += [
+diff --git a/third_party/blink/renderer/platform/audio/hrtf_database_loader.cc b/third_party/blink/renderer/platform/audio/hrtf_database_loader.cc
+index 99d7a75..9ad5108 100644
+--- a/third_party/blink/renderer/platform/audio/hrtf_database_loader.cc
++++ b/third_party/blink/renderer/platform/audio/hrtf_database_loader.cc
+@@ -99,6 +99,9 @@ void HRTFDatabaseLoader::LoadAsynchronously() {
+   DCHECK(!hrtf_database_);
+   DCHECK(!thread_);
+ 
++#if defined(__EMSCRIPTEN__)
++  hrtf_database_ = std::make_unique<HRTFDatabase>(database_sample_rate_);
++#else
+   // Start the asynchronous database loading process.
+   thread_ = NonMainThread::CreateThread(
+       ThreadCreationParams(ThreadType::kHRTFDatabaseLoaderThread));
+@@ -106,6 +109,7 @@ void HRTFDatabaseLoader::LoadAsynchronously() {
+   PostCrossThreadTask(*thread_->GetTaskRunner(), FROM_HERE,
+                       CrossThreadBindOnce(&HRTFDatabaseLoader::LoadTask,
+                                           CrossThreadUnretained(this)));
++#endif
+ }
+ 
+ HRTFDatabase* HRTFDatabaseLoader::Database() {
 diff --git a/third_party/blink/renderer/platform/fonts/font_cache.cc b/third_party/blink/renderer/platform/fonts/font_cache.cc
 index 372b109..7be8fc5 100644
 --- a/third_party/blink/renderer/platform/fonts/font_cache.cc
@@ -8503,6 +8569,28 @@ index d68539a..5a4d6c1 100644
    ]
  }
 +not_needed([ "build_ime" ])
+diff --git a/ui/base/dragdrop/os_exchange_data_provider_factory.cc b/ui/base/dragdrop/os_exchange_data_provider_factory.cc
+index 4f3f3f5..8664ec7 100644
+--- a/ui/base/dragdrop/os_exchange_data_provider_factory.cc
++++ b/ui/base/dragdrop/os_exchange_data_provider_factory.cc
+@@ -10,6 +10,8 @@
+ #if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_FUCHSIA)
+ #include "ui/base/dragdrop/os_exchange_data_provider_factory_ozone.h"
+ #include "ui/base/dragdrop/os_exchange_data_provider_non_backed.h"
++#elif defined(__EMSCRIPTEN__)
++#include "ui/base/dragdrop/os_exchange_data_provider_non_backed.h"
+ #elif BUILDFLAG(IS_APPLE)
+ #include "ui/base/dragdrop/os_exchange_data_provider_builder_mac.h"
+ #elif BUILDFLAG(IS_WIN)
+@@ -35,7 +37,7 @@ OSExchangeDataProviderFactory::CreateProvider() {
+   return BuildOSExchangeDataProviderMac();
+ #elif BUILDFLAG(IS_WIN)
+   return std::make_unique<OSExchangeDataProviderWin>();
+-#elif BUILDFLAG(IS_FUCHSIA)
++#elif BUILDFLAG(IS_FUCHSIA) || defined(__EMSCRIPTEN__)
+   // Fuchsia uses OSExchangeDataProviderNonBacked since a platform-specific
+   // implementation is not planned. See crbug.com/42050646 for context.
+   return std::make_unique<OSExchangeDataProviderNonBacked>();
 diff --git a/ui/events/keycodes/dom/keycode_converter.cc b/ui/events/keycodes/dom/keycode_converter.cc
 index c69dd14..e7baa15 100644
 --- a/ui/events/keycodes/dom/keycode_converter.cc
