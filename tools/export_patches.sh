@@ -5,21 +5,24 @@
 
 # Writes the Chromium tree's changes back into this repository:
 #   export_patches.sh <chromium src>
-# Changes strip_testonly.py makes by itself are left out; setup.sh repeats them.
-set -e
+# engine/ gets the files that are wholly ours, patches/ the changes to the rest
+# and the list of BUILD.gn files setup.sh runs strip_testonly.py on, which the
+# patch then does not have to repeat. See export_patches.py for how changes are
+# found; MANGANESE_CACHE names its cache (default: pristine/ next to the tree).
+set -euo pipefail
+[ $# = 1 ] || { echo "usage: $0 <chromium src>" >&2; exit 2; }
 SRC=$(realpath "$1"); HERE=$(realpath "$(dirname "$0")"); REPO=$(dirname "$HERE")
-cd "$SRC"
-rm -rf "$REPO/engine"; mkdir -p "$REPO/engine/third_party/blink/renderer" "$REPO/patches"
-cp -r third_party/blink/renderer/manganese "$REPO/engine/third_party/blink/renderer/"
-cp -r manganese "$REPO/engine/"; cp BUILD.gn "$REPO/engine/BUILD.gn"
-W=$(mktemp -d); mkdir -p "$W/a" "$W/b"
-{ git diff --name-only base155; git ls-files --others --exclude-standard -- v8 base third_party/blink third_party/icu build net skia; } |
-  grep -vE '^(BUILD\.gn$|third_party/blink/renderer/manganese/|out/)|\.orig$|\.rej$|\.gch$|__pycache__' | sort -u | while read -r f; do
-  mkdir -p "$W/a/$(dirname "$f")" "$W/b/$(dirname "$f")"
-  git show "base155:$f" > "$W/a/$f" 2>/dev/null || rm -f "$W/a/$f"
-  [ -e "$f" ] && cp "$f" "$W/b/$f"
-done
-(cd "$W/a" && find . -name BUILD.gn -print0 | xargs -0 -r python3 "$HERE/strip_testonly.py" > /dev/null)
-(cd "$W" && diff -ruN a b > "$REPO/patches/chromium-155.0.8048.0.patch") || true
-wc -l "$REPO/patches/chromium-155.0.8048.0.patch"; rm -rf "$W"
-cp out/w/args.gn "$REPO/build-args.gn"
+. "$HERE/pins.sh"
+CACHE=$(realpath -m "${MANGANESE_CACHE:-$(dirname "$SRC")/pristine}")
+
+export CHROMIUM_VERSION CHROMIUM_TARBALL CHROMIUM_URL
+CHROMIUM_EXCLUDE=$(printf '%s\n' "${CHROMIUM_EXCLUDE[@]}") \
+  python3 "$HERE/export_patches.py" "$SRC" "$CACHE" "$REPO"
+
+[ -d "$SRC/third_party/blink/renderer/manganese" ] && [ -d "$SRC/manganese" ]
+rm -rf "${REPO:?}/engine"; mkdir -p "$REPO/engine/third_party/blink/renderer"
+cp -r "$SRC/third_party/blink/renderer/manganese" "$REPO/engine/third_party/blink/renderer/"
+cp -r "$SRC/manganese" "$REPO/engine/"; cp "$SRC/BUILD.gn" "$REPO/engine/BUILD.gn"
+find "$REPO/engine" -name '*.pyc' -delete
+find "$REPO/engine" -depth -name __pycache__ -empty -delete
+cp "$SRC/out/w/args.gn" "$REPO/build-args.gn"
