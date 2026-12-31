@@ -190,7 +190,7 @@ There is no cheap fourth option. Interpreter-only engines compiled to Wasm measu
 
 **Decision: B now, C as the product engine.** AGPL is ruled out, so option A is out. B unblocks Blink, bindings and every browser milestone with upstream BSD code. C is a separate track that starts in Phase 0 and replaces B piece by piece.
 
-**Clean-room rule for C.** Nobody working on the backend, human or agent, reads v8-wasm's or orivon's source or patches, and no session that has read them writes backend code. The design is derived from V8's own ports and documentation. One thing to settle: the research notes in this repository summarize orivon's published design documents and quote a few constants from one v8-wasm header. Those are facts and ideas rather than code, but if you want strict hygiene, delete those passages before backend work starts.
+**Clean-room rule for C.** Nobody working on the backend, human or agent, reads v8-wasm's or orivon's source or patches, and no session that has read them writes backend code. The design is derived from V8's own ports and documentation. The research notes in this repository summarize orivon's published design documents and quote a few constants from one v8-wasm header. Those are facts and ideas rather than code, and you decided they stay.
 
 **How C is staged**, each stage shippable on its own:
 
@@ -445,7 +445,7 @@ These are opening positions for a target iPad, to be replaced by measured values
 
 ## 9. Decisions needed from you
 
-1. **Licence: decided.** Chromium's BSD-style licence throughout, no AGPL, and you accepted the larger project. The remaining question is whether to scrub the v8-wasm passages from the research notes (4.5). I am not giving legal advice.
+1. **Licence: decided.** Chromium's BSD-style licence throughout, no AGPL, and you accepted the larger project. The research notes keep their summaries of v8-wasm's published design (4.5). I am not giving legal advice.
 2. **Relay: decided.** Users bring their own; the project hosts none.
 3. **Safari: decided.** Only the latest released version is supported, so workarounds for older releases are dropped as each new one ships.
 4. **Which iPads do you have?** The budgets in section 7 depend on RAM class, and the lowest-memory device you care about sets them.
