@@ -1,0 +1,213 @@
+#!/usr/bin/env node
+// Copyright 2026 The Manganese Authors
+// Use of this source code is governed by a BSD-style license that can be
+// found in the LICENSE file.
+
+// The relay a manganese user runs for themselves. It serves the page and
+// fetches what the engine asks for. No dependencies: `node relay.mjs`.
+//
+// PROTOTYPE: this relays whole HTTP requests, so whoever runs it can read
+// everything that passes through, passwords included. The plan replaces it
+// with a TCP tunnel and TLS inside the engine. Run it only for yourself.
+//
+//   PORT           8080
+//   HOST           127.0.0.1; set 0.0.0.0 to reach it from a tablet
+//   TOKEN          required in the page's URL (#token=...) when set, and
+//                  mandatory unless HOST is a loopback address
+//   ALLOW_PRIVATE  1 to let pages reach private and loopback addresses
+
+import { randomBytes, timingSafeEqual } from 'node:crypto';
+import dns from 'node:dns';
+import { createReadStream, existsSync, statSync } from 'node:fs';
+import http from 'node:http';
+import https from 'node:https';
+import net from 'node:net';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import zlib from 'node:zlib';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const PORT = Number(process.env.PORT ?? 8080);
+const HOST = process.env.HOST ?? '127.0.0.1';
+const ALLOW_PRIVATE = process.env.ALLOW_PRIVATE === '1';
+const LOOPBACK = ['127.0.0.1', '::1', 'localhost'].includes(HOST);
+const TOKEN = process.env.TOKEN ?? (LOOPBACK ? '' : randomBytes(12).toString('hex'));
+const MAX_BODY = 64 * 1024 * 1024;
+const MAX_REDIRECTS = 10;
+
+const blocked = new net.BlockList();
+for (const [range, bits] of [
+  ['0.0.0.0', 8], ['10.0.0.0', 8], ['100.64.0.0', 10], ['127.0.0.0', 8],
+  ['169.254.0.0', 16], ['172.16.0.0', 12], ['192.0.0.0', 24],
+  ['192.168.0.0', 16], ['198.18.0.0', 15], ['224.0.0.0', 4], ['240.0.0.0', 4],
+]) blocked.addSubnet(range, bits, 'ipv4');
+for (const [range, bits] of [
+  ['::', 127], ['64:ff9b::', 96], ['fc00::', 7], ['fe80::', 10], ['ff00::', 8],
+]) blocked.addSubnet(range, bits, 'ipv6');
+
+function isBlocked(address) {
+  const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/i.exec(address);
+  if (mapped) address = mapped[1];
+  return blocked.check(address, net.isIPv6(address) ? 'ipv6' : 'ipv4');
+}
+
+// Checked on the address being connected to, not on a lookup made earlier.
+function guardedLookup(hostname, options, callback) {
+  dns.lookup(hostname, { ...options, all: true }, (error, addresses) => {
+    if (error) return callback(error);
+    const allowed = ALLOW_PRIVATE ? addresses
+                                  : addresses.filter((a) => !isBlocked(a.address));
+    if (!allowed.length) return callback(new Error('address not allowed'));
+    if (options.all) return callback(null, allowed);
+    callback(null, allowed[0].address, allowed[0].family);
+  });
+}
+
+const HOP_BY_HOP = new Set(['connection', 'keep-alive', 'transfer-encoding',
+  'upgrade', 'proxy-authenticate', 'proxy-authorization', 'te', 'trailer',
+  'host', 'content-length', 'accept-encoding']);
+
+function requestOnce(url, method, headers, body) {
+  return new Promise((resolve, reject) => {
+    const target = new URL(url);
+    if (!['http:', 'https:'].includes(target.protocol)) {
+      return reject(new Error('scheme not allowed'));
+    }
+    const literal = target.hostname.replace(/^\[|\]$/g, '');
+    if (net.isIP(literal) && !ALLOW_PRIVATE && isBlocked(literal)) {
+      return reject(new Error('address not allowed'));
+    }
+    const out = { 'accept-encoding': 'gzip, deflate, br' };
+    for (const [name, value] of headers) {
+      if (!HOP_BY_HOP.has(name.toLowerCase())) out[name] = value;
+    }
+    if (body.length) out['content-length'] = body.length;
+    const request = (target.protocol === 'https:' ? https : http).request(
+        target, { method, headers: out, lookup: guardedLookup, timeout: 30000 },
+        resolve);
+    request.on('timeout', () => request.destroy(new Error('timed out')));
+    request.on('error', reject);
+    request.end(body);
+  });
+}
+
+async function follow(url, method, headers, body) {
+  for (let i = 0; i <= MAX_REDIRECTS; ++i) {
+    const response = await requestOnce(url, method, headers, body);
+    const location = response.headers.location;
+    if (![301, 302, 303, 307, 308].includes(response.statusCode) || !location) {
+      return { response, url };
+    }
+    response.resume();
+    const next = new URL(location, url);
+    if (next.origin !== new URL(url).origin) {
+      headers = headers.filter(([name]) =>
+          !['authorization', 'cookie'].includes(name.toLowerCase()));
+    }
+    url = next.href;
+    if (response.statusCode === 303 ||
+        (response.statusCode < 303 && method === 'POST')) {
+      method = 'GET';
+      body = Buffer.alloc(0);
+      headers = headers.filter(([name]) => !/^content-/i.test(name));
+    }
+  }
+  throw new Error('too many redirects');
+}
+
+function decoded(response) {
+  switch ((response.headers['content-encoding'] ?? '').toLowerCase()) {
+    case 'gzip': case 'x-gzip': return response.pipe(zlib.createGunzip());
+    case 'deflate': return response.pipe(zlib.createInflate());
+    case 'br': return response.pipe(zlib.createBrotliDecompress());
+    default: return response;
+  }
+}
+
+function authorized(request) {
+  if (!TOKEN) return true;
+  const given = Buffer.from(String(request.headers['x-manganese-token'] ?? ''));
+  const wanted = Buffer.from(TOKEN);
+  return given.length === wanted.length && timingSafeEqual(given, wanted);
+}
+
+async function handleFetch(request, reply) {
+  if (!authorized(request)) return reply.writeHead(401).end('token required');
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of request) {
+    size += chunk.length;
+    if (size > MAX_BODY) return reply.writeHead(413).end();
+    chunks.push(chunk);
+  }
+  try {
+    const { url, method, headers } = JSON.parse(Buffer.from(
+        String(request.headers['x-manganese-request']), 'base64').toString());
+    const result = await follow(url, method, headers, Buffer.concat(chunks));
+    const { rawHeaders } = result.response;
+    const pairs = [];
+    for (let i = 0; i < rawHeaders.length; i += 2) {
+      if (!/^(content-encoding|content-length|transfer-encoding)$/i
+               .test(rawHeaders[i])) {
+        pairs.push([rawHeaders[i], rawHeaders[i + 1]]);
+      }
+    }
+    reply.writeHead(200, {
+      'content-type': 'application/octet-stream',
+      'cache-control': 'no-store',
+      'x-manganese-response': Buffer.from(JSON.stringify({
+        status: result.response.statusCode, url: result.url, headers: pairs,
+      })).toString('base64'),
+    });
+    const body = decoded(result.response);
+    body.on('error', () => reply.destroy());
+    body.pipe(reply);
+  } catch (error) {
+    reply.writeHead(502, { 'content-type': 'text/plain' }).end(error.message);
+  }
+}
+
+const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript',
+  '.mjs': 'text/javascript', '.css': 'text/css', '.wasm': 'application/wasm',
+  '.ttf': 'font/ttf', '.woff2': 'font/woff2', '.png': 'image/png',
+  '.json': 'application/json', '.webmanifest': 'application/manifest+json' };
+
+function handleStatic(request, reply) {
+  let name = decodeURIComponent(new URL(request.url, 'http://x').pathname);
+  if (name === '/') name = '/index.html';
+  const base = name.startsWith('/dist/') ? ROOT : path.join(ROOT, 'shell');
+  const file = path.join(base, path.normalize(name));
+  if (!file.startsWith(base + path.sep) || !existsSync(file) ||
+      !statSync(file).isFile()) {
+    return reply.writeHead(404).end('not found');
+  }
+  const headers = {
+    'content-type': TYPES[path.extname(file)] ?? 'application/octet-stream',
+    'cross-origin-opener-policy': 'same-origin',
+    'cross-origin-embedder-policy': 'require-corp',
+    'cache-control': 'no-cache',
+  };
+  const compressed = `${file}.br`;
+  if (existsSync(compressed) &&
+      /\bbr\b/.test(String(request.headers['accept-encoding']))) {
+    headers['content-encoding'] = 'br';
+    reply.writeHead(200, headers);
+    return createReadStream(compressed).pipe(reply);
+  }
+  headers['content-length'] = statSync(file).size;
+  reply.writeHead(200, headers);
+  createReadStream(file).pipe(reply);
+}
+
+http.createServer((request, reply) => {
+  const { pathname } = new URL(request.url, 'http://x');
+  if (pathname === '/fetch' && request.method === 'POST') {
+    handleFetch(request, reply).catch(() => reply.destroy());
+  } else if (request.method === 'GET' || request.method === 'HEAD') {
+    handleStatic(request, reply);
+  } else {
+    reply.writeHead(405).end();
+  }
+}).listen(PORT, HOST, () => {
+  console.log(`manganese: http://${HOST}:${PORT}/${TOKEN ? `#token=${TOKEN}` : ''}`);
+});

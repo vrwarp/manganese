@@ -1,0 +1,112 @@
+# Copyright 2026 The Manganese Authors
+# Use of this source code is governed by a BSD-style license that can be
+# found in the LICENSE file.
+
+import("//tools/grit/repack.gni")
+
+assert(is_wasm)
+
+repack("data_pak") {
+  sources = [
+    "$root_gen_dir/third_party/blink/public/resources/blink_resources.pak",
+    "$root_gen_dir/third_party/blink/public/resources/blink_scaled_resources_100_percent.pak",
+  ]
+  deps = [
+    "//third_party/blink/public:resources",
+    "//third_party/blink/public:scaled_resources_100_percent",
+  ]
+  output = "$target_gen_dir/data.pak"
+}
+
+repack("strings_pak") {
+  sources = [
+    "$root_gen_dir/third_party/blink/public/strings/blink_strings_en-US.pak",
+    "$root_gen_dir/ui/strings/app_locale_settings_en-US.pak",
+  ]
+  deps = [
+    "//third_party/blink/public/strings",
+    "//ui/strings",
+  ]
+  output = "$target_gen_dir/strings.pak"
+}
+
+action("embedded_paks") {
+  script = "embed_paks.py"
+  inputs = [
+    "$target_gen_dir/data.pak",
+    "$target_gen_dir/strings.pak",
+  ]
+  outputs = [ "$target_gen_dir/resources.cc" ]
+  args = [
+    rebase_path(outputs[0], root_build_dir),
+    "DataPak=" + rebase_path(inputs[0], root_build_dir),
+    "StringsPak=" + rebase_path(inputs[1], root_build_dir),
+  ]
+  deps = [
+    ":data_pak",
+    ":strings_pak",
+  ]
+}
+
+executable("engine") {
+  output_name = "manganese"
+
+  sources = [
+    "engine.cc",
+    "fetch_loader.cc",
+    "fetch_loader.h",
+    "host_fonts.cc",
+    "host_fonts.h",
+    "resources.h",
+    "runtime.cc",
+    "runtime.h",
+  ]
+  sources += get_target_outputs(":embedded_paks")
+
+  configs += [
+    "//third_party/blink/renderer:config",
+    "//third_party/blink/renderer:inside_blink",
+    "//build/config/compiler:wexit_time_destructors",
+  ]
+
+  deps = [
+    ":embedded_paks",
+    "//base",
+    "//base:i18n",
+    "//cc/paint",
+    "//components/webcrypto",
+    "//gin",
+    "//mojo/core/embedder",
+    "//mojo/public/cpp/bindings",
+    "//net",
+    "//services/network/public/cpp",
+    "//skia",
+    "//third_party/blink/public:blink",
+    "//third_party/blink/renderer/controller",
+    "//third_party/blink/renderer/core",
+    "//third_party/blink/renderer/modules",
+    "//third_party/blink/renderer/platform",
+    "//ui/base",
+    "//ui/display",
+    "//ui/gfx",
+    "//ui/gfx/geometry",
+    "//url",
+    "//v8",
+  ]
+
+  ldflags = [
+    "--no-entry",
+    "-sENVIRONMENT=web,worker,node",
+    "-sSTACK_SIZE=8388608",
+    "-sINITIAL_MEMORY=268435456",
+    "-sMAXIMUM_MEMORY=2GB",
+    "-sEXPORTED_FUNCTIONS=_malloc,_free",
+    "-sEXPORTED_RUNTIME_METHODS=HEAPU8,UTF8ToString,stringToUTF8,lengthBytesUTF8",
+    "-sERROR_ON_UNDEFINED_SYMBOLS=0",
+    "-sMODULARIZE",
+    "-sEXPORT_ES6",
+    "-sFILESYSTEM=1",
+    "-O1",
+    "--profiling-funcs",
+  ]
+}

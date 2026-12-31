@@ -1,0 +1,9 @@
+# Copyright 2026 The Manganese Authors
+# Use of this source code is governed by a BSD-style license that can be
+# found in the LICENSE file.
+
+# Upstream's root file names every Chromium target, most of which cannot be
+# configured for this build. Only what manganese needs is reachable here.
+group("gn_all") {
+  deps = [ "//manganese" ]
+}

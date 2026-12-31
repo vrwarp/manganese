@@ -1,0 +1,93 @@
+// Copyright 2026 The Manganese Authors
+// Use of this source code is governed by a BSD-style license that can be
+// found in the LICENSE file.
+
+#ifndef THIRD_PARTY_BLINK_RENDERER_MANGANESE_FETCH_LOADER_H_
+#define THIRD_PARTY_BLINK_RENDERER_MANGANESE_FETCH_LOADER_H_
+
+#include <stdint.h>
+
+#include <memory>
+#include <optional>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "base/functional/callback.h"
+#include "base/memory/weak_ptr.h"
+#include "third_party/blink/public/platform/web_url_response.h"
+#include "third_party/blink/renderer/platform/loader/fetch/url_loader/url_loader.h"
+#include "url/gurl.h"
+
+namespace manganese {
+
+// What the host's network answered. The host follows redirects, so `url` is
+// where the bytes came from.
+struct HostResponse {
+  bool ok = false;
+  int status = 0;
+  GURL url;
+  std::vector<std::pair<std::string, std::string>> headers;
+  std::vector<uint8_t> body;
+};
+
+using HostFetchCallback = base::OnceCallback<void(HostResponse)>;
+
+// Starts a request on the host. `body` may be empty. Returns its id.
+int StartHostFetch(const GURL& url,
+                   const std::string& method,
+                   const std::string& headers,
+                   const std::string& body,
+                   HostFetchCallback callback);
+void CancelHostFetch(int id);
+
+// Builds Blink's response, without a type (basic, cors, opaque).
+blink::WebURLResponse ToWebURLResponse(const HostResponse& response);
+
+// Loads a document's subresources through the host.
+class FetchLoader final : public blink::URLLoader {
+ public:
+  FetchLoader();
+  ~FetchLoader() override;
+
+  void LoadSynchronously(
+      std::unique_ptr<network::ResourceRequest> request,
+      scoped_refptr<const blink::SecurityOrigin> top_frame_origin,
+      bool download_to_blob,
+      bool no_mime_sniffing,
+      base::TimeDelta timeout_interval,
+      blink::URLLoaderClient* client,
+      blink::WebURLResponse& response,
+      std::optional<blink::WebURLError>& error,
+      scoped_refptr<blink::SharedBuffer>& data,
+      int64_t& encoded_data_length,
+      uint64_t& encoded_body_length,
+      scoped_refptr<blink::BlobDataHandle>& downloaded_blob,
+      std::unique_ptr<blink::ResourceLoadInfoNotifierWrapper>
+          resource_load_info_notifier_wrapper) override;
+  void LoadAsynchronously(
+      std::unique_ptr<network::ResourceRequest> request,
+      scoped_refptr<const blink::SecurityOrigin> top_frame_origin,
+      bool no_mime_sniffing,
+      std::unique_ptr<blink::ResourceLoadInfoNotifierWrapper>
+          resource_load_info_notifier_wrapper,
+      blink::CodeCacheHost* code_cache_host,
+      blink::URLLoaderClient* client) override;
+  void Freeze(blink::LoaderFreezeMode mode) override {}
+  void DidChangePriority(blink::WebURLRequest::Priority new_priority,
+                         int intra_priority_value) override {}
+  scoped_refptr<base::SingleThreadTaskRunner> GetTaskRunnerForBodyLoader()
+      override;
+
+ private:
+  void OnResponse(std::unique_ptr<network::ResourceRequest> request,
+                  blink::URLLoaderClient* client,
+                  HostResponse response);
+
+  int fetch_id_ = 0;
+  base::WeakPtrFactory<FetchLoader> weak_factory_{this};
+};
+
+}  // namespace manganese
+
+#endif  // THIRD_PARTY_BLINK_RENDERER_MANGANESE_FETCH_LOADER_H_

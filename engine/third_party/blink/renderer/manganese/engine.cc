@@ -1,0 +1,555 @@
+// Copyright 2026 The Manganese Authors
+// Use of this source code is governed by a BSD-style license that can be
+// found in the LICENSE file.
+
+// The thin embedder: one page, one frame tree, driven by its host's event
+// loop. There is no browser process; navigations are fetched and committed
+// here, following core/frame/frame_test_helpers.cc. There is no compositor
+// either: each frame is recorded by Blink and played into a bitmap.
+
+#include <emscripten/emscripten.h>
+#include <stdint.h>
+
+#include <memory>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "base/containers/span.h"
+#include "base/no_destructor.h"
+#include "base/run_loop.h"
+#include "base/task/single_thread_task_runner.h"
+#include "base/unguessable_token.h"
+#include "cc/paint/skia_paint_canvas.h"
+#include "components/viz/common/surfaces/frame_sink_id.h"
+#include "mojo/public/cpp/bindings/associated_receiver.h"
+#include "mojo/public/cpp/bindings/associated_remote.h"
+#include "third_party/blink/public/common/input/web_coalesced_input_event.h"
+#include "third_party/blink/public/common/input/web_keyboard_event.h"
+#include "third_party/blink/public/common/input/web_mouse_event.h"
+#include "third_party/blink/public/common/input/web_mouse_wheel_event.h"
+#include "third_party/blink/public/mojom/frame/policy_container.mojom-blink.h"
+#include "third_party/blink/public/mojom/page/widget.mojom-blink.h"
+#include "third_party/blink/public/mojom/widget/platform_widget.mojom-blink.h"
+#include "third_party/blink/public/platform/scheduler/web_agent_group_scheduler.h"
+#include "third_party/blink/public/platform/web_policy_container.h"
+#include "third_party/blink/public/web/web_console_message.h"
+#include "third_party/blink/public/web/web_local_frame_client.h"
+#include "third_party/blink/public/web/web_navigation_control.h"
+#include "third_party/blink/public/web/web_navigation_params.h"
+#include "third_party/blink/public/web/web_non_composited_widget_client.h"
+#include "third_party/blink/public/web/web_script_source.h"
+#include "third_party/blink/public/web/web_settings.h"
+#include "third_party/blink/public/web/web_view_client.h"
+#include "third_party/blink/renderer/core/dom/document.h"
+#include "third_party/blink/renderer/core/editing/ime/input_method_controller.h"
+#include "third_party/blink/renderer/core/exported/web_view_impl.h"
+#include "third_party/blink/renderer/core/frame/local_dom_window.h"
+#include "third_party/blink/renderer/core/frame/local_frame.h"
+#include "third_party/blink/renderer/core/frame/local_frame_view.h"
+#include "third_party/blink/renderer/core/frame/web_frame_widget_impl.h"
+#include "third_party/blink/renderer/core/frame/web_local_frame_impl.h"
+#include "third_party/blink/renderer/core/input/event_handler.h"
+#include "third_party/blink/renderer/core/layout/hit_test_result.h"
+#include "third_party/blink/renderer/core/layout/layout_box.h"
+#include "third_party/blink/renderer/core/loader/document_loader.h"
+#include "third_party/blink/renderer/core/page/focus_controller.h"
+#include "third_party/blink/renderer/core/page/page.h"
+#include "third_party/blink/renderer/core/paint/paint_layer_scrollable_area.h"
+#include "third_party/blink/renderer/manganese/fetch_loader.h"
+#include "third_party/blink/renderer/manganese/host_fonts.h"
+#include "third_party/blink/renderer/manganese/runtime.h"
+#include "third_party/blink/renderer/platform/heap/thread_state.h"
+#include "third_party/blink/renderer/platform/scheduler/public/thread_scheduler.h"
+#include "third_party/blink/renderer/platform/weborigin/security_origin.h"
+#include "third_party/skia/include/core/SkBitmap.h"
+#include "third_party/skia/include/core/SkCanvas.h"
+#include "ui/events/keycodes/dom/dom_code.h"
+#include "ui/events/keycodes/dom/dom_key.h"
+#include "ui/events/keycodes/dom/keycode_converter.h"
+
+EM_JS(void, manganese_js_console, (int level, const char* text), {
+  Module["host"]["console"](level, UTF8ToString(text));
+});
+EM_JS(void, manganese_js_committed, (const char* url), {
+  Module["host"]["committed"](UTF8ToString(url));
+});
+EM_JS(void, manganese_js_title, (const char* title), {
+  Module["host"]["title"](UTF8ToString(title));
+});
+
+namespace manganese {
+
+namespace {
+
+using blink::mojom::blink::FrameWidget;
+using blink::mojom::blink::FrameWidgetHost;
+using blink::mojom::blink::Widget;
+using blink::mojom::blink::WidgetHost;
+
+viz::FrameSinkId NextFrameSinkId() {
+  static uint32_t next = 0;
+  return viz::FrameSinkId(1, ++next);
+}
+
+// One frame of the page.
+class FrameClient final : public blink::WebLocalFrameClient {
+ public:
+  FrameClient() = default;
+  ~FrameClient() override = default;
+
+  // Fetches `url` and commits what comes back.
+  void Navigate(std::unique_ptr<blink::WebNavigationInfo> info) {
+    if (fetch_id_) {
+      CancelHostFetch(fetch_id_);
+      fetch_id_ = 0;
+    }
+    const blink::KURL url = info->url_request.Url();
+    if (blink::DocumentLoader::WillLoadUrlAsEmpty(url) ||
+        !url.ProtocolIsInHTTPFamily()) {
+      Commit(blink::WebNavigationParams::CreateFromInfo(*info));
+      return;
+    }
+    const std::string method = info->url_request.HttpMethod().Utf8();
+    fetch_id_ = StartHostFetch(
+        GURL(url), method,
+        "Accept: text/html,application/xhtml+xml,*/*;q=0.8\n", std::string(),
+        base::BindOnce(&FrameClient::OnDocument, weak_factory_.GetWeakPtr(),
+                       blink::WebNavigationParams::CreateFromInfo(*info)));
+  }
+
+  void NavigateFromHost(const GURL& url) {
+    auto params = std::make_unique<blink::WebNavigationParams>();
+    params->url = blink::WebURL(blink::KURL(url));
+    params->is_browser_initiated = true;
+    if (fetch_id_) {
+      CancelHostFetch(fetch_id_);
+    }
+    fetch_id_ = StartHostFetch(
+        url, "GET", "Accept: text/html,application/xhtml+xml,*/*;q=0.8\n",
+        std::string(),
+        base::BindOnce(&FrameClient::OnDocument, weak_factory_.GetWeakPtr(),
+                       std::move(params)));
+  }
+
+  // blink::WebLocalFrameClient:
+  void BindToFrame(blink::WebNavigationControl* frame) override {
+    frame_ = frame;
+  }
+  void FrameDetached(blink::DetachReason reason) override {
+    if (fetch_id_) {
+      CancelHostFetch(fetch_id_);
+    }
+    frame_->Close(reason);
+    frame_ = nullptr;
+    if (owned_by_frame_) {
+      delete this;
+    }
+  }
+  void BeginNavigation(std::unique_ptr<blink::WebNavigationInfo> info) override {
+    if (blink::DocumentLoader::WillLoadUrlAsEmpty(info->url_request.Url()) &&
+        frame_->IsOnInitialEmptyDocument()) {
+      Commit(blink::WebNavigationParams::CreateFromInfo(*info));
+      return;
+    }
+    if (!frame_->WillStartNavigation(*info)) {
+      return;
+    }
+    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE, base::BindOnce(&FrameClient::Navigate,
+                                  weak_factory_.GetWeakPtr(), std::move(info)));
+  }
+  std::unique_ptr<blink::URLLoader> CreateURLLoaderForTesting() override {
+    return std::make_unique<FetchLoader>();
+  }
+  void DidAddMessageToConsole(const blink::WebConsoleMessage& message,
+                              const blink::WebString& source_name,
+                              unsigned source_line,
+                              const blink::WebString& stack_trace) override {
+    std::string text = message.text.Utf8();
+    if (!source_name.IsEmpty()) {
+      text += " (" + source_name.Utf8() + ":" + std::to_string(source_line) +
+              ")";
+    }
+    manganese_js_console(static_cast<int>(message.level), text.c_str());
+  }
+  void DidReceiveTitle(const blink::WebString& title) override {
+    if (!owned_by_frame_) {
+      manganese_js_title(title.Utf8().c_str());
+    }
+  }
+  bool IsPluginHandledExternally(const blink::WebElement&,
+                                 const blink::WebURL&,
+                                 const blink::WebString&) override {
+    return false;
+  }
+
+ private:
+  void OnDocument(std::unique_ptr<blink::WebNavigationParams> params,
+                  HostResponse host) {
+    fetch_id_ = 0;
+    if (!frame_) {
+      return;
+    }
+    if (!host.ok) {
+      static constexpr char kError[] =
+          "<!doctype html><title>Cannot load page</title><h1>This page could "
+          "not be loaded</h1><p>The relay did not return a response.</p>";
+      blink::WebNavigationParams::FillStaticResponse(
+          params.get(), blink::WebString::FromUtf8("text/html"),
+          blink::WebString::FromUtf8("UTF-8"),
+          base::span_from_cstring(kError));
+      Commit(std::move(params));
+      return;
+    }
+    const blink::WebURLResponse response = ToWebURLResponse(host);
+    params->url = blink::WebURL(blink::KURL(host.url));
+    blink::WebString mime_type = response.MimeType();
+    blink::WebNavigationParams::FillStaticResponse(
+        params.get(), mime_type, response.TextEncodingName(),
+        base::as_chars(base::span(host.body)));
+    params->response = response;
+    Commit(std::move(params));
+  }
+
+  void Commit(std::unique_ptr<blink::WebNavigationParams> params) {
+    const blink::KURL url = params->url;
+    if (!owned_by_frame_ || params->storage_key.IsNull()) {
+      params->storage_key = blink::BlinkStorageKey::CreateFirstParty(
+          blink::SecurityOrigin::Create(url));
+    }
+    params->navigation_timings.navigation_start = base::TimeTicks::Now();
+    params->navigation_timings.fetch_start = base::TimeTicks::Now();
+    mojo::AssociatedRemote<blink::mojom::blink::PolicyContainerHost> host;
+    std::ignore = host.BindNewEndpointAndPassDedicatedReceiver();
+    params->policy_container = std::make_unique<blink::WebPolicyContainer>(
+        blink::WebPolicyContainerPolicies(), host.Unbind());
+    frame_->CommitNavigation(std::move(params), nullptr);
+    if (!owned_by_frame_) {
+      manganese_js_committed(url.GetString().Utf8().c_str());
+    }
+  }
+
+  blink::WebNavigationControl* frame_ = nullptr;
+  bool owned_by_frame_ = false;
+  int fetch_id_ = 0;
+  base::WeakPtrFactory<FrameClient> weak_factory_{this};
+};
+
+class Engine final : public blink::WebViewClient,
+                     public blink::WebNonCompositedWidgetClient {
+ public:
+  static Engine& Get() {
+    static base::NoDestructor<Engine> engine;
+    return *engine;
+  }
+
+  void Start(int width, int height, float scale) {
+    blink::scheduler::WebThreadScheduler* scheduler = InitializeRuntime();
+    std::ignore = scheduler;
+    agent_group_scheduler_ = blink::ThreadScheduler::Current()
+                                 ->ToMainThreadScheduler()
+                                 ->CreateAgentGroupScheduler();
+    web_view_ = blink::To<blink::WebViewImpl>(blink::WebView::Create(
+        this, /*is_hidden=*/false, /*prerender_param=*/nullptr,
+        /*fenced_frame_mode=*/std::nullopt, /*compositing_enabled=*/false,
+        /*widgets_never_composited=*/true, /*opener=*/nullptr,
+        mojo::NullAssociatedReceiver(), *agent_group_scheduler_,
+        /*session_storage_namespace_id=*/std::string(),
+        /*page_base_background_color=*/std::nullopt,
+        base::UnguessableToken::Create(), /*color_provider_colors=*/nullptr,
+        /*history_index=*/-1, /*history_length=*/0));
+    blink::WebSettings* settings = web_view_->GetSettings();
+    settings->SetJavaScriptEnabled(true);
+    settings->SetLoadsImagesAutomatically(true);
+    settings->SetDOMPasteAllowed(true);
+    settings->SetPluginsEnabled(false);
+    web_view_->GetPage()->UpdateColorProvidersForTest();
+    web_view_->SetDefaultPageScaleLimits(1, 1);
+
+    blink::WebLocalFrame* frame = blink::WebLocalFrame::CreateMainFrame(
+        web_view_, &main_client_, nullptr, mojo::NullRemote(),
+        blink::LocalFrameToken(), blink::DocumentToken(),
+        blink::InitiatorStateToken(), /*policy_container=*/nullptr);
+    InitializeWidget(frame);
+    web_view_->DidAttachLocalMainFrame();
+    Resize(width, height, scale);
+    web_view_->GetPage()->GetFocusController().SetActive(true);
+    web_view_->GetPage()->GetFocusController().SetFocused(true);
+  }
+
+  void Resize(int width, int height, float scale) {
+    scale_ = scale;
+    size_ = gfx::Size(width, height);
+    web_view_->SetZoomFactorForDeviceScaleFactor(scale);
+    Widget()->Resize(size_);
+    web_view_->GetPage()->GetVisualViewport();
+    needs_frame_ = true;
+  }
+
+  void Navigate(const GURL& url) { main_client_.NavigateFromHost(url); }
+
+  // Runs what is ready to run. Collects garbage when enough has been
+  // allocated: only here does no frame hold a pointer into Blink's heap.
+  void Tick() {
+    base::RunLoop().RunUntilIdle();
+    const size_t used =
+        blink::ThreadState::Current()->cpp_heap().GetHeapHandle()
+            ? static_cast<size_t>(emscripten_get_heap_size())
+            : 0;
+    std::ignore = used;
+  }
+
+  // Draws a frame if one is due. Returns its pixels, or null.
+  const void* Frame() {
+    if (!needs_frame_) {
+      return nullptr;
+    }
+    needs_frame_ = false;
+    web_view_->GetPage()->Animate(base::TimeTicks::Now());
+    if (!MainFrame()) {
+      return nullptr;
+    }
+    Widget()->UpdateLifecycle(blink::WebLifecycleUpdate::kAll,
+                              blink::DocumentUpdateReason::kBeginMainFrame);
+    if (bitmap_.width() != size_.width() || bitmap_.height() != size_.height()) {
+      bitmap_.allocPixels(SkImageInfo::Make(size_.width(), size_.height(),
+                                            kRGBA_8888_SkColorType,
+                                            kPremul_SkAlphaType));
+    }
+    SkCanvas sk_canvas(bitmap_);
+    sk_canvas.clear(SK_ColorWHITE);
+    cc::SkiaPaintCanvas canvas(&sk_canvas);
+    web_view_->PaintContent(&canvas, gfx::Rect(size_));
+    return bitmap_.getPixels();
+  }
+
+  void Mouse(blink::WebInputEvent::Type type,
+             float x,
+             float y,
+             int button,
+             int clicks,
+             int modifiers) {
+    blink::WebMouseEvent event(type, modifiers, base::TimeTicks::Now());
+    event.pointer_type = blink::WebPointerProperties::PointerType::kMouse;
+    event.button = button < 0
+                       ? blink::WebPointerProperties::Button::kNoButton
+                       : static_cast<blink::WebPointerProperties::Button>(button);
+    event.click_count = clicks;
+    event.SetPositionInWidget(x, y);
+    event.SetPositionInScreen(x, y);
+    Send(event);
+  }
+
+  void Wheel(float x, float y, float dx, float dy, int modifiers) {
+    blink::WebMouseWheelEvent event(blink::WebInputEvent::Type::kMouseWheel,
+                                    modifiers, base::TimeTicks::Now());
+    event.SetPositionInWidget(x, y);
+    event.SetPositionInScreen(x, y);
+    event.delta_x = -dx;
+    event.delta_y = -dy;
+    event.dispatch_type = blink::WebInputEvent::DispatchType::kBlocking;
+    event.phase = blink::WebMouseWheelEvent::kPhaseBegan;
+    if (Send(event) != blink::WebInputEventResult::kNotHandled) {
+      return;
+    }
+    ScrollAt(gfx::PointF(x, y), gfx::Vector2dF(dx, dy));
+  }
+
+  void Key(blink::WebInputEvent::Type type,
+           const char* key,
+           const char* code,
+           int windows_key_code,
+           const char* text,
+           int modifiers) {
+    blink::WebKeyboardEvent event(type, modifiers, base::TimeTicks::Now());
+    event.dom_key = ui::KeycodeConverter::KeyStringToDomKey(key);
+    event.dom_code =
+        static_cast<int>(ui::KeycodeConverter::CodeStringToDomCode(code));
+    event.windows_key_code = windows_key_code;
+    event.native_key_code = windows_key_code;
+    const blink::String characters = blink::String::FromUtf8(text);
+    for (unsigned i = 0;
+         i < characters.length() &&
+         i < blink::WebKeyboardEvent::kTextLengthCap - 1;
+         ++i) {
+      event.text[i] = characters[i];
+      event.unmodified_text[i] = characters[i];
+    }
+    Send(event);
+  }
+
+  void Execute(const char* script) {
+    if (blink::WebLocalFrameImpl* frame = MainFrame()) {
+      frame->ExecuteScript(
+          blink::WebScriptSource(blink::WebString::FromUtf8(script)));
+    }
+  }
+
+  void CollectGarbage() {
+    blink::ThreadState::Current()->CollectAllGarbageForTesting(
+        blink::ThreadState::StackState::kNoHeapPointers);
+  }
+
+  // blink::WebNonCompositedWidgetClient:
+  void ScheduleNonCompositedAnimation() override { needs_frame_ = true; }
+
+ private:
+  blink::WebLocalFrameImpl* MainFrame() {
+    return web_view_ ? web_view_->MainFrameImpl() : nullptr;
+  }
+  blink::WebFrameWidgetImpl* Widget() {
+    return MainFrame()->FrameWidgetImpl();
+  }
+
+  blink::WebInputEventResult Send(const blink::WebInputEvent& event) {
+    if (!MainFrame()) {
+      return blink::WebInputEventResult::kNotHandled;
+    }
+    // Hit testing needs layout; without a compositor nothing else ensures it.
+    Widget()->UpdateLifecycle(blink::WebLifecycleUpdate::kLayout,
+                              blink::DocumentUpdateReason::kInput);
+    blink::WebFrameWidget* widget = Widget();
+    return widget->HandleInputEvent(
+        blink::WebCoalescedInputEvent(event, ui::LatencyInfo()));
+  }
+
+  // Scrolls the nearest box under `point` that can move that way.
+  void ScrollAt(const gfx::PointF& point, const gfx::Vector2dF& delta) {
+    blink::LocalFrame* frame = MainFrame() ? MainFrame()->GetFrame() : nullptr;
+    if (!frame || !frame->View()) {
+      return;
+    }
+    const blink::HitTestLocation location(
+        frame->View()->ConvertFromRootFrame(gfx::ToFlooredPoint(point)));
+    const blink::HitTestResult result =
+        frame->GetEventHandler().HitTestResultAtLocation(location);
+    blink::LayoutObject* object =
+        result.InnerNode() ? result.InnerNode()->GetLayoutObject() : nullptr;
+    for (; object; object = object->Parent()) {
+      auto* box = blink::DynamicTo<blink::LayoutBox>(object);
+      if (box && box->GetScrollableArea() && box->IsUserScrollable() &&
+          Scroll(box->GetScrollableArea(), delta)) {
+        return;
+      }
+    }
+    Scroll(frame->View()->LayoutViewport(), delta);
+  }
+
+  bool Scroll(blink::ScrollableArea* area, const gfx::Vector2dF& delta) {
+    const blink::ScrollOffset before = area->GetScrollOffset();
+    area->SetScrollOffset(area->ClampScrollOffset(before + delta),
+                          blink::mojom::blink::ScrollType::kUser);
+    needs_frame_ = true;
+    return area->GetScrollOffset() != before;
+  }
+
+  void InitializeWidget(blink::WebLocalFrame* frame) {
+    mojo::AssociatedRemote<manganese::FrameWidget> frame_widget;
+    auto frame_widget_receiver =
+        frame_widget.BindNewEndpointAndPassDedicatedReceiver();
+    mojo::AssociatedRemote<manganese::FrameWidgetHost> frame_widget_host;
+    std::ignore = frame_widget_host.BindNewEndpointAndPassDedicatedReceiver();
+    mojo::AssociatedRemote<manganese::Widget> widget;
+    auto widget_receiver = widget.BindNewEndpointAndPassDedicatedReceiver();
+    mojo::AssociatedRemote<manganese::WidgetHost> widget_host;
+    std::ignore = widget_host.BindNewEndpointAndPassDedicatedReceiver();
+    blink::WebFrameWidget* frame_widget_impl = frame->InitializeFrameWidget(
+        frame_widget_host.Unbind(), std::move(frame_widget_receiver),
+        widget_host.Unbind(), std::move(widget_receiver), NextFrameSinkId());
+    frame_widget_impl->InitializeNonCompositing(this);
+    frame_widget_remote_ = std::move(frame_widget);
+    widget_remote_ = std::move(widget);
+  }
+
+  std::unique_ptr<blink::scheduler::WebAgentGroupScheduler>
+      agent_group_scheduler_;
+  blink::WebViewImpl* web_view_ = nullptr;
+  FrameClient main_client_;
+  mojo::AssociatedRemote<manganese::FrameWidget> frame_widget_remote_;
+  mojo::AssociatedRemote<manganese::Widget> widget_remote_;
+  gfx::Size size_;
+  float scale_ = 1;
+  bool needs_frame_ = true;
+  SkBitmap bitmap_;
+};
+
+}  // namespace
+
+}  // namespace manganese
+
+using manganese::Engine;
+
+extern "C" {
+
+EMSCRIPTEN_KEEPALIVE int manganese_add_font(const uint8_t* bytes, int length) {
+  // SAFETY: the host passes a buffer it allocated with this length.
+  return manganese::AddHostFont(
+      UNSAFE_BUFFERS(base::span(bytes, static_cast<size_t>(length))));
+}
+
+EMSCRIPTEN_KEEPALIVE void manganese_start(int width, int height, float scale) {
+  Engine::Get().Start(width, height, scale);
+}
+
+EMSCRIPTEN_KEEPALIVE void manganese_resize(int width, int height, float scale) {
+  Engine::Get().Resize(width, height, scale);
+}
+
+EMSCRIPTEN_KEEPALIVE void manganese_navigate(const char* url) {
+  Engine::Get().Navigate(GURL(url));
+}
+
+EMSCRIPTEN_KEEPALIVE void manganese_tick() {
+  Engine::Get().Tick();
+}
+
+EMSCRIPTEN_KEEPALIVE const void* manganese_frame() {
+  return Engine::Get().Frame();
+}
+
+EMSCRIPTEN_KEEPALIVE void manganese_collect_garbage() {
+  Engine::Get().CollectGarbage();
+}
+
+EMSCRIPTEN_KEEPALIVE void manganese_execute(const char* script) {
+  Engine::Get().Execute(script);
+}
+
+// `type`: 0 down, 1 up, 2 move, 3 leave. Modifiers are WebInputEvent's.
+EMSCRIPTEN_KEEPALIVE void manganese_mouse(int type,
+                                          float x,
+                                          float y,
+                                          int button,
+                                          int clicks,
+                                          int modifiers) {
+  using Type = blink::WebInputEvent::Type;
+  static constexpr Type kTypes[] = {Type::kMouseDown, Type::kMouseUp,
+                                    Type::kMouseMove, Type::kMouseLeave};
+  Engine::Get().Mouse(UNSAFE_BUFFERS(kTypes[type & 3]), x, y, button, clicks,
+                      modifiers);
+}
+
+EMSCRIPTEN_KEEPALIVE void manganese_wheel(float x,
+                                          float y,
+                                          float dx,
+                                          float dy,
+                                          int modifiers) {
+  Engine::Get().Wheel(x, y, dx, dy, modifiers);
+}
+
+// `type`: 0 raw key down, 1 character, 2 key up.
+EMSCRIPTEN_KEEPALIVE void manganese_key(int type,
+                                        const char* key,
+                                        const char* code,
+                                        int windows_key_code,
+                                        const char* text,
+                                        int modifiers) {
+  using Type = blink::WebInputEvent::Type;
+  const Type event_type = type == 0   ? Type::kRawKeyDown
+                          : type == 1 ? Type::kChar
+                                      : Type::kKeyUp;
+  Engine::Get().Key(event_type, key, code, windows_key_code, text, modifiers);
+}
+
+}  // extern "C"

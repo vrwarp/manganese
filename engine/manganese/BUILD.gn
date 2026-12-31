@@ -1,0 +1,24 @@
+# Copyright 2026 The Manganese Authors
+# Use of this source code is governed by a BSD-style license that can be
+# found in the LICENSE file.
+
+declare_args() {
+  manganese_blink = false
+}
+
+group("manganese") {
+  deps = [ ":d8" ]
+  if (manganese_blink) {
+    deps += [ ":blink" ]
+  }
+}
+
+group("d8") {
+  deps = [ "//v8:d8(//build/toolchain/wasm:wasm)" ]
+}
+
+if (manganese_blink) {
+group("blink") {
+  deps = [ "//third_party/blink/renderer/manganese:engine(//build/toolchain/wasm:wasm)" ]
+}
+}

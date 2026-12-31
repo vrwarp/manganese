@@ -1,0 +1,105 @@
+#!/usr/bin/env python3
+# Copyright 2026 The Manganese Authors
+# Use of this source code is governed by a BSD-style license that can be
+# found in the LICENSE file.
+"""Compiles a unit unity.py wrote.
+
+Sources that were never meant to share a translation unit collide. When a unit
+fails, the sources the errors are in are compiled alone, and the rest together
+again; the objects are linked into the one ninja expects. What had to be
+separated is remembered next to the unit. An error in a source that is alone
+is a real one.
+"""
+import os
+import re
+import subprocess
+import sys
+
+
+def main():
+  command = sys.argv[1:]
+  source = command[command.index('-c') + 1]
+  output = command[command.index('-o') + 1]
+  depfile = command[command.index('-MF') + 1]
+  sources = re.findall(r'^#include "(.*)"$', open(source).read(), re.M)
+  apart_file = source + '.apart'
+  apart = []
+  if os.path.exists(apart_file):
+    apart = [s for s in open(apart_file).read().split('\n') if s in sources]
+  parts, deps, serial = [], [], [0]
+
+  def compile_part(members):
+    n = serial[0]
+    serial[0] += 1
+    unit = '%s.%d.cc' % (source, n) if len(members) != len(sources) else source
+    if unit != source:
+      if len(members) == 1:
+        unit = members[0]
+      else:
+        open(unit, 'w').write(''.join('#include "%s"\n' % m for m in members))
+    obj, dep = '%s.%d.o' % (output, n), '%s.%d.d' % (output, n)
+    args = list(command)
+    args[args.index('-c') + 1] = unit
+    args[args.index('-o') + 1] = obj
+    args[args.index('-MF') + 1] = dep
+    result = subprocess.run(args + ['-ferror-limit=0'], capture_output=True,
+                            text=True, errors='replace')
+    if result.returncode == 0:
+      parts.append(obj)
+      deps.append(dep)
+      return None
+    return result.stderr
+
+  failures = []
+  together = [s for s in sources if s not in apart]
+  while together:
+    errors = compile_part(together)
+    if errors is None:
+      break
+    if len(together) == 1:
+      failures.append(errors)
+      break
+    blamed = set()
+    for m in re.finditer(r'^(\S+?):\d+:\d+: (?:fatal )?error: ', errors, re.M):
+      p = os.path.abspath(m.group(1))
+      if p in together:
+        blamed.add(p)
+    if not blamed:
+      # In a header, on behalf of whoever included it last.
+      for m in re.finditer(r'^In file included from (\S+?):\d+[:,]', errors, re.M):
+        p = os.path.abspath(m.group(1))
+        if p in together:
+          blamed.add(p)
+    if not blamed or len(blamed) == len(together):
+      blamed = set(together[len(together) // 2:]) if len(together) > 2 else {together[-1]}
+    apart += [s for s in together if s in blamed]
+    together = [s for s in together if s not in blamed]
+  for s in apart:
+    errors = compile_part([s])
+    if errors is not None:
+      failures.append(errors)
+  if failures:
+    # All of them, so one pass reports everything there is to fix.
+    sys.stderr.write('\n'.join(failures))
+    return 1
+  if apart:
+    open(apart_file, 'w').write('\n'.join(apart))
+  if len(parts) == 1:
+    os.replace(parts[0], output)
+  else:
+    lld = os.path.join(os.path.dirname(command[0]), 'wasm-ld')
+    subprocess.run([lld, '-r', '-o', output, *parts], check=True)
+    for p in parts:
+      os.remove(p)
+  seen = set()
+  for d in deps:
+    text = open(d).read().replace('\\\n', ' ')
+    seen.update(text.split(':', 1)[1].split())
+    os.remove(d)
+  with open(depfile, 'w') as f:
+    f.write('%s: %s\n' % (output, ' '.join(sorted(seen))))
+  return 0
+
+
+if __name__ == '__main__':
+  sys.exit(main())
