@@ -3695,6 +3695,46 @@ index cdaf3c7..19af7e2 100644
  
  // Loads the 16 next UTF-16 runes, but any character that is >= 256
  // will be converted into 0xFF, so that it has no chance of matching
+diff --git a/third_party/blink/renderer/core/dom/document.cc b/third_party/blink/renderer/core/dom/document.cc
+index 98ca018..4ceddd6 100644
+--- a/third_party/blink/renderer/core/dom/document.cc
++++ b/third_party/blink/renderer/core/dom/document.cc
+@@ -28,6 +28,7 @@
+  */
+ 
+ #include "third_party/blink/renderer/core/dom/document.h"
++#include "v8/include/manganese-timing.h"
+ 
+ #include <algorithm>
+ #include <memory>
+@@ -2836,6 +2837,7 @@ void Document::InvalidateStyleAndLayoutForFontUpdates() {
+ }
+ 
+ void Document::UpdateStyle() {
++  MANGANESE_TIMED(kStyle);
+   DCHECK(!View()->ShouldThrottleRendering());
+   TRACE_EVENT_BEGIN("blink,blink_style", "Document::updateStyle");
+   RUNTIME_CALL_TIMER_SCOPE(GetAgent().isolate(),
+diff --git a/third_party/blink/renderer/core/dom/document_fragment.cc b/third_party/blink/renderer/core/dom/document_fragment.cc
+index 580ca0c..bc6674f 100644
+--- a/third_party/blink/renderer/core/dom/document_fragment.cc
++++ b/third_party/blink/renderer/core/dom/document_fragment.cc
+@@ -21,6 +21,7 @@
+  */
+ 
+ #include "third_party/blink/renderer/core/dom/document_fragment.h"
++#include "v8/include/manganese-timing.h"
+ 
+ #include "third_party/blink/renderer/core/dom/document.h"
+ #include "third_party/blink/renderer/core/dom/node_cloning_data.h"
+@@ -78,6 +79,7 @@ void DocumentFragment::ParseHTML(const String& source,
+                                  CustomElementRegistry* registry,
+                                  ParserContentPolicy parser_content_policy,
+                                  StreamingSanitizer* sanitizer) {
++  MANGANESE_TIMED(kHtml);
+   RUNTIME_CALL_TIMER_SCOPE(
+       GetDocument().GetAgent().isolate(),
+       RuntimeCallStats::CounterId::kDocumentFragmentParseHTML);
 diff --git a/third_party/blink/renderer/core/dom/element.cc b/third_party/blink/renderer/core/dom/element.cc
 index 3ad13f9..e052b37 100644
 --- a/third_party/blink/renderer/core/dom/element.cc
@@ -4086,6 +4126,50 @@ index d1d9374..44108ec 100644
    bool has_user_gesture =
        LocalFrame::HasTransientUserActivation(web_frame_->GetFrame());
    web_frame_->GetFrame()->GetLocalFrameHostRemote().GoToEntryAtOffset(
+diff --git a/third_party/blink/renderer/core/frame/local_frame_view.cc b/third_party/blink/renderer/core/frame/local_frame_view.cc
+index 99b7435..ffa0c65 100644
+--- a/third_party/blink/renderer/core/frame/local_frame_view.cc
++++ b/third_party/blink/renderer/core/frame/local_frame_view.cc
+@@ -25,6 +25,7 @@
+  */
+ 
+ #include "third_party/blink/renderer/core/frame/local_frame_view.h"
++#include "v8/include/manganese-timing.h"
+ 
+ #include <algorithm>
+ #include <memory>
+@@ -752,6 +753,7 @@ bool LocalFrameView::LayoutFromRootObject(LayoutObject& root) {
+   "blink,benchmark,rail," TRACE_DISABLED_BY_DEFAULT("blink.debug.layout")
+ 
+ void LocalFrameView::PerformLayout() {
++  MANGANESE_TIMED(kLayout);
+   ScriptForbiddenScope forbid_script;
+ 
+   has_pending_layout_ = false;
+@@ -2940,6 +2942,7 @@ bool LocalFrameView::RunStyleAndLayoutLifecyclePhases(
+ 
+ bool LocalFrameView::RunCompositingInputsLifecyclePhase(
+     DocumentLifecycle::LifecycleState target_state) {
++  MANGANESE_TIMED(kPaint);
+   TRACE_EVENT0("blink,benchmark",
+                "LocalFrameView::RunCompositingInputsLifecyclePhase");
+   auto* layout_view = GetLayoutView();
+@@ -2987,6 +2990,7 @@ bool LocalFrameView::RunCompositingInputsLifecyclePhase(
+ 
+ bool LocalFrameView::RunPrePaintLifecyclePhase(
+     DocumentLifecycle::LifecycleState target_state) {
++  MANGANESE_TIMED(kPaint);
+   TRACE_EVENT0("blink,benchmark", "LocalFrameView::RunPrePaintLifecyclePhase");
+ 
+   ForAllNonThrottledLocalFrameViews(
+@@ -3052,6 +3056,7 @@ bool LocalFrameView::AnyFrameIsPrintingOrPaintingPreview() {
+ }
+ 
+ void LocalFrameView::RunPaintLifecyclePhase(PaintBenchmarkMode benchmark_mode) {
++  MANGANESE_TIMED(kPaint);
+   DCHECK(ScriptForbiddenScope::WillBeScriptForbidden());
+   DCHECK(LocalFrameTreeAllowsThrottling());
+   TRACE_EVENT0("blink,benchmark", "LocalFrameView::RunPaintLifecyclePhase");
 diff --git b/third_party/blink/renderer/core/frame/manganese_binder_hook.h b/third_party/blink/renderer/core/frame/manganese_binder_hook.h
 new file mode 100644
 index 0000000..0686810
@@ -4223,10 +4307,10 @@ index 0000000..dd426a0
 +#endif  // THIRD_PARTY_BLINK_RENDERER_CORE_FRAME_MANGANESE_HISTORY_HOOK_H_
 diff --git b/third_party/blink/renderer/core/frame/manganese_window_hook.h b/third_party/blink/renderer/core/frame/manganese_window_hook.h
 new file mode 100644
-index 0000000..ed9ee72
+index 0000000..6fa6548
 --- /dev/null
 +++ b/third_party/blink/renderer/core/frame/manganese_window_hook.h
-@@ -0,0 +1,43 @@
+@@ -0,0 +1,50 @@
 +// Copyright 2027 The Manganese Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -4239,9 +4323,14 @@ index 0000000..ed9ee72
 +#include "third_party/blink/renderer/platform/wtf/text/wtf_string.h"
 +#include "third_party/blink/renderer/platform/wtf/vector.h"
 +
++namespace ui {
++class Cursor;
++}
++
 +namespace blink {
 +
 +class LocalFrame;
++class WebView;
 +class WebViewImpl;
 +
 +// What a browser process would be asked about a window. There is none, so the
@@ -4262,6 +4351,8 @@ index 0000000..ed9ee72
 +                   const String& initial) = nullptr;
 +  // The icons of a page that has loaded, or changed them.
 +  void (*icons)(LocalFrame*, const Vector<IconURL>&) = nullptr;
++  // What the mouse is to look like over the page.
++  void (*cursor)(const WebView*, const ui::Cursor&) = nullptr;
 +};
 +
 +CORE_EXPORT void SetManganeseWindowHooks(const ManganeseWindowHooks& hooks);
@@ -4937,6 +5028,54 @@ index 550e100..049a8ed 100644
  }
  
  bool HTMLMediaElement::IsHLSURL(const KURL& url) {
+diff --git a/third_party/blink/renderer/core/html/parser/html_document_parser.cc b/third_party/blink/renderer/core/html/parser/html_document_parser.cc
+index b12163a..3de02df 100644
+--- a/third_party/blink/renderer/core/html/parser/html_document_parser.cc
++++ b/third_party/blink/renderer/core/html/parser/html_document_parser.cc
+@@ -24,6 +24,7 @@
+  */
+ 
+ #include "third_party/blink/renderer/core/html/parser/html_document_parser.h"
++#include "v8/include/manganese-timing.h"
+ 
+ #include <memory>
+ #include <utility>
+@@ -681,6 +682,7 @@ void HTMLDocumentParser::ForcePlaintextForTextDocument() {
+ }
+ 
+ bool HTMLDocumentParser::PumpTokenizer() {
++  MANGANESE_TIMED(kHtml);
+   DCHECK(!GetDocument()->IsPrefetchOnly());
+   DCHECK(!IsStopped());
+ 
+@@ -960,6 +962,7 @@ void HTMLDocumentParser::insert(const String& source) {
+ }
+ 
+ void HTMLDocumentParser::Append(const String& input_source) {
++  MANGANESE_TIMED(kHtml);
+   TRACE_EVENT("blink", "HTMLDocumentParser::append",
+               perfetto::Flow::FromPointer(this), "size", input_source.length(),
+               "parser", (void*)this);
+diff --git a/third_party/blink/renderer/core/inspector/inspector_overlay_agent.cc b/third_party/blink/renderer/core/inspector/inspector_overlay_agent.cc
+index e4073df..980a310 100644
+--- a/third_party/blink/renderer/core/inspector/inspector_overlay_agent.cc
++++ b/third_party/blink/renderer/core/inspector/inspector_overlay_agent.cc
+@@ -418,6 +418,15 @@ class InspectorOverlayAgent::InspectorPageOverlayDelegate final
+ 
+     overlay_->PaintOverlayPage();
+ 
++#if defined(__EMSCRIPTEN__)
++    // Among what the page draws, as there may be no compositor to take a layer.
++    DrawingRecorder recorder(graphics_context, frame_overlay,
++                             DisplayItem::kFrameOverlay, gfx::Rect(size));
++    graphics_context.Canvas()->drawPicture(
++        overlay_->OverlayMainFrame()->View()->GetPaintRecord());
++    return;
++#endif
++
+     // The emulation scale factor is baked in the contents of the overlay layer,
+     // so the size of the layer also needs to be scaled.
+     layer_->SetBounds(
 diff --git a/third_party/blink/renderer/core/layout/block_node.cc b/third_party/blink/renderer/core/layout/block_node.cc
 index 68b5bb2..5e46de7 100644
 --- a/third_party/blink/renderer/core/layout/block_node.cc
@@ -5189,7 +5328,7 @@ index 0000000..2979427
 +
 +#endif  // THIRD_PARTY_BLINK_RENDERER_CORE_LOADER_MANGANESE_COOKIE_HOOK_H_
 diff --git a/third_party/blink/renderer/core/page/chrome_client_impl.cc b/third_party/blink/renderer/core/page/chrome_client_impl.cc
-index 8a9acc6..7f96866 100644
+index 8a9acc6..1c98069 100644
 --- a/third_party/blink/renderer/core/page/chrome_client_impl.cc
 +++ b/third_party/blink/renderer/core/page/chrome_client_impl.cc
 @@ -30,6 +30,9 @@
@@ -5258,6 +5397,19 @@ index 8a9acc6..7f96866 100644
    // Synchronous mojo call.
    frame->GetLocalFrameHostRemote().RunModalPromptDialog(
        TruncateDialogMessage(message),
+@@ -918,6 +949,12 @@ void ChromeClientImpl::SetCursorInternal(const ui::Cursor& cursor,
+     return;
+ #endif
+ 
++#if defined(__EMSCRIPTEN__)
++  if (auto* show = GetManganeseWindowHooks().cursor) {
++    show(web_view_, cursor);
++  }
++#endif
++
+   // TODO(dcheng): Why is this null check necessary?
+   if (FrameWidget* widget = local_frame->GetWidgetForLocalRoot())
+     widget->DidChangeCursor(cursor);
 diff --git a/third_party/blink/renderer/core/page/drag_controller.cc b/third_party/blink/renderer/core/page/drag_controller.cc
 index cdeab8c..5c9ae24 100644
 --- a/third_party/blink/renderer/core/page/drag_controller.cc
@@ -5418,6 +5570,30 @@ index 00cbcd2..8e66e95 100644
  #endif
  
  #endif  // THIRD_PARTY_BLINK_RENDERER_CORE_PRECOMPILE_CORE_H_
+diff --git a/third_party/blink/renderer/core/timing/performance.cc b/third_party/blink/renderer/core/timing/performance.cc
+index cfc4a25..8272fa2 100644
+--- a/third_party/blink/renderer/core/timing/performance.cc
++++ b/third_party/blink/renderer/core/timing/performance.cc
+@@ -30,6 +30,7 @@
+  */
+ 
+ #include "third_party/blink/renderer/core/timing/performance.h"
++#include "v8/include/manganese-timing.h"
+ 
+ #include <algorithm>
+ #include <optional>
+@@ -885,6 +886,11 @@ PerformanceMark* Performance::mark(ScriptState* script_state,
+                                    const AtomicString& mark_name,
+                                    PerformanceMarkOptions* mark_options,
+                                    ExceptionState& exception_state) {
++#if defined(__EMSCRIPTEN__)
++  if (manganese_timing_on) {
++    manganese_timing_mark(mark_name.Utf8().c_str());
++  }
++#endif
+   DEFINE_THREAD_SAFE_STATIC_LOCAL(const AtomicString, mark_fully_loaded,
+                                   ("mark_fully_loaded"));
+   DEFINE_THREAD_SAFE_STATIC_LOCAL(const AtomicString, mark_fully_visible,
 diff --git a/third_party/blink/renderer/core/workers/dedicated_worker.cc b/third_party/blink/renderer/core/workers/dedicated_worker.cc
 index 15b3286..b897a44 100644
 --- a/third_party/blink/renderer/core/workers/dedicated_worker.cc
@@ -12097,10 +12273,10 @@ index dd60682..71706a2 100644
  
 diff --git b/v8/include/manganese-stack.h b/v8/include/manganese-stack.h
 new file mode 100644
-index 0000000..fc326d1
+index 0000000..80eda3e
 --- /dev/null
 +++ b/v8/include/manganese-stack.h
-@@ -0,0 +1,88 @@
+@@ -0,0 +1,97 @@
 +// Copyright 2027 The Manganese Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -12184,11 +12360,97 @@ index 0000000..fc326d1
 +    return ::manganese::OnFreshStack([&]() { return __VA_ARGS__; });       \
 +  }
 +
++// At the start of work that often goes deep, before what it does many times over:
++// goes to an empty stack at once, unless nearly all of this one is free. Else each
++// of the many would run out of it, and go there by itself.
++#define MANGANESE_STACK_AFRESH(...)                                        \
++  if (manganese_stack_level > manganese_stack_limit / 5) {                 \
++    return ::manganese::OnFreshStack([&]() { return __VA_ARGS__; });       \
++  }
++
 +#else
 +#define MANGANESE_STACK_LEVEL(calls, ...)
++#define MANGANESE_STACK_AFRESH(...)
 +#endif
 +
 +#endif  // INCLUDE_MANGANESE_STACK_H_
+diff --git b/v8/include/manganese-timing.h b/v8/include/manganese-timing.h
+new file mode 100644
+index 0000000..157a6ac
+--- /dev/null
++++ b/v8/include/manganese-timing.h
+@@ -0,0 +1,71 @@
++// Copyright 2027 The Manganese Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++// For the timing report: how long the engine spends on each kind of work. Each
++// moment counts for the innermost part under way. Off, a part costs one test.
++// Shared by V8 and Blink. For one thread.
++
++#ifndef INCLUDE_MANGANESE_TIMING_H_
++#define INCLUDE_MANGANESE_TIMING_H_
++
++#if defined(__EMSCRIPTEN__)
++
++namespace manganese {
++
++enum class Work {
++  kNone,      // The engine has nothing to do, or is not called.
++  kOther,     // In the engine, and none of these.
++  kScript,    // Running JavaScript, with what it calls in C++.
++  kNative,    // That C++, for every 64th call only.
++  kCompile,   // Parsing scripts and making bytecode.
++  kOptimize,  // Making code of it.
++  kCollect,
++  kHtml,
++  kStyle,
++  kLayout,
++  kPaint,  // From layout to what is to be drawn.
++  kDraw,   // From there to calls of the GPU.
++  kCount
++};
++
++}  // namespace manganese
++
++extern "C" {
++extern bool manganese_timing_on;
++// Goes over to `work`, and returns what was under way.
++int manganese_timing_switch(int work);
++// A page's performance.mark(), by which benchmarks say where their steps are.
++void manganese_timing_mark(const char* name);
++}
++
++namespace manganese {
++
++class Timed {
++ public:
++  explicit Timed(Work work)
++      : on_(manganese_timing_on),
++        before_(on_ ? manganese_timing_switch(static_cast<int>(work)) : 0) {}
++  Timed(const Timed&) = delete;
++  Timed& operator=(const Timed&) = delete;
++  ~Timed() {
++    if (on_) {
++      manganese_timing_switch(before_);
++    }
++  }
++
++ private:
++  const bool on_;
++  const int before_;
++};
++
++}  // namespace manganese
++
++#define MANGANESE_TIMED(work) \
++  const ::manganese::Timed manganese_timed(::manganese::Work::work)
++
++#else
++#define MANGANESE_TIMED(work)
++#endif
++
++#endif  // INCLUDE_MANGANESE_TIMING_H_
 diff --git a/v8/include/v8config.h b/v8/include/v8config.h
 index b36169f..679fff6 100644
 --- a/v8/include/v8config.h
@@ -12573,11 +12835,89 @@ index eefb5ea..51a3620 100644
      return true;
  #else
      return false;
+diff --git a/v8/src/codegen/compiler.cc b/v8/src/codegen/compiler.cc
+index 67cfca8..5a4c265 100644
+--- a/v8/src/codegen/compiler.cc
++++ b/v8/src/codegen/compiler.cc
+@@ -3,6 +3,8 @@
+ // found in the LICENSE file.
+ 
+ #include "src/codegen/compiler.h"
++#include "include/manganese-stack.h"
++#include "include/manganese-timing.h"
+ 
+ #include <memory>
+ #include <optional>
+@@ -3013,6 +3015,9 @@ bool Compiler::Compile(Isolate* isolate, Handle<SharedFunctionInfo> shared_info,
+                        ClearExceptionFlag flag,
+                        IsCompiledScope* is_compiled_scope,
+                        CreateSourcePositions create_source_positions_flag) {
++  MANGANESE_STACK_AFRESH(Compile(
++      isolate, shared_info, flag, is_compiled_scope, create_source_positions_flag))
++  MANGANESE_TIMED(kCompile);
+   // We should never reach here if the function is already compiled.
+   DCHECK(!shared_info->is_compiled());
+   DCHECK(!is_compiled_scope->is_compiled());
+@@ -3107,6 +3112,7 @@ bool Compiler::Compile(Isolate* isolate, Handle<SharedFunctionInfo> shared_info,
+ bool Compiler::Compile(Isolate* isolate, DirectHandle<JSFunction> function,
+                        ClearExceptionFlag flag,
+                        IsCompiledScope* is_compiled_scope) {
++  MANGANESE_TIMED(kCompile);
+   // We should never reach here if the function is already compiled or
+   // optimized.
+   DCHECK(!function->is_compiled(isolate));
+@@ -3161,6 +3167,7 @@ bool Compiler::CompileSharedWithBaseline(Isolate* isolate,
+                                          Handle<SharedFunctionInfo> shared,
+                                          Compiler::ClearExceptionFlag flag,
+                                          IsCompiledScope* is_compiled_scope) {
++  MANGANESE_TIMED(kOptimize);
+   // We shouldn't be passing uncompiled functions into this function.
+   DCHECK(is_compiled_scope->is_compiled());
+ 
+@@ -3255,6 +3262,7 @@ bool Compiler::FinalizeBackgroundCompileTask(BackgroundCompileTask* task,
+ void Compiler::CompileOptimized(Isolate* isolate,
+                                 DirectHandle<JSFunction> function,
+                                 ConcurrencyMode mode, CodeKind code_kind) {
++  MANGANESE_TIMED(kOptimize);
+   function->TraceOptimizationStatus("^%s", CodeKindToString(code_kind));
+   DCHECK(CodeKindIsOptimizedJSFunction(code_kind));
+   DCHECK(AllowCompilation::IsAllowed(isolate));
+@@ -3315,6 +3323,10 @@ MaybeDirectHandle<JSFunction> Compiler::GetFunctionFromEval(
+     LanguageMode language_mode, ParseRestriction restriction,
+     int parameters_end_pos, int eval_position,
+     ParsingWhileDebugging parsing_while_debugging) {
++  MANGANESE_STACK_AFRESH(GetFunctionFromEval(
++      isolate, source, outer_info, context, language_mode, restriction,
++      parameters_end_pos, eval_position, parsing_while_debugging))
++  MANGANESE_TIMED(kCompile);
+   // The cache lookup key needs to be aware of the separation between the
+   // parameters and the body to prevent this valid invocation:
+   //   Function("", "function anonymous(\n/**/) {\n}");
+@@ -3964,6 +3976,11 @@ MaybeDirectHandle<SharedFunctionInfo> GetSharedFunctionInfoForScriptImpl(
+     ScriptCompiler::CompileOptions compile_options,
+     ScriptCompiler::NoCacheReason no_cache_reason, NativesFlag natives,
+     ScriptCompiler::CompilationDetails* compilation_details) {
++  MANGANESE_STACK_AFRESH(GetSharedFunctionInfoForScriptImpl(
++      isolate, source, script_details, extension, cached_data, deserialize_task,
++      compile_hint_callback, compile_hint_callback_data, compile_options,
++      no_cache_reason, natives, compilation_details))
++  MANGANESE_TIMED(kCompile);
+   ScriptCompileTimerScope compile_timer(isolate, no_cache_reason,
+                                         compilation_details);
+ 
 diff --git a/v8/src/execution/arm/simulator-arm.cc b/v8/src/execution/arm/simulator-arm.cc
-index 2ca9199..f13e2cd 100644
+index 2ca9199..27fe32b 100644
 --- a/v8/src/execution/arm/simulator-arm.cc
 +++ b/v8/src/execution/arm/simulator-arm.cc
-@@ -8,6 +8,8 @@
+@@ -4,10 +4,16 @@
+ 
+ #include "src/execution/arm/simulator-arm.h"
+ 
++#include <optional>
++
++#include "include/manganese-timing.h"
++
+ #include "src/base/logging.h"
  
  #if defined(USE_SIMULATOR)
  
@@ -12586,7 +12926,7 @@ index 2ca9199..f13e2cd 100644
  #include <stdarg.h>
  #include <stdlib.h>
  
-@@ -1714,6 +1716,172 @@ using SimulatorRuntimeDirectGetterCall = int32_t (*)(int32_t arg0,
+@@ -1714,6 +1720,172 @@ using SimulatorRuntimeDirectGetterCall = int32_t (*)(int32_t arg0,
  using SimulatorRuntimeDirectSetterCall = int32_t (*)(int32_t arg0, int32_t arg1,
                                                       int32_t arg2);
  
@@ -12759,7 +13099,7 @@ index 2ca9199..f13e2cd 100644
  // Separate for fine-grained UBSan blocklisting. Casting any given C++
  // function to {SimulatorRuntimeCall} is undefined behavior; but since
  // the target function can indeed be any function that's exposed via
-@@ -1725,11 +1893,18 @@ int64_t UnsafeGenericFunctionCall(intptr_t function, int32_t arg0, int32_t arg1,
+@@ -1725,11 +1897,18 @@ int64_t UnsafeGenericFunctionCall(intptr_t function, int32_t arg0, int32_t arg1,
                                    int32_t arg11, int32_t arg12, int32_t arg13,
                                    int32_t arg14, int32_t arg15, int32_t arg16,
                                    int32_t arg17, int32_t arg18, int32_t arg19) {
@@ -12778,7 +13118,22 @@ index 2ca9199..f13e2cd 100644
  }
  
  // Software interrupt instructions are used by the simulator to call into the
-@@ -1819,9 +1994,15 @@ void Simulator::SoftwareInterrupt(Instruction* instr) {
+@@ -1738,6 +1917,14 @@ void Simulator::SoftwareInterrupt(Instruction* instr) {
+   int svc = instr->SvcValue();
+   switch (svc) {
+     case kCallRtRedirected: {
++#if defined(__EMSCRIPTEN__)
++      // Some of the calls, as there are too many to look at the clock for each.
++      static unsigned calls = 0;
++      std::optional<::manganese::Timed> timed;
++      if (manganese_timing_on && !(++calls & 63)) {
++        timed.emplace(::manganese::Work::kNative);
++      }
++#endif
+       // Check if stack is aligned. Error if not aligned is reported below to
+       // include information on the function called.
+       bool stack_aligned =
+@@ -1819,9 +2006,15 @@ void Simulator::SoftwareInterrupt(Instruction* instr) {
          CHECK(stack_aligned);
          switch (redirection->type()) {
            case ExternalReference::BUILTIN_COMPARE_CALL: {
@@ -12794,7 +13149,7 @@ index 2ca9199..f13e2cd 100644
  #ifdef DEBUG
              TrashCallerSaveRegisters();
  #endif
-@@ -1937,9 +2118,14 @@ void Simulator::SoftwareInterrupt(Instruction* instr) {
+@@ -1937,9 +2130,14 @@ void Simulator::SoftwareInterrupt(Instruction* instr) {
            PrintF("\n");
          }
          CHECK(stack_aligned);
@@ -12809,7 +13164,7 @@ index 2ca9199..f13e2cd 100644
  #ifdef DEBUG
          TrashCallerSaveRegisters();
  #endif
-@@ -1961,9 +2147,14 @@ void Simulator::SoftwareInterrupt(Instruction* instr) {
+@@ -1961,9 +2159,14 @@ void Simulator::SoftwareInterrupt(Instruction* instr) {
            PrintF("\n");
          }
          CHECK(stack_aligned);
@@ -12824,7 +13179,7 @@ index 2ca9199..f13e2cd 100644
  #ifdef DEBUG
          TrashCallerSaveRegisters();
  #endif
-@@ -6245,9 +6436,11 @@ void Simulator::DecodeSpecialCondition(Instruction* instr) {
+@@ -6245,9 +6448,11 @@ void Simulator::DecodeSpecialCondition(Instruction* instr) {
  
  // Executes the current instruction.
  void Simulator::InstructionDecode(Instruction* instr) {
@@ -12836,7 +13191,7 @@ index 2ca9199..f13e2cd 100644
    pc_modified_ = false;
    if (InstructionTracingEnabled()) {
      disasm::NameConverter converter;
-@@ -6301,7 +6494,333 @@ void Simulator::InstructionDecode(Instruction* instr) {
+@@ -6301,7 +6506,333 @@ void Simulator::InstructionDecode(Instruction* instr) {
    }
  }
  
@@ -13195,22 +13550,24 @@ index 553f302..ff71a95 100644
  #else
      return false;
 diff --git a/v8/src/execution/execution.cc b/v8/src/execution/execution.cc
-index 74d96a8..96aed0d 100644
+index 74d96a8..50f1098 100644
 --- a/v8/src/execution/execution.cc
 +++ b/v8/src/execution/execution.cc
-@@ -3,6 +3,7 @@
+@@ -3,6 +3,8 @@
  // found in the LICENSE file.
  
  #include "src/execution/execution.h"
++#include "include/manganese-timing.h"
 +#include "include/manganese-stack.h"
  
  #include "include/cppgc/macros.h"
  #include "src/api/api-inl.h"
-@@ -304,6 +305,7 @@ MaybeDirectHandle<Context> NewScriptContext(
+@@ -304,6 +306,8 @@ MaybeDirectHandle<Context> NewScriptContext(
  
  V8_WARN_UNUSED_RESULT MaybeHandle<Object> Invoke(Isolate* isolate,
                                                   const InvokeParams& params) {
 +  MANGANESE_STACK_LEVEL(20, Invoke(isolate, params))
++  MANGANESE_TIMED(kScript);
    RCS_SCOPE(isolate, RuntimeCallCounterId::kInvoke);
    DCHECK(!IsJSGlobalObject(*params.receiver));
    DCHECK_LE(params.args.size(), FixedArray::kMaxLength);
@@ -13286,11 +13643,68 @@ index 0000000..9a2d633
 +}
 +
 +}  // namespace heap::base
+diff --git a/v8/src/heap/cppgc-js/cpp-heap.cc b/v8/src/heap/cppgc-js/cpp-heap.cc
+index 120bcce..859873d 100644
+--- a/v8/src/heap/cppgc-js/cpp-heap.cc
++++ b/v8/src/heap/cppgc-js/cpp-heap.cc
+@@ -56,6 +56,15 @@
+ #include "src/init/v8.h"
+ #include "src/profiler/heap-profiler.h"
+ 
++#if V8_HOST_ARCH_WASM32
++// For the embedder, which collects this heap between tasks: bytes allocated
++// since it last was, and what was in use then.
++extern "C" {
++size_t manganese_cpp_heap_allocated = 0;
++size_t manganese_cpp_heap_marked = 0;
++}
++#endif  // V8_HOST_ARCH_WASM32
++
+ namespace v8 {
+ 
+ namespace internal {
+@@ -1004,6 +1013,10 @@ void CppHeap::FinishMarkingAndProcessWeakness() {
+     // Force a check next time increased memory is reported. This allows for
+     // setting limits close to actual heap sizes.
+     allocated_size_limit_for_check_ = 0;
++#if V8_HOST_ARCH_WASM32
++    manganese_cpp_heap_allocated = 0;
++    manganese_cpp_heap_marked = used_size_;
++#endif  // V8_HOST_ARCH_WASM32
+ 
+     RecordEmbedderMarkingSpeed(isolate_->heap()->tracer(),
+                                stats_collector_->marking_time(), used_size_);
+@@ -1095,6 +1108,9 @@ void CppHeap::ReportBufferedAllocationSizeIfPossible() {
+     used_size_.fetch_add(static_cast<size_t>(bytes_to_report),
+                          std::memory_order_relaxed);
+     allocated_size_ += bytes_to_report;
++#if V8_HOST_ARCH_WASM32
++    manganese_cpp_heap_allocated += static_cast<size_t>(bytes_to_report);
++#endif  // V8_HOST_ARCH_WASM32
+ 
+     Heap* heap = isolate_->heap();
+     if (allocated_size_ > allocated_size_limit_for_check_) {
 diff --git a/v8/src/heap/heap.cc b/v8/src/heap/heap.cc
-index d67b693..59da4fa 100644
+index d67b693..139bfaa 100644
 --- a/v8/src/heap/heap.cc
 +++ b/v8/src/heap/heap.cc
-@@ -1515,6 +1515,19 @@ void Heap::CollectGarbage(
+@@ -3,6 +3,7 @@
+ // found in the LICENSE file.
+ 
+ #include "src/heap/heap.h"
++#include "include/manganese-timing.h"
+ 
+ #include <algorithm>
+ #include <atomic>
+@@ -1436,6 +1437,7 @@ void Heap::CollectGarbage(
+     const v8::GCCallbackFlags gc_callback_flags,
+     PerformHeapLimitCheck perform_heap_limit_check,
+     PerformIneffectiveMarkCompactCheck check_ineffective_mark_compact) {
++  MANGANESE_TIMED(kCollect);
+   CHECK(isolate_->IsOnCentralStack());
+   // Any handles that are created during GC (eg during API callbacks)
+   // should be in a fresh handle scope that is torn down before the GC
+@@ -1515,6 +1517,19 @@ void Heap::CollectGarbage(
    //
    // TODO(chromium:1056170): Consider adding a component that keeps track
    // of relevant GC stack regions where interesting pointers can be found.
@@ -13310,7 +13724,7 @@ index d67b693..59da4fa 100644
    stack().SetMarkerIfNeededAndCallback([this, collector, gc_reason,
                                          collector_reason, gc_callback_flags]() {
      DisallowGarbageCollection no_gc_during_gc;
-@@ -1596,6 +1609,9 @@ void Heap::CollectGarbage(
+@@ -1596,6 +1611,9 @@ void Heap::CollectGarbage(
      }
      RecomputeLimits(collector);
    });
@@ -13320,6 +13734,20 @@ index d67b693..59da4fa 100644
  
    if (IsLoadingInitialized() && !IsLoading()) {
      NotifyLoadingEnded(LeaveHeapState::kReachedTimeout);
+@@ -5343,6 +5361,13 @@ size_t Heap::YoungGenerationConsumedBytes() const {
+ }
+ 
+ size_t Heap::EmbedderSizeOfObjects() const {
++#if V8_HOST_ARCH_WASM32
++  // A collection that a limit brings about leaves the C++ heap out, see
++  // CollectGarbage(). Were that heap counted, one that is over the limit would
++  // stay so, and have V8 collect again and again for nothing. The embedder has
++  // a limit for it: see manganese_cpp_heap_allocated.
++  return 0;
++#endif  // V8_HOST_ARCH_WASM32
+   return cpp_heap_ ? CppHeap::From(cpp_heap_)->used_size() : 0;
+ }
+ 
 diff --git a/v8/src/heap/mark-compact.cc b/v8/src/heap/mark-compact.cc
 index caa1192..0474200 100644
 --- a/v8/src/heap/mark-compact.cc

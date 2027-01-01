@@ -5263,7 +5263,7 @@ var stringToUTF8Array = (str, heap, outIdx, maxBytesToWrite) => {
   
       // Only cache full string reads (when maxBytesToRead is omitted).
       // We use `== null` here since its shorter than `=== undefined`
-      var useCache = maxBytesToRead == null && ptr >= 1024 && ptr < 21564528;
+      var useCache = maxBytesToRead == null && ptr >= 1024 && ptr < 21588144;
       if (useCache) {
         var rtn = UTF8ToString_cache[ptr];
         if (rtn != null) {
@@ -10478,6 +10478,7 @@ var stringToUTF8Array = (str, heap, outIdx, maxBytesToWrite) => {
 
 
 
+
   var syscallGetVarargP = syscallGetVarargI;
   var _exit = exitJS;
   
@@ -10531,6 +10532,7 @@ function manganese_js_clipboard_ask(id) { const host = Module["host"]; if (!host
 function manganese_js_context_menu(json) { const host = Module["host"]; if (host && host["contextMenu"]) { host["contextMenu"](UTF8ToString(json)); } }
 function manganese_js_cookies_save(json) { const host = Module["host"]; if (host && host["cookiesSave"]) { host["cookiesSave"](UTF8ToString(json)); } }
 function manganese_js_devtools(json,length) { const host = Module["host"]; if (host && host["devtools"]) { host["devtools"](UTF8ToString(json, length)); } }
+function manganese_js_cursor(tab,type,pixels,width,height,x,y,scale) { const host = Module["host"]; if (!host || !host["cursor"]) { return; } const start = pixels >>> 0; host["cursor"](tab, type, width ? HEAPU8.slice(start, start + width * height * 4) : null, width, height, x, y, scale); }
 function manganese_js_dialog(kind,origin,message,initial) { return 0; }
 function manganese_js_download(name,type,bytes,length,handle) { if (Module["host"]["download"]) { Module["host"]["download"](UTF8ToString(name), UTF8ToString(type), HEAPU8.slice(bytes, bytes + length), handle); } }
 function manganese_js_icon(page,bytes,size) { const host = Module["host"]; if (host && host["icon"]) { host["icon"](UTF8ToString(page), HEAPU8.slice(bytes >>> 0, (bytes >>> 0) + size)); } }
@@ -10578,6 +10580,7 @@ function manganese_js_media_upload(player,texture) { const host = Module["host"]
 var _free,
   _malloc,
   _manganese_storage_clear,
+  _manganese_timing_switch,
   _manganese_clipboard_begin,
   _manganese_clipboard_set,
   _manganese_clipboard_file,
@@ -10597,6 +10600,7 @@ var _free,
   _manganese_drag_string,
   _manganese_drag_file,
   _manganese_add_font,
+  _manganese_set_user_agent,
   _manganese_start,
   _manganese_resize,
   _manganese_activate_tab,
@@ -10642,12 +10646,14 @@ var _free,
   _manganese_media_read,
   _manganese_open_blocked,
   _manganese_run_on_stack,
+  _manganese_move_stack,
   _manganese_set_stack_limit,
   _manganese_set_permission,
   _manganese_permission_answer,
   _manganese_close_tab,
   _manganese_leave,
   _manganese_page_drag_cancel,
+  _manganese_timing,
   _manganese_touch_configure,
   _manganese_touch,
   _manganese_websocket_open,
@@ -11256,6 +11262,7 @@ function assignWasmExports(wasmExports) {
   _free = Module['_free'] = wasmExports['free'];
   _malloc = Module['_malloc'] = wasmExports['malloc'];
   _manganese_storage_clear = Module['_manganese_storage_clear'] = wasmExports['manganese_storage_clear'];
+  _manganese_timing_switch = Module['_manganese_timing_switch'] = wasmExports['manganese_timing_switch'];
   _manganese_clipboard_begin = Module['_manganese_clipboard_begin'] = wasmExports['manganese_clipboard_begin'];
   _manganese_clipboard_set = Module['_manganese_clipboard_set'] = wasmExports['manganese_clipboard_set'];
   _manganese_clipboard_file = Module['_manganese_clipboard_file'] = wasmExports['manganese_clipboard_file'];
@@ -11275,6 +11282,7 @@ function assignWasmExports(wasmExports) {
   _manganese_drag_string = Module['_manganese_drag_string'] = wasmExports['manganese_drag_string'];
   _manganese_drag_file = Module['_manganese_drag_file'] = wasmExports['manganese_drag_file'];
   _manganese_add_font = Module['_manganese_add_font'] = wasmExports['manganese_add_font'];
+  _manganese_set_user_agent = Module['_manganese_set_user_agent'] = wasmExports['manganese_set_user_agent'];
   _manganese_start = Module['_manganese_start'] = wasmExports['manganese_start'];
   _manganese_resize = Module['_manganese_resize'] = wasmExports['manganese_resize'];
   _manganese_activate_tab = Module['_manganese_activate_tab'] = wasmExports['manganese_activate_tab'];
@@ -11320,12 +11328,14 @@ function assignWasmExports(wasmExports) {
   _manganese_media_read = Module['_manganese_media_read'] = wasmExports['manganese_media_read'];
   _manganese_open_blocked = Module['_manganese_open_blocked'] = wasmExports['manganese_open_blocked'];
   _manganese_run_on_stack = Module['_manganese_run_on_stack'] = wasmExports['manganese_run_on_stack'];
+  _manganese_move_stack = Module['_manganese_move_stack'] = wasmExports['manganese_move_stack'];
   _manganese_set_stack_limit = Module['_manganese_set_stack_limit'] = wasmExports['manganese_set_stack_limit'];
   _manganese_set_permission = Module['_manganese_set_permission'] = wasmExports['manganese_set_permission'];
   _manganese_permission_answer = Module['_manganese_permission_answer'] = wasmExports['manganese_permission_answer'];
   _manganese_close_tab = Module['_manganese_close_tab'] = wasmExports['manganese_close_tab'];
   _manganese_leave = Module['_manganese_leave'] = wasmExports['manganese_leave'];
   _manganese_page_drag_cancel = Module['_manganese_page_drag_cancel'] = wasmExports['manganese_page_drag_cancel'];
+  _manganese_timing = Module['_manganese_timing'] = wasmExports['manganese_timing'];
   _manganese_touch_configure = Module['_manganese_touch_configure'] = wasmExports['manganese_touch_configure'];
   _manganese_touch = Module['_manganese_touch'] = wasmExports['manganese_touch'];
   _manganese_websocket_open = Module['_manganese_websocket_open'] = wasmExports['manganese_websocket_open'];
@@ -13231,6 +13241,8 @@ var wasmImports = {
   manganese_js_context_menu,
   /** @export */
   manganese_js_cookies_save,
+  /** @export */
+  manganese_js_cursor,
   /** @export */
   manganese_js_devtools,
   /** @export */

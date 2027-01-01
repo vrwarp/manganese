@@ -1,0 +1,23 @@
+<!doctype html>
+<!-- Copyright 2027 The Manganese Authors
+     Use of this source code is governed by a BSD-style license that can be
+     found in the LICENSE file. -->
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Browser comparison</title>
+<style>
+body { margin: 16px; font: 16px system-ui, sans-serif; }
+textarea { display: block; width: 100%; max-width: 640px; height: 420px; font: 13px monospace; }
+button { height: 40px; padding: 0 16px; font-size: 16px; }
+#stage { position: absolute; left: 0; top: 0; width: 600px; visibility: hidden; z-index: -1; overflow: hidden; }
+.on .row { color: navy; letter-spacing: 1px; }
+.row > span { padding: 2px; }
+</style>
+<h1>Browser comparison</h1>
+<p>The same small jobs, timed. Open this page in Safari and in manganese, and send both results. It takes about 20 seconds.</p>
+<p><button id="copy" disabled>Copy results</button></p>
+<textarea id="out" readonly aria-label="Results">Running…</textarea>
+<div id="stage"></div>
+<script src="compare.js"></script>
+</html>

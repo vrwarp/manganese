@@ -10,8 +10,12 @@ repack("data_pak") {
   sources = [
     "$root_gen_dir/third_party/blink/public/resources/blink_resources.pak",
     "$root_gen_dir/third_party/blink/public/resources/blink_scaled_resources_100_percent.pak",
+
+    # Draws the developer tools' highlights.
+    "$root_gen_dir/third_party/blink/public/resources/inspector_overlay_resources.pak",
   ]
   deps = [
+    "//third_party/blink/public:devtools_inspector_resources",
     "//third_party/blink/public:resources",
     "//third_party/blink/public:scaled_resources_100_percent",
   ]
@@ -84,6 +88,8 @@ executable("engine") {
     "cookies.cc",
     "cookies.h",
     "devtools.cc",
+    "cursor.cc",
+    "cursor.h",
     "dialogs.cc",
     "dialogs.h",
     "document_fetch.cc",
@@ -141,6 +147,7 @@ executable("engine") {
     "tab.h",
     "page_drag.cc",
     "page_drag.h",
+    "timing.cc",
     "touch_input.cc",
     "touch_input.h",
     "websocket.cc",

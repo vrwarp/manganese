@@ -75,6 +75,10 @@ EM_JS(void, manganese_js_title, (int tab, const char* title), {
   Module["host"]["title"](UTF8ToString(title), tab);
 });
 
+// In v8/src/heap/cppgc-js/cpp-heap.cc.
+extern "C" size_t manganese_cpp_heap_allocated;
+extern "C" size_t manganese_cpp_heap_marked;
+
 namespace manganese {
 
 namespace {
@@ -671,6 +675,20 @@ void NoteDroppedFrames(int count) {
 }
 
 bool ShouldCollectDroppedFrames() {
+  // V8 cannot collect Blink's heap during a task (see Heap::CollectGarbage), so
+  // its limits leave that out, and this is the limit for it.
+  // Best when a page has just gone: there is most to collect then, and the user
+  // waits for the next one anyway. So do it early there, and else late, as it
+  // would interrupt what goes on.
+  constexpr size_t kLeastAllocated = 96 * 1024 * 1024;
+  constexpr size_t kLeastWhenDropped = 24 * 1024 * 1024;
+  if (manganese_cpp_heap_allocated >
+      (g_frames_dropped
+           ? kLeastWhenDropped
+           : std::max(kLeastAllocated, manganese_cpp_heap_marked))) {
+    g_frames_dropped = false;
+    return true;
+  }
   // A page that keeps dropping frames is never idle, and V8 does not see how
   // much their documents hold, so the heap would only grow.
   if (!std::exchange(g_frames_dropped, false)) {

@@ -8,6 +8,8 @@
 // current. With one tab the strip is hidden, as Safari's is, and its button for
 // a new tab is in the toolbar instead.
 
+import { letterOf } from './keys.js';
+import { closeWindow } from './leaving.js';
 import { badge } from './home.js';
 import { iconOf, onIcons } from './favicons.js';
 
@@ -29,8 +31,12 @@ const hostOf = (url) => {
 // onClose(tab) to close one that the engine holds, which answers with
 // removed() unless the page objects.
 // onRemove(tab) says that one not in front is gone.
-export function createTabs({ element, header, appleHost, onActivate, onClose,
-                             onRemove }) {
+// `another`: this is a window that the user opened from one that was there. It
+// starts with a new tab, and keeps its tabs for as long as it is open, apart from
+// those that the first window keeps for next time.
+export function createTabs({ element, header, appleHost, another, onActivate,
+                             onClose, onRemove }) {
+  const storage = another ? sessionStorage : localStorage;
   const list = element.querySelector('[role=tablist]');
   const tabs = [];
   const closed = [];  // {url, title, index}, the latest last.
@@ -189,7 +195,7 @@ export function createTabs({ element, header, appleHost, onActivate, onClose,
       return !tab.home && isWeb(url) ? { url, title: tab.title } : {};
     });
     try {
-      localStorage.setItem(KEY, JSON.stringify(
+      storage.setItem(KEY, JSON.stringify(
           { tabs: kept, active: ordinary.indexOf(ground) }));
     } catch (error) {
       console.warn(`The tabs were not saved: ${error.message}`);
@@ -302,7 +308,7 @@ export function createTabs({ element, header, appleHost, onActivate, onClose,
   function start(url, endedBadly) {
     let saved = null;
     try {
-      saved = JSON.parse(localStorage.getItem(KEY));
+      saved = JSON.parse(storage.getItem(KEY));
     } catch {}
     for (const one of Array.isArray(saved?.tabs) ? saved.tabs : []) {
       if (tabs.length >= MOST) break;
@@ -319,9 +325,14 @@ export function createTabs({ element, header, appleHost, onActivate, onClose,
     else open();
   }
 
-  // Where this browser lets them through; it keeps some for itself.
+  // Where this browser lets them through. Apple's systems may keep Command with
+  // some of them for themselves, so there Control does as well.
   function keydown(e) {
-    const mod = appleHost ? e.metaKey : e.ctrlKey;
+    const mod = e.ctrlKey !== e.metaKey && (e.ctrlKey || appleHost);
+    const letter = letterOf(e);
+    // AZERTY has the digits with Shift, so there it is the key that counts.
+    const digit = Number(/^[1-9]$/.test(e.key) ? e.key
+        : /^Digit([1-9])$/.exec(e.code)?.[1]);
     let act = null;
     if (e.ctrlKey && e.key === 'Tab') {
       const ordinary = tabs.filter((tab) => !tab.popup);
@@ -329,12 +340,20 @@ export function createTabs({ element, header, appleHost, onActivate, onClose,
           (e.shiftKey ? ordinary.length - 1 : 1)) % ordinary.length]);
     } else if (!mod || e.altKey) {
       return;
-    } else if (e.code === 'KeyT') {
+    } else if (letter === 't') {
       act = e.shiftKey ? reopen : () => open();
-    } else if (e.code === 'KeyW' && !e.shiftKey) {
-      act = () => requestClose(active);
-    } else if (/^Digit[1-9]$/.test(e.code) && !e.shiftKey) {
-      const digit = Number(e.code[5]);
+    } else if (letter === 'w' && !e.shiftKey) {
+      act = () => {
+        // The window goes with its last tab, if it is one that may be closed.
+        if (another && tabs.length === 1) closeWindow();
+        else requestClose(active);
+      };
+    } else if (letter === 'n' && !e.shiftKey) {
+      const address = new URL(location.href);
+      address.hash = 'window=another';
+      // Without `noopener` it would begin with a copy of sessionStorage.
+      act = () => window.open(address, '_blank', 'noopener');
+    } else if (digit && !letter && !e.shiftKey) {
       const ordinary = tabs.filter((tab) => !tab.popup);
       act = () => activate(ordinary.at(digit === 9 ? -1 : digit - 1));
     }

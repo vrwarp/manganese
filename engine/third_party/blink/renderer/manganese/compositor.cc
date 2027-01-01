@@ -34,6 +34,7 @@
 #include "third_party/blink/renderer/manganese/gpu_presenter.h"
 #include "third_party/blink/renderer/manganese/stack.h"
 #include "third_party/blink/renderer/manganese/tab.h"
+#include "v8/include/manganese-timing.h"
 #include "third_party/blink/renderer/platform/widget/compositing/layer_tree_settings.h"
 #include "third_party/blink/renderer/platform/widget/manganese_compositor_hooks.h"
 #include "third_party/skia/include/core/SkCanvas.h"
@@ -209,6 +210,7 @@ class Tiles final : public cc::RasterBufferProvider {
                   const gfx::AxisTransform2d& transform,
                   const cc::RasterSource::PlaybackSettings& settings,
                   const GURL& url) override {
+      MANGANESE_TIMED(kDraw);
       const gfx::Size size = image_->size();
       sk_sp<SkSurface> surface = images_->SurfaceOf(image_->mailbox());
       if (!surface) {
@@ -309,6 +311,7 @@ class FrameSink final : public cc::LayerTreeFrameSink,
     surface_ = id;
   }
   void SubmitCompositorFrame(viz::CompositorFrame frame, bool) override {
+    MANGANESE_TIMED(kDraw);
     const StayOnStack stay_on_stack;  // The canvas's texture is the task's.
     if (Tab* tab = Tab::OfSurface(surface_)) {
       manganese_js_tab_shown(tab->id());

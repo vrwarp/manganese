@@ -152,6 +152,14 @@ functions of the published file, and a build of the same commit has the names.
 `#stack=40` in the address leaves the engine as little stack as an iPad does, and
 `#compositor=1`, `#scale=2` and `#url=` are useful too.
 
+## Measuring
+
+Settings → Developer → Timing report says what the engine spends its time on, and for
+Speedometer how each suite divides. Put `MANGANESE_TIMED`
+(`v8/include/manganese-timing.h`) where a kind of work begins. `compare.html` does
+the same small jobs in any browser, so Safari and manganese can be set side by
+side. Times from a container are a hint at most: ask for a run on the iPad.
+
 ## Publishing
 
 GitHub Pages serves `docs/` from `main`, a minute after a push: it is live for

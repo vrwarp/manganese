@@ -15,7 +15,7 @@
 // Needs dist/ and Playwright. Exits with 1 if something failed.
 
 import { spawn } from 'node:child_process';
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
 import path from 'node:path';
@@ -51,7 +51,7 @@ const freePort = async () => {
 // One run of the app. `pages` maps paths to HTML, or to [type, body]; the page
 // at / is opened. Pages say things with console.log('T ...').
 class App {
-  static async open(name, pages, { hash = '', flags = [], context = {} } = {}) {
+  static async open(name, pages, { hash = '', flags = [], context = {}, init } = {}) {
     const app = new App();
     app.name = name;
     app.said = [];
@@ -77,6 +77,7 @@ class App {
       '--use-angle=swiftshader', ...flags] });
     const page = app.page = await (await app.browser.newContext(
         { viewport: { width: 1024, height: 768 }, ...context })).newPage();
+    if (init) await page.addInitScript(init);
     page.on('pageerror', (error) => app.problems.push(error.message));
     page.on('console', (message) => {
       const text = message.text();
@@ -229,6 +230,13 @@ const checks = {
     await app.page.mouse.wheel(0, 2 * Math.floor(height / 2));
     await app.rest(800);
     await inspects(20, 5 * 20 + 10, 'l5');
+    // The element pointed at in the tree is marked in the page.
+    const marked = { x: 200, y: 47 + 5 * 20, width: 300, height: 160 };
+    const before = await app.page.screenshot({ clip: marked });
+    await app.page.frameLocator('#devtools iframe')
+        .locator('.elements-tree-outline li', { hasText: '<body' }).first().hover();
+    await app.until('highlight', async () =>
+        !before.equals(await app.page.screenshot({ clip: marked })));
     await app.button('Close developer tools').click();
     await app.page.mouse.move(300, 400);
     await app.page.mouse.wheel(0, 9000);
@@ -327,6 +335,235 @@ const checks = {
   },
 
   // img.decode(), which the compositor does apart from drawing.
+  // A second window has tabs of its own, and leaves those of the first alone.
+  // By Control, which is what Apple's systems let through too.
+  async windows(name) {
+    const app = await App.open(name, { '/': `<title>first</title>${READY}` },
+        { init: () => {
+          for (const [key, value] of [['vendor', 'Apple Computer, Inc.'],
+                                      ['platform', 'MacIntel']]) {
+            Object.defineProperty(Navigator.prototype, key, { get: () => value });
+          }
+        } });
+    const tabs = (page) => page.locator('#strip [role=tab]').count();
+    await app.page.keyboard.press('Control+t');
+    await app.until('a second tab', async () => await tabs(app.page) === 2);
+    const opens = app.page.context().waitForEvent('page');
+    await app.page.keyboard.press('Control+n');
+    const second = await opens;
+    await second.waitForFunction(() =>
+        /ms|Ready/.test(document.getElementById('status').textContent), null,
+        { timeout: 20000 });
+    const saved = () => app.page.evaluate(() => JSON.stringify(localStorage));
+    await app.rest(1500);
+    const before = await saved();
+    await second.keyboard.press('Control+t');
+    await app.until('two tabs in the second', async () => await tabs(second) === 2);
+    await app.rest(1500);
+    equal(await saved(), before, 'what the first window keeps');
+    equal(await tabs(app.page), 2, 'tabs of the first');
+    await second.keyboard.press('Control+w');
+    await app.until('one tab in the second', async () => await tabs(second) === 1);
+    const closes = second.waitForEvent('close', { timeout: 5000 });
+    await second.keyboard.press('Control+w').catch(() => {});  // It is gone then.
+    await closes;
+    return app;
+  },
+  // A file input, as in WebKit: by a button next to the click, which goes when
+  // the user clicks elsewhere.
+  async files(name) {
+    const app = await App.open(name, { '/': `<body style="margin:0">
+      <input id=f type=file hidden><div style="height:60px"></div>
+      <button id=b ${BUTTON}>choose</button>${READY}<script>
+      b.onclick = () => f.click();
+      f.onchange = () => console.log('T got ' + f.files[0].name);
+      f.oncancel = () => console.log('T canceled');</script>` },
+      { init: () => Object.defineProperty(Navigator.prototype, 'vendor',
+                                          { get: () => 'Apple Computer, Inc.' }) });
+    const file = { name: 'a.txt', mimeType: 'text/plain', buffer: Buffer.from('a') };
+    const opens = () => app.page.waitForEvent('filechooser', { timeout: 4000 });
+    const button = app.page.locator('#choose');
+    await app.click(100, 90);
+    await button.waitFor({ timeout: 4000 });
+    const page = await app.page.locator('#page').boundingBox();
+    const box = await button.boundingBox();
+    if (Math.abs(box.x + box.width / 2 - page.x - 100) > 40 ||
+        Math.abs(box.y - page.y - 90) > 50) {
+      throw new Error(`the button is at ${JSON.stringify(box)}`);
+    }
+    if (options.shots) {
+      await app.page.screenshot({ path: path.join(options.shots, 'files-button.png') });
+    }
+    await app.click(500, 300);  // Elsewhere.
+    await app.hears('canceled');
+    await app.click(100, 90);
+    await button.waitFor({ timeout: 4000 });
+    const chooser = opens();
+    await button.click();
+    await (await chooser).setFiles({ ...file, name: 'b.txt' });
+    await app.hears('got b.txt');
+    return app;
+  },
+  // What sites are told the browser is: pages, and their servers.
+  async agent(name) {
+    const app = await App.open(name, { '/': `${READY}<script>
+      addEventListener('load', () => console.log('T is ' + navigator.userAgent));
+      </script>` });
+    await app.hears('is Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36');
+    let sent;
+    app.site.prependListener('request', (request) => {
+      if (request.url === '/') sent = request.headers['user-agent'];
+    });
+    const set = async (text) => {
+      await app.page.click('#settings-button');
+      await app.page.click('#tab-connection');
+      await app.page.fill('#user-agent', text);
+      await app.page.click('#settings-save');
+    };
+    await set('Tést/1.0 (mine)');
+    await app.hears('is Tst/1.0 (mine)', 40000);
+    equal(sent, 'Tst/1.0 (mine)', 'the header');
+    await app.rest(500);
+    await set('');
+    await app.hears('is Mozilla/5.0 (X11', 40000);
+    return app;
+  },
+  // Shortcuts go by what a layout has on a key. In Dvorak, T is where K is in the
+  // US, N where L is, and W where the comma is; and where T is, there is Y.
+  async layout(name) {
+    const app = await App.open(name, { '/': READY });
+    const tabs = () => app.page.locator('#strip [role=tab]').count();
+    const press = (key, code, keyCode) => app.page.evaluate((init) => {
+      document.activeElement.dispatchEvent(new KeyboardEvent('keydown',
+          { ...init, ctrlKey: true, bubbles: true, cancelable: true }));
+    }, { key, code, keyCode });
+    await press('t', 'KeyK', 84);
+    await app.until('a new tab', async () => await tabs() === 2);
+    await press('y', 'KeyT', 89);
+    await app.rest(300);
+    equal(await tabs(), 2, 'tabs after Y');
+    await press('е', 'KeyT', 0);  // Cyrillic.
+    await app.until('a third tab', async () => await tabs() === 3);
+    await press('w', 'Comma', 87);
+    await app.until('one closed', async () => await tabs() === 2);
+    return app;
+  },
+  // The app asks before it is closed, if that is set, but not when it reloads.
+  async closing(name) {
+    const app = await App.open(name, { '/': READY });
+    const asked = [];
+    app.page.on('dialog', (dialog) => {
+      asked.push(dialog.type());
+      dialog.dismiss();
+    });
+    const close = async () => {
+      await app.page.close({ runBeforeUnload: true });
+      await app.rest(700).catch(() => {});
+    };
+    const set = async (id) => {
+      await app.page.click('#settings-button');
+      await app.page.click(id === 'compositor' ? '#tab-developer' : '#tab-general');
+      await app.page.click(`#${id}`);
+      await app.page.click('#settings-save');
+    };
+    await set('ask-closing');
+    await app.rest(300);
+    await close();
+    equal(asked, ['beforeunload'], 'asked');
+    await set('compositor');  // Which restarts the app.
+    await app.hears('ready', 40000);
+    equal(asked.length, 1, 'questions after a restart');
+    await app.rest(500);
+    await set('ask-closing');
+    await app.rest(300);
+    const other = await app.page.context().newPage();
+    await close();
+    equal([asked.length, app.page.isClosed()], [1, true], 'without the setting');
+    app.page = other;
+    return app;
+  },
+  async cursor(name) {
+    const dot = '<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20">' +
+        '<rect width="20" height="20" fill="red"/></svg>';
+    const box = (style) => `<div style="height:50px;cursor:${style}"></div>`;
+    const app = await App.open(name, { '/': `<body style="margin:0">
+      <a href=/ style="display:block;height:50px">link</a>${box('col-resize')}
+      <div style="height:50px"><span style="font:40px serif">words</span></div>
+      ${box(`url(data:image/svg+xml,${encodeURIComponent(dot)}) 5 6, auto`)}
+      ${box('none')}${box('default')}${READY}` });
+    const { x, y } = await app.page.locator('#page').boundingBox();
+    const shows = async (row, wanted) => {
+      await app.page.mouse.move(x + 30, y + row * 50 + 25, { steps: 3 });
+      let now;
+      await app.until(`cursor ${wanted} but ${now}`, async () => {
+        now = await app.page.locator('#page').evaluate(
+            (element) => getComputedStyle(element).cursor);
+        return wanted.test(now);
+      }, 4000);
+    };
+    await shows(0, /^pointer$/);
+    await shows(1, /^col-resize$/);
+    await shows(2, /^text$/);
+    await shows(3, /^url\("data:image\/png.*\) 5 6, auto$/);
+    await shows(4, /^none$/);
+    await shows(5, /^default$/);
+    await shows(0, /^pointer$/);
+    await app.button('New tab').first().click();
+    await shows(5, /^default$/);
+    return app;
+  },
+  // Layout makes garbage that only a collection between tasks can free. Others
+  // must not be tried for it: there were 15 and more for each layout here.
+  async collect(name) {
+    const app = await App.open(name, { '/': `<div id=d></div>${READY}<script>
+      addEventListener('load', async () => {
+        d.innerHTML = '<div><b>Some</b> words <i>that may wrap</i></div>'.repeat(400);
+        await new Promise((done) => setTimeout(done, 2500));
+        for (let i = 0; i < 100; ++i) {
+          d.style.width = 100 + i + 'px';
+          d.offsetHeight;
+          if (i % 10 === 0) await new Promise((done) => setTimeout(done));
+        }
+        console.log('T laid out');
+      });</script>` });
+    await app.page.click('#settings-button');
+    await app.page.click('#tab-developer');
+    await app.page.click('#timing-start');
+    await app.hears('laid out');
+    await app.page.click('text=Stop and show');
+    const report = app.page.locator('dialog.timing textarea');
+    await report.waitFor();
+    const count = Number(/^collect.*?(\d+)$/m.exec(await report.inputValue())[1]);
+    if (count > 40) throw new Error(`${count} collections for 100 layouts`);
+    return app;
+  },
+  // A first visit to the published site: nothing starts until this is answered.
+  async welcome() {
+    const site = createServer((request, reply) => {
+      const file = request.url.split('?')[0].slice(1) || 'index.html';
+      try {
+        let body = readFileSync(path.join(ROOT, 'shell', file));
+        if (file === 'index.html') {
+          body = String(body).replace('data-site="relay"', 'data-site="static"');
+        }
+        const type = { '.js': 'text/javascript', '.css': 'text/css', '.html': 'text/html' };
+        reply.writeHead(200, { 'content-type': type[path.extname(file)] ?? '' }).end(body);
+      } catch {
+        reply.writeHead(404).end();
+      }
+    });
+    const port = await listen(site);
+    const browser = await chromium.launch();
+    try {
+      const page = await browser.newPage();
+      await page.goto(`http://127.0.0.1:${port}/`);
+      await page.click('#welcome-public', { trial: true, timeout: 8000 });
+      await page.click('#welcome-own', { trial: true, timeout: 8000 });
+    } finally {
+      await browser.close();
+      site.close();
+    }
+  },
   async decode(name) {
     const app = await App.open(name, { '/': `<canvas id=c></canvas>${READY}<script>
       addEventListener('load', async () => {
@@ -358,7 +595,7 @@ for (const name of positionals.length ? positionals : Object.keys(checks)) {
   App.open = async (...args) => (app = await open.apply(App, args));
   try {
     await checks[name](name);
-    if (app.problems.length) problem = app.problems[0];
+    if (app?.problems.length) problem = app.problems[0];
   } catch (error) {
     problem = error.message.split('\n')[0];
   }

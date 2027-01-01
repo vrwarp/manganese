@@ -1,13 +1,29 @@
-#settings { width: min(460px, calc(100% - 32px)); max-height: calc(100% - 48px); padding: 0; overflow: auto; border: 1px solid #c8c8cc; border-radius: 16px; background: #f2f2f4; color: inherit; box-shadow: 0 8px 32px #0003; outline: none; }
+#settings { width: min(760px, calc(100% - 32px)); height: min(560px, calc(100% - 48px)); padding: 0; overflow: hidden; border: 1px solid #c8c8cc; border-radius: 16px; background: #f2f2f4; color: inherit; box-shadow: 0 8px 32px #0003; outline: none; }
 #settings::backdrop { background: #0004; }
-#settings form { padding: 20px; }
-#settings h1 { margin: 0 0 8px; font-size: 20px; }
+#settings form { display: flex; flex-direction: column; height: 100%; }
+#settings h1 { margin: 0; padding: 18px 20px 12px; font-size: 20px; }
+#settings h2 { margin: 0 0 8px; font-size: 17px; }
+#settings .ends { margin: 0; padding: 12px 20px; border-top: 1px solid #dcdce0; }
+/* Like Chrome's: the parts at the side, or above where there is little room. */
+.settings-parts { flex: 1; display: flex; min-height: 0; border-top: 1px solid #dcdce0; }
+#settings-tabs { flex: none; display: flex; flex-direction: column; gap: 2px; width: 190px; padding: 12px; border-right: 1px solid #dcdce0; }
+#settings-tabs button { height: 40px; padding: 0 12px; border-radius: 9px; font: inherit; font-size: 15px; text-align: left; white-space: nowrap; }
+#settings-tabs [aria-selected=true] { background: #0a62d01a; color: #0a4fa8; font-weight: 600; }
+.settings-body { flex: 1; min-width: 0; padding: 18px 20px; overflow: auto; background: #fff; }
+.settings-body section[hidden] { display: none; }
+.settings-body h2 + .setting, .settings-body h2 + .setting[hidden] + .setting { border-top: 0; }
+@media (max-width: 620px) {
+  .settings-parts { flex-direction: column; }
+  #settings-tabs { flex-direction: row; width: auto; padding: 8px 12px; overflow-x: auto; border: 0; border-bottom: 1px solid #dcdce0; }
+  #settings-tabs button { flex: none; height: 36px; }
+  .settings-body h2 { display: none; }
+}
 #settings a { color: #0a62d0; }
 .setting { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; padding: 12px 0; border-top: 1px solid #dcdce0; font-size: 16px; }
 .setting[hidden] { display: none; }
 .setting small { display: block; margin-top: 2px; font-size: 13px; color: #6c6c70; }
 .setting > button { flex: none; height: 36px; padding: 0 12px; border: 1px solid #c8c8cc; border-radius: 9px; background: #fff; font: inherit; }
-#compositor { flex: none; min-width: 24px; min-height: 24px; }
+#compositor, #ask-closing { flex: none; min-width: 24px; min-height: 24px; }
 .setting > [data-sure] { color: #b3261e; }
 /* As in iOS: equal parts, and a raised one that slides to the choice. */
 .segments { --at: 0; flex: none; position: relative; display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; padding: 2px; border-radius: 9px; background: #7676801f; font-size: 14px; }
@@ -30,7 +46,8 @@
 .ends button { padding: 0 20px; font-size: 16px; }
 .ends button:last-child, #welcome button { background: #0a62d0; color: #fff; }
 .ends button:first-child { color: #0a62d0; }
-#welcome { position: absolute; inset: 0; overflow: auto; padding: 6vh max(20px, calc(50% - 380px)) 32px; background: #fff; line-height: 1.45; }
+/* Above the start page, which comes later in the document. */
+#welcome { position: absolute; z-index: 1; inset: 0; overflow: auto; padding: 6vh max(20px, calc(50% - 380px)) 32px; background: #fff; line-height: 1.45; }
 #welcome[hidden] { display: none; }
 #welcome h1 { margin: 0; font-size: 26px; }
 #welcome h2 { margin: 0; font-size: 18px; }
@@ -48,3 +65,8 @@
 #site-settings select { height: 36px; padding: 0 10px; border: 1px solid #c8c8cc; border-radius: 9px; background: #fff; color: inherit; font: inherit; }
 #site-settings form { display: flex; justify-content: flex-end; margin-top: 16px; }
 #site-settings form button { height: 36px; padding: 0 16px; border: 1px solid #0a62d0; border-radius: 9px; background: #0a62d0; color: #fff; font: inherit; }
+dialog.timing { width: min(1000px, calc(100vw - 32px)); padding: 16px; border: 1px solid #c8c8cc; border-radius: 14px; background: #f2f2f4; }
+dialog.timing textarea { display: block; width: 100%; height: 60vh; border: 1px solid #c8c8cc; border-radius: 9px; padding: 8px; font: 12px ui-monospace, Menlo, monospace; background: #fff; color: #1c1c1e; }
+dialog.timing .ends { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
+dialog.timing button { padding: 0 14px; border: 1px solid #c8c8cc; background: #fff; font-size: 15px; }
+#user-agent { flex: 1 1 100%; min-width: 0; height: 36px; padding: 0 10px; border: 1px solid #c8c8cc; border-radius: 9px; background: #fff; font-size: 16px; }

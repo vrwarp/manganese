@@ -14,7 +14,13 @@
 import { stackDepth } from './stack.js';
 
 // What the engine must be able to call at any time.
-const AT_ONCE = new Set(['manganese_set_stack_limit', 'manganese_run_on_stack']);
+const AT_ONCE = new Set(['manganese_set_stack_limit', 'manganese_run_on_stack',
+                         'manganese_timing', 'manganese_timing_switch']);
+
+// For the timing report, as in v8/include/manganese-timing.h.
+const NONE = 0, OTHER = 1;
+let timed = false;
+export function timeCalls(on) { timed = on; }
 
 // The engine's own functions nest about as deep as the one that stackDepth() has,
 // but take several times the room, and there is something below and above them.
@@ -63,6 +69,7 @@ export function orderCalls(engine, instance, limit) {
   let busy = false;
   const next = () => {
     busy = false;
+    if (timed) engine._manganese_timing_switch(NONE);
     while (!busy && waiting.length) waiting.shift()();
   };
   for (const [name, call] of Object.entries(exports)) {
@@ -70,6 +77,7 @@ export function orderCalls(engine, instance, limit) {
     const promising = WebAssembly.promising(call);
     const start = (args) => {
       busy = true;
+      if (timed) engine._manganese_timing_switch(OTHER);
       const done = promising(...args);
       done.then(next, next);
       return done;

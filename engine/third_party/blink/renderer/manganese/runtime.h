@@ -5,6 +5,8 @@
 #ifndef THIRD_PARTY_BLINK_RENDERER_MANGANESE_RUNTIME_H_
 #define THIRD_PARTY_BLINK_RENDERER_MANGANESE_RUNTIME_H_
 
+#include <string_view>
+
 #include "third_party/blink/public/platform/scheduler/web_thread_scheduler.h"
 
 namespace manganese {
@@ -13,6 +15,11 @@ namespace manganese {
 // scheduler, Skia, V8 and Blink itself. Once per instance; there is no
 // shutdown, because an instance's memory is only returned with the instance.
 blink::scheduler::WebThreadScheduler* InitializeRuntime();
+
+// What sites are told this browser is, in place of Chrome's. Call before pages
+// are loaded, as they keep it. Of it only printable ASCII is used: it becomes a
+// header.
+void SetUserAgent(std::string_view user_agent);
 
 }  // namespace manganese
 

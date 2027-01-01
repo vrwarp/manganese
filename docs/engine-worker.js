@@ -6,9 +6,10 @@
 // event loop drives it and presents its frames.
 
 import createEngine from './dist/manganese.mjs';
-import { after, orderCalls, prepareImports } from './calls.js';
+import { after, orderCalls, prepareImports, timeCalls } from './calls.js';
 import createTls from './dist/tls.mjs';
 import { openDevice } from './gpu-device.js';
+import { createPace } from './pace.js';
 import { receive, remoteDevice } from './gpu-remote.js';
 import { clipboardWorker } from './clipboard-worker.js';
 import { HttpClient } from './http.js';
@@ -148,6 +149,10 @@ const host = {
     postMessage({ type: 'askPermission', id, origin, name });
   },
   devtools(message) { postMessage({ type: 'devtools', message }); },
+  cursor(tab, kind, pixels, width, height, x, y, scale) {
+    postMessage({ type: 'cursor', tab, kind, pixels, width, height, x, y, scale },
+                pixels ? [pixels.buffer] : []);
+  },
   icon(url, bytes) { postMessage({ type: 'icon', url, bytes }, [bytes.buffer]); },
   tabShown(tab) { shown = tab; },
   location(id, on, high) { postMessage({ type: 'location', id, on, high }); },
@@ -340,9 +345,11 @@ async function reportKeyboard(tapped) {
 }
 
 let idleTicks = 0;
+let pace = null;  // While the timing report is recorded.
 
 function schedule(delay) {
   if (timer && delay > 0) return;
+  pace?.asked(delay);
   clearTimeout(timer);
   timer = setTimeout(tick, delay);
 }
@@ -399,6 +406,7 @@ async function tick() {
 
 async function tickOnce() {
   const began = performance.now();
+  pace?.tick(began, began >= frameDue() && framesInFlight >= 2);
   // Drawn as they come, not when this timer finds them: they come in step with
   // the display, and one that has waited shows where the finger was.
   if (began >= frameDue() && framesInFlight < 2 &&
@@ -425,11 +433,14 @@ async function tickOnce() {
         const submitted = performance.now();
         const done = gpuQueue.onSubmittedWorkDone().finally(() => {
           gpuTime = performance.now() - submitted;
+          pace?.add('gpu', gpuTime);
         });
-        Promise.allSettled([done, remote?.shown()])
-            .then(() => { --framesInFlight; });
+        const shown = remote?.shown();
+        if (pace) shown?.then(() => pace?.add('shown', performance.now() - submitted));
+        Promise.allSettled([done, shown]).then(() => { --framesInFlight; });
       }
       const end = performance.now();
+      pace?.frame(began, end);
       addCosts(end - began, gpuTime ?? 0);
       postMessage({ type: 'frame', time: end - now, gpu: gpuTime, popupDrawn });
       popupDrawn = false;
@@ -523,6 +534,9 @@ const commands = {
     http = await opening;
     startMedia(engine, mediaTypes, gpuQueue);
     await touchCommands.configure(engine, touchScreen);
+    if (site.userAgent) {
+      withString(site.userAgent, (p) => engine._manganese_set_user_agent(p));
+    }
     await engine._manganese_start(width, height, scale,
                                   site.compositor ? 1 : 0);
     // Before anything is loaded.
@@ -546,6 +560,19 @@ const commands = {
             engine._manganese_cookies_for(u, r)));
     postMessage({ type: 'cookies', id,
                   cookies: JSON.parse(engine.UTF8ToString(json >>> 0)) });
+  },
+  // Starts the timing report, or ends it.
+  async timing({ on }) {
+    timeCalls(on);
+    const json = engine.UTF8ToString(engine._manganese_timing(on ? 1 : 0) >>> 0);
+    const frames = pace?.report();
+    pace = on ? createPace() : null;
+    if (on) return;
+    const MOVES = 2000;
+    const began = performance.now();
+    await engine._manganese_move_stack(MOVES);
+    postMessage({ type: 'timing', json, frames,
+                  move: (performance.now() - began) / MOVES });
   },
   // For finding out what holds memory: in the console of this browser,
   // send('memory').

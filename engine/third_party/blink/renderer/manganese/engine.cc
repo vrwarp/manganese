@@ -54,10 +54,12 @@
 #include "third_party/blink/renderer/manganese/stack.h"
 #include "third_party/blink/renderer/manganese/tab.h"
 #include "third_party/blink/renderer/manganese/touch_input.h"
+#include "third_party/blink/renderer/platform/graphics/paint/paint_record_builder.h"
 #include "third_party/abseil-cpp/absl/strings/str_format.h"
 #include "third_party/blink/renderer/platform/heap/process_heap.h"
 #include "third_party/blink/renderer/platform/heap/thread_state.h"
 #include "third_party/blink/renderer/platform/wtf/allocator/partitions.h"
+#include "v8/include/manganese-timing.h"
 #include "v8/include/v8-isolate.h"
 #include "v8/include/v8-statistics.h"
 #include "third_party/blink/renderer/platform/scheduler/main_thread/main_thread_scheduler_impl.h"
@@ -202,6 +204,7 @@ class Engine final {
     cc::PaintRecorder recorder;
     Paint(tab, *recorder.beginRecording());
     cc::PaintRecord record = recorder.finishRecordingAsPicture();
+    MANGANESE_TIMED(kDraw);
     const StayOnStack stay_on_stack;
     const gfx::Size size = tab.size();
     manganese_js_tab_shown(tab.id());
@@ -444,6 +447,7 @@ class Engine final {
   }
 
   void CollectGarbage() {
+    MANGANESE_TIMED(kCollect);
     Tab::ReleaseLeftDocuments();
     blink::ThreadState::Current()->CollectAllGarbageForTesting(
         blink::ThreadState::StackState::kNoHeapPointers);
@@ -507,10 +511,18 @@ class Engine final {
   static void Paint(Tab& tab, cc::PaintCanvas& canvas) {
     const blink::VisualViewport& viewport =
         tab.view()->GetPage()->GetVisualViewport();
+    canvas.save();
     canvas.scale(viewport.Scale(), viewport.Scale());
     const blink::ScrollOffset offset = viewport.GetScrollOffset();
     canvas.translate(-offset.x(), -offset.y());
     tab.view()->PaintContent(&canvas, gfx::Rect(tab.size()));
+    canvas.restore();
+    // That leaves out what goes over the page: the developer tools' highlights.
+    if (tab.MainFrame()->HasDevToolsOverlays()) {
+      blink::PaintRecordBuilder builder;
+      tab.MainFrame()->PaintDevToolsOverlays(builder.Context());
+      builder.EndRecording(canvas, blink::PropertyTreeState::Root());
+    }
   }
 
   // Scrolls the nearest box under `point` that can move that way, going out
@@ -587,6 +599,10 @@ EMSCRIPTEN_KEEPALIVE int manganese_add_font(const uint8_t* bytes, int length) {
   // SAFETY: the host passes a buffer it allocated with this length.
   return manganese::AddHostFont(
       UNSAFE_BUFFERS(base::span(bytes, static_cast<size_t>(length))));
+}
+
+EMSCRIPTEN_KEEPALIVE void manganese_set_user_agent(const char* user_agent) {
+  manganese::SetUserAgent(user_agent);
 }
 
 EMSCRIPTEN_KEEPALIVE void manganese_start(int width,
