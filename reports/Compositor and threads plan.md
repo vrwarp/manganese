@@ -27,7 +27,7 @@ Scrolling, CSS transforms and opacity animations should move pixels already draw
 
 ## Order
 
-Steps 1 and 2 are done: the setting is there, off by default. Input still goes through `ScrollAt()`.
+The compositor is there behind a setting, off by default. Input still goes through `ScrollAt()`.
 
 1. Build the engine unchanged, and check it against the published one.
 2. The compositor on the main thread, behind the flag. Compare all test pages with it on and off.
@@ -42,3 +42,14 @@ Steps 1 and 2 are done: the setting is there, off by default. Input still goes t
 - **Memory.** Tiles add textures: up to several screens of them at full resolution.
 - **Canvas elements.** Composited ones want shared images from a GPU channel. They must be painted into tiles at first.
 - **Download size.** Hosts that cannot isolate the page would need the second, unthreaded engine.
+
+## Where it stands
+
+Steps 1 to 3 are done: the engine is linked for threads, and still uses one. Rules that came out of it:
+
+- All of C++ and Rust is compiled with `-pthread` or `+atomics` (`build/toolchain/wasm/BUILD.gn`, `build/config/compiler/BUILD.gn`), or the link fails.
+- One file serves both kinds of page. Where memory cannot be shared, `shell/unshare.js` clears the flag that asks for it, and no thread can be started: `crossOriginIsolated` in the Worker says which it is, as does `threads` there.
+- The published site is isolated from its second launch on, when `sw.js` answers. The relay always sends the headers.
+- No threads are made in advance (`PTHREAD_POOL_SIZE=0`). A `pthread_create()` starts a nested Worker, which needs the event loop of the Worker that asked, so do not wait for it in the same task. Nothing has tried this in the engine yet.
+- V8's own atomics (`v8/src/base/atomicops.h`) are ordinary memory accesses, which holds as long as V8 runs on one thread. **Web workers that run V8 on threads of their own have to undo that**, and `atomic_operations.cc` in Blink's `wtf/` likewise if its heap is ever marked concurrently. WebAssembly has only sequentially consistent atomics; with them, garbage collection and layout were a fifth slower.
+- `--single-threaded`, `ThreadPool::SetSingleThreadRunner()` and the collectors' settings in `runtime.cc` and `thread_state.cc` are as before.

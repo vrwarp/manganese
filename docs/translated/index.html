@@ -1,0 +1,169 @@
+<!doctype html>
+<html lang="en" data-site="static">
+<head>
+<meta charset="utf-8">
+<title>TEST manganese</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#f2f2f4">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="stylesheet" href="shell.css">
+<link rel="stylesheet" href="home.css">
+<link rel="stylesheet" href="settings.css">
+<link rel="stylesheet" href="floating.css">
+<link rel="stylesheet" href="devtools.css">
+<link rel="stylesheet" href="popups.css">
+<link rel="stylesheet" href="crash.css">
+<script type="module" src="window.js"></script>
+<link rel="stylesheet" href="menu.css">
+<link rel="stylesheet" href="dialog.css">
+<link rel="stylesheet" href="tabs.css">
+</head>
+<body>
+<header>
+  <div id="strip" hidden>
+    <div id="tabs" role="tablist" aria-label="Tabs"></div>
+    <button class="new-tab" aria-label="New tab" title="New tab">+</button>
+  </div>
+  <div id="toolbar">
+  <button id="back" aria-label="Back" disabled>‹</button>
+  <button id="forward" aria-label="Forward" disabled>›</button>
+  <button id="reload" aria-label="Reload">⟳</button>
+  <button id="home-button" aria-label="Start page"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 11.5 12 4l8.5 7.5M6 9.5V20h4.5v-5.5h3V20H18V9.5"/></svg></button>
+  <form id="go"><input id="address" type="text" inputmode="url" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="Enter an address" aria-label="Address"></form>
+  <button id="bookmark" aria-label="Bookmark this page" aria-pressed="false" disabled><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="m12 3.8 2.6 5.3 5.8.8-4.2 4.1 1 5.8-5.2-2.7-5.2 2.7 1-5.8-4.2-4.1 5.8-.8z"/></svg></button>
+  <output id="status">Starting…</output>
+  <button id="new-tab-alone" class="new-tab" aria-label="New tab" title="New tab">+</button>
+  <button id="settings-button" aria-label="Settings"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M4 7h9m5 0h2M4 17h2m5 0h9"/><circle cx="15.5" cy="7" r="2.5"/><circle cx="8.5" cy="17" r="2.5"/></svg></button>
+  </div>
+</header>
+<div id="stage">
+<div id="pane">
+<canvas id="screen"></canvas>
+<main id="view">
+  <div id="page"></div>
+  <div id="fields">
+    <textarea id="keys" aria-label="Page input" autocapitalize="off" autocorrect="off" spellcheck="false" inputmode="none"></textarea>
+  </div>
+  <section id="welcome" aria-labelledby="welcome-title" hidden>
+    <h1 id="welcome-title">How should manganese connect?</h1>
+    <p>Web pages cannot open connections to other sites by themselves. Manganese sends its traffic through a small server called a <a href="https://github.com/MercuryWorkshop/wisp-protocol" target="_blank" rel="noopener">Wisp</a> relay. Pick one to start. You can change it later in the settings.</p>
+    <div class="choices">
+      <div class="choice">
+        <h2>Public relay</h2>
+        <p>Nothing to set up. Run by <a href="https://github.com/MercuryWorkshop" target="_blank" rel="noopener">Mercury Workshop</a>, the authors of Wisp.</p>
+        <ul>
+          <li>They can see which sites you visit, and everything on sites without HTTPS.</li>
+          <li>It is shared, and comes with no promises: it may be slow, limited or gone.</li>
+          <li>Sites see its address instead of yours, so some may block you or ask for more CAPTCHAs.</li>
+        </ul>
+        <button id="welcome-public" type="button">Use the public relay</button>
+      </div>
+      <div class="choice">
+        <h2>Your own relay</h2>
+        <p>Best for everyday use, if you have a computer or server to run it on.</p>
+        <ul>
+          <li>Nobody else's relay sees which sites you visit.</li>
+          <li>It is not shared, so its speed is up to you.</li>
+          <li>You have to run a Wisp server. <a href="https://github.com/vrwarp/manganese#using-a-hosted-page" target="_blank" rel="noopener">How to set one up</a></li>
+        </ul>
+        <button id="welcome-own" type="button">Use my own relay…</button>
+      </div>
+    </div>
+    <p id="welcome-problem" role="status"></p>
+  </section>
+  <div class="prompts">
+    <div id="saver" class="prompt" role="dialog" aria-label="The page offers a file" hidden>
+      <button id="save" type="button">Save</button>
+      <button id="save-cancel" type="button">Cancel</button>
+    </div>
+  </div>
+</main>
+<div id="chooser" role="dialog" aria-label="The page asks for a file" hidden><button id="choose" type="button"></button></div>
+<section id="home" aria-label="Start page" hidden></section>
+</div>
+</div>
+<div id="popup-window" hidden><canvas id="popup-screen"></canvas></div>
+<dialog id="settings" aria-labelledby="settings-title" autofocus>
+  <form id="settings-form" novalidate>
+    <h1 id="settings-title">Settings</h1>
+    <div class="settings-parts">
+      <div id="settings-tabs" role="tablist" aria-label="Settings">
+        <button id="tab-general" type="button" role="tab" aria-controls="part-general">General</button>
+        <button id="tab-sites-and-privacy" type="button" role="tab" aria-controls="part-sites-and-privacy">Sites and privacy</button>
+        <button id="tab-connection" type="button" role="tab" aria-controls="part-connection">Connection</button>
+        <button id="tab-developer" type="button" role="tab" aria-controls="part-developer">Developer</button>
+      </div>
+      <div class="settings-body">
+        <section id="part-general" role="tabpanel" aria-labelledby="tab-general">
+          <h2>General</h2>
+        <div id="scale-row" class="setting">
+          <span id="scale-label">Resolution<small>Lower is faster</small></span>
+          <div id="scale" class="segments" role="radiogroup" aria-labelledby="scale-label"></div>
+        </div>
+        <div class="setting">
+          <label for="ask-closing">Ask before closing<small>Where the system allows it, for when Command-W closes the app</small></label>
+          <input id="ask-closing" type="checkbox" switch>
+        </div>
+        <div id="version-row" class="setting" hidden>
+          <span>App version<small id="version" role="status">Checking…</small></span>
+          <button id="update" type="button">Force update</button>
+        </div>
+        </section>
+        <section id="part-sites-and-privacy" role="tabpanel" aria-labelledby="tab-sites-and-privacy">
+          <h2>Sites and privacy</h2>
+        <div class="setting">
+          <span>Cookies<small id="cookies-state" role="status">Keep you signed in to sites</small></span>
+          <button id="clear-cookies" type="button">Clear</button>
+        </div>
+        <div class="setting">
+          <span>Sites<small>What each may do, and what it stored</small></span>
+          <button id="sites" type="button">Open</button>
+        </div>
+        </section>
+        <section id="part-connection" role="tabpanel" aria-labelledby="tab-connection">
+          <h2>Connection</h2>
+        <div id="relay-row" class="setting" hidden>
+          <span id="relay-label">Relay<small>What connects manganese to sites</small></span>
+          <div id="relay-kind" class="segments" role="radiogroup" aria-labelledby="relay-label"></div>
+          <p id="relay-public">Run by Mercury Workshop, who can see which sites you visit.</p>
+          <fieldset id="relay-own">
+            <label>Address <input id="relay-url" type="text" inputmode="url" placeholder="wss://relay.example.com/" autocapitalize="off" autocorrect="off" spellcheck="false"></label>
+            <label>User name, if it has one <input id="relay-user" type="text" autocomplete="username" autocapitalize="off" autocorrect="off" spellcheck="false"></label>
+            <label>Password, if it has one <input id="relay-password" type="password" autocomplete="current-password"></label>
+            <p>Any Wisp server works. Manganese has <a href="https://github.com/vrwarp/manganese#using-a-hosted-page" target="_blank" rel="noopener">one of its own</a>, which needs a password or <code>ALLOW_ORIGIN=<span id="relay-origin"></span></code>.</p>
+          </fieldset>
+          <p id="relay-problem" role="status"></p>
+        </div>
+        <div class="setting">
+          <label for="user-agent">User agent<small>What sites are told this browser is. Empty for the usual. Restarts the app</small></label>
+          <input id="user-agent" type="text" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" maxlength="500" placeholder="Chrome 155 on Linux">
+        </div>
+        </section>
+        <section id="part-developer" role="tabpanel" aria-labelledby="tab-developer">
+          <h2>Developer</h2>
+        <div class="setting">
+          <span>Developer tools<small>Elements, console, network, and sources</small></span>
+          <button id="devtools-open" type="button">Open</button>
+        </div>
+        <div class="setting">
+          <span>Timing report<small>What the engine spends its time on</small></span>
+          <button id="timing-start" type="button">Record</button>
+        </div>
+        <div class="setting">
+          <label for="compositor">Compositor<small>Experimental, faster. Restarts the app</small></label>
+          <input id="compositor" type="checkbox" switch>
+        </div>
+        </section>
+      </div>
+    </div>
+    <div class="ends">
+      <button id="settings-cancel" type="button">Cancel</button>
+      <button id="settings-save">Save</button>
+    </div>
+  </form>
+</dialog>
+<script type="module" src="shell.js"></script>
+</body>
+</html>

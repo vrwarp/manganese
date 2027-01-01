@@ -11,6 +11,7 @@
 //   --page-gpu      draw from the page, as in Safari
 //   --compositor    draw through Chromium's compositor
 //   --translated    with V8's built-in functions as WebAssembly
+//   --no-threads    without shared memory, as where browsers give none
 //   --shots DIR     screenshots of the end of each check
 //
 // Needs dist/ and Playwright. Exits with 1 if something failed.
@@ -30,6 +31,7 @@ const { values: options, positionals } = parseArgs({
     'page-gpu': { type: 'boolean', default: false },
     compositor: { type: 'boolean', default: false },
     translated: { type: 'boolean', default: false },
+    'no-threads': { type: 'boolean', default: false },
     shots: { type: 'string' },
   },
 });
@@ -93,6 +95,7 @@ class App {
         (options['page-gpu'] ? '&gpu=page' : '') +
         (options.compositor ? '&compositor=1' : '') +
         (options.translated ? '&translated=1' : '') +
+        (options['no-threads'] ? '&threads=0' : '') +
         `&url=${encodeURIComponent(app.url('/'))}`);
     await app.hears('ready', 40000);
     await app.rest(800);  // To be drawn and take input.
@@ -337,6 +340,74 @@ const checks = {
     return app;
   },
 
+  // A long script whose layouts would fill the memory: what they leave has to go
+  // while it runs, and nothing else. See v8/include/manganese-heap.h.
+  async garbage(name) {
+    const app = await App.open(name, { '/': `<div id=r></div>${READY}<script>
+      r.innerHTML = Array.from({ length: 2000 }, (_, i) =>
+          '<p class=a>row ' + i + ' of <b>some</b> text</p>').join('');
+      let width = 300;
+      const fill = (count) => {
+        for (let i = 0; i < count; ++i) {
+          r.style.width = (width = width % 400 + 101) + 'px';
+          r.offsetHeight;
+        }
+      };
+      const need = (ok, what) => { if (!ok) throw new Error('lost ' + what); };
+      const make = (text) => {
+        const element = document.createElement('i');
+        element.append(text, document.createElement('u'));
+        element.addEventListener('ask', (event) => event.detail.push(text));
+        return element;
+      };
+      const whole = (element, text) => {
+        const detail = [];
+        element.dispatchEvent(new CustomEvent('ask', { detail }));
+        return detail[0] === text && element.firstChild.data === text &&
+            element.lastChild.localName === 'u';
+      };
+      setTimeout(() => {
+        try {
+          // Made before the script's collections, and between them.
+          const old = make('old'), kept = [];
+          for (let i = 0; i < 25; ++i) {
+            kept.push(make('new ' + i));
+            fill(4);
+            need(whole(old, 'old'), 'an old element');
+            kept.forEach((one, k) => need(whole(one, 'new ' + k), 'element ' + k));
+          }
+          console.log('T kept what it holds');
+          // With Blink's own frames below the script that collects.
+          for (let i = 0; i < 6; ++i) {
+            const target = make('target');
+            target.addEventListener('deep', (event) => {
+              fill(8);
+              event.preventDefault();
+              need(event.target === target && event.detail.n === i, 'an event');
+            });
+            need(!target.dispatchEvent(new CustomEvent('deep',
+                { cancelable: true, detail: { n: i } })), 'a canceled event');
+            need(whole(target, 'target'), 'a target');
+          }
+          let seen = 0;
+          document.querySelectorAll('p:nth-child(-n+12)').forEach((row, i) => {
+            fill(6);
+            need(row.textContent === 'row ' + i + ' of some text', 'a row');
+            ++seen;
+          });
+          need(seen === 12 && r.querySelectorAll('p.a b').length === 2000, 'rows');
+          console.log('T kept what Blink holds');
+        } catch (error) {
+          console.log('T ' + error.message);
+        }
+      }, 500);</script>` });
+    await app.until('a minute of layouts', () =>
+        app.said.some((line) => /kept what Blink|lost/.test(line)), 100000);
+    equal(app.said.filter((line) => /kept|lost/.test(line)),
+          ['kept what it holds', 'kept what Blink holds'], 'said');
+    return app;
+  },
+
   // img.decode(), which the compositor does apart from drawing.
   // A second window has tabs of its own, and leaves those of the first alone.
   // By Control, which is what Apple's systems let through too.
@@ -451,38 +522,19 @@ const checks = {
     await app.until('one closed', async () => await tabs() === 2);
     return app;
   },
-  // The app asks before it is closed, if that is set, but not when it reloads.
-  async closing(name) {
+  // iPadOS opens a list that gets the focus, so none may when the sites' open.
+  async sites(name) {
     const app = await App.open(name, { '/': READY });
-    const asked = [];
-    app.page.on('dialog', (dialog) => {
-      asked.push(dialog.type());
-      dialog.dismiss();
+    await app.page.evaluate(() => {
+      window.focused = [];
+      addEventListener('focusin', ({ target }) => focused.push(target.tagName));
     });
-    const close = async () => {
-      await app.page.close({ runBeforeUnload: true });
-      await app.rest(700).catch(() => {});
-    };
-    const set = async (id) => {
-      await app.page.click('#settings-button');
-      await app.page.click(id === 'compositor' ? '#tab-developer' : '#tab-general');
-      await app.page.click(`#${id}`);
-      await app.page.click('#settings-save');
-    };
-    await set('ask-closing');
-    await app.rest(300);
-    await close();
-    equal(asked, ['beforeunload'], 'asked');
-    await set('compositor');  // Which restarts the app.
-    await app.hears('ready', 40000);
-    equal(asked.length, 1, 'questions after a restart');
-    await app.rest(500);
-    await set('ask-closing');
-    await app.rest(300);
-    const other = await app.page.context().newPage();
-    await close();
-    equal([asked.length, app.page.isClosed()], [1, true], 'without the setting');
-    app.page = other;
+    await app.page.click('#settings-button');
+    await app.page.click('#tab-sites-and-privacy');
+    await app.page.click('#sites');
+    await app.page.locator('#site-settings select').first().waitFor();
+    const focused = await app.page.evaluate(() => focused);
+    equal([focused.includes('SELECT'), focused.at(-1)], [false, 'H1'], 'focus');
     return app;
   },
   async cursor(name) {

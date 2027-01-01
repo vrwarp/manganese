@@ -1,0 +1,18 @@
+#strip { display: flex; gap: 4px; align-items: center; height: 32px; margin-bottom: 6px; min-width: 0; }
+#strip[hidden] { display: none; }
+#tabs { display: flex; flex: 0 1 auto; gap: 4px; min-width: 0; overflow-x: auto; scrollbar-width: none; overscroll-behavior-x: contain; }
+#tabs::-webkit-scrollbar { display: none; }
+.tab { display: flex; flex: 1 0 128px; max-width: 220px; width: 220px; align-items: center; height: 32px; border-radius: 9px; background: #e4e4e8; color: #48484a; -webkit-touch-callout: none; user-select: none; -webkit-user-select: none; }
+.tab.active { background: #fff; color: #1c1c1e; box-shadow: 0 0 0 1px #c8c8cc inset; }
+.tab.dragging { opacity: .6; }
+.tab button { height: 32px; font-size: 13px; }
+.tab .select { flex: 1; display: flex; align-items: center; gap: 6px; min-width: 0; padding: 0 2px 0 8px; text-align: left; }
+.tab .select span:last-child { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.tab .badge { flex: none; display: grid; place-items: center; width: 18px; height: 18px; border-radius: 5px; color: #fff; font-size: 11px; font-weight: 600; }
+.tab .close { flex: none; min-width: 32px; padding: 0; font-size: 18px; color: #6c6c70; }
+#strip .new-tab { flex: none; height: 32px; }
+.new-tab[hidden] { display: none; }
+@media (max-width: 599px) { #status { display: none; } }
+.popup-notice { flex-wrap: wrap; justify-content: center; align-items: center; white-space: normal; }
+.popup-notice span { padding: 0 8px; font-size: 14px; overflow-wrap: anywhere; }
+.tab[hidden] { display: none; }

@@ -4,7 +4,6 @@
 
 // The settings, and the choice of a relay at the first start.
 
-import { asksBeforeClosing, setAskBeforeClosing } from './leaving.js';
 import { Refused, Wisp } from './wisp.js';
 
 const $ = (id) => document.getElementById(id);
@@ -123,7 +122,6 @@ export function createSettings({ isStatic, token, scale, setScale, compositor,
     const isPublic = relay?.url === PUBLIC.url;
     resolution.value = scale;
     $('compositor').checked = compositor;
-    $('ask-closing').checked = asksBeforeClosing();
     $('user-agent').value = userAgent;
     $('relay-url').value = isPublic ? '' : relay?.url ?? '';
     $('relay-user').value = relay?.user ?? '';
@@ -178,7 +176,6 @@ export function createSettings({ isStatic, token, scale, setScale, compositor,
       scale = resolution.value;
       setScale(scale);
     }
-    setAskBeforeClosing($('ask-closing').checked);
     let switched = $('compositor').checked !== compositor;
     if (switched) {
       compositor = !compositor;
