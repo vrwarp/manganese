@@ -6,6 +6,7 @@ import { keepFastDuringInput } from './display-rate.js';
 import { openDevice } from './gpu-device.js';
 import { servePage } from './gpu-remote.js';
 import { createHome } from './home.js';
+import { keepUpdated } from './updates.js';
 import { createKeyboard } from './keyboard.js';
 import { Refused, Wisp } from './wisp.js';
 
@@ -15,7 +16,7 @@ const keys = $('keys');
 const parameters = new URLSearchParams(location.hash.slice(1));
 const EXAMPLE = 'https://vibe-grimoire.vrwarp.com/';  // For a first visit.
 // Laid out in CSS pixels, drawn at this multiple of them. What was chosen in
-// the toolbar is remembered, and comes before the address.
+// the settings is remembered, and comes before the address.
 const SCALE = 'manganese:scale';
 let scale = [localStorage.getItem(SCALE), parameters.get('scale')]
     .map(Number).find((value) => value > 0) ?? devicePixelRatio;
@@ -88,8 +89,9 @@ async function findRelay() {
     return problem?.login ? askForRelay(relay, problem) : relay;
   }
   const known = savedRelay();
-  $('relay-change').hidden = false;
+  $('relay-row').hidden = false;
   $('relay-change').onclick = async () => {
+    $('settings').close();
     if (!$('relay').hidden) return;
     await askForRelay(known);
     location.reload();  // The engine keeps the relay it started with.
@@ -345,6 +347,12 @@ $('go').addEventListener('submit', (event) => {
   keyboard.focus();
   navigate(url);
 });
+$('settings-button').onclick = () => $('settings').showModal();
+if (isStatic) {
+  $('version-row').hidden = false;
+  keepUpdated({ version: $('version'), button: $('update') });
+}
+
 $('home-button').onclick = () => (home.isOpen && history[position] ? closeHome : openHome)();
 $('back').onclick = () => (home.isOpen ? closeHome() : step(-1));
 $('forward').onclick = () => step(1);
@@ -596,7 +604,7 @@ for (const value of scales) {
   $('scale').add(new Option(`${Number(value.toFixed(2))}×`, value, false,
                             value === scale));
 }
-$('scale').hidden = scales.length < 2;
+$('scale-row').hidden = scales.length < 2;
 $('scale').onchange = () => {
   scale = Number($('scale').value);
   localStorage.setItem(SCALE, scale);

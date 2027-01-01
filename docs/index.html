@@ -20,9 +20,8 @@
   <button id="reload" aria-label="Reload">⟳</button>
   <button id="home-button" aria-label="Start page"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 11.5 12 4l8.5 7.5M6 9.5V20h4.5v-5.5h3V20H18V9.5"/></svg></button>
   <form id="go"><input id="address" type="text" inputmode="url" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="Enter an address" aria-label="Address"></form>
-  <select id="scale" aria-label="Resolution: lower is faster" title="Resolution: lower is faster" hidden></select>
-  <button id="relay-change" type="button" hidden>Relay</button>
   <output id="status">Starting…</output>
+  <button id="settings-button" aria-label="Settings"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M4 7h9m5 0h2M4 17h2m5 0h9"/><circle cx="15.5" cy="7" r="2.5"/><circle cx="8.5" cy="17" r="2.5"/></svg></button>
 </header>
 <main id="view">
   <canvas id="page"></canvas>
@@ -50,6 +49,22 @@
     </div>
   </div>
 </main>
+<dialog id="settings" aria-labelledby="settings-title">
+  <h1 id="settings-title">Settings</h1>
+  <div id="scale-row" class="setting">
+    <label for="scale">Resolution<small>Lower is faster</small></label>
+    <select id="scale"></select>
+  </div>
+  <div id="relay-row" class="setting" hidden>
+    <span>Relay<small>What connects manganese to sites</small></span>
+    <button id="relay-change" type="button">Change…</button>
+  </div>
+  <div id="version-row" class="setting" hidden>
+    <span>App version<small id="version" role="status">Checking…</small></span>
+    <button id="update" type="button">Force update</button>
+  </div>
+  <form method="dialog"><button id="settings-close">Done</button></form>
+</dialog>
 <script type="module" src="shell.js"></script>
 </body>
 </html>

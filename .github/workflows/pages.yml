@@ -26,7 +26,11 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          sparse-checkout: docs
+          sparse-checkout: |
+            docs
+            tools
+      # The app keeps itself up to date by this list.
+      - run: python3 tools/list_files.py docs
       - uses: actions/configure-pages@v6
       - uses: actions/upload-pages-artifact@v5
         with:

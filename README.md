@@ -9,7 +9,7 @@ its test site, and draws them much as native Chromium does. It is developed in d
 Chromium with software-emulated WebGPU. It also runs on an iPad, where it is
 slow. The toolbar shows the frame rate, and how long the engine and then the GPU
 take to draw a frame; a lower
-resolution, chosen beside it, draws fewer pixels.
+resolution, chosen in the settings, draws fewer pixels.
 
 ## Running it
 
