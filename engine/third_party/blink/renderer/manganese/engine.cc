@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <emscripten/emscripten.h>
+#include <malloc.h>
 #include <stdint.h>
 
 #include "base/containers/span.h"
@@ -51,7 +52,13 @@
 #include "third_party/blink/renderer/manganese/runtime.h"
 #include "third_party/blink/renderer/manganese/stack.h"
 #include "third_party/blink/renderer/manganese/tab.h"
+#include "third_party/blink/renderer/manganese/touch_input.h"
+#include "third_party/abseil-cpp/absl/strings/str_format.h"
+#include "third_party/blink/renderer/platform/heap/process_heap.h"
 #include "third_party/blink/renderer/platform/heap/thread_state.h"
+#include "third_party/blink/renderer/platform/wtf/allocator/partitions.h"
+#include "v8/include/v8-isolate.h"
+#include "v8/include/v8-statistics.h"
 #include "third_party/blink/renderer/platform/scheduler/main_thread/main_thread_scheduler_impl.h"
 #include "third_party/blink/renderer/platform/scheduler/public/thread_scheduler.h"
 #include "third_party/skia/include/core/SkBitmap.h"
@@ -102,6 +109,7 @@ class Engine final {
     if (old == &next) {
       return;
     }
+    CancelTouches();  // The old one's.
     active_ = id;
     if (old) {
       old->Hide();
@@ -404,9 +412,10 @@ class Engine final {
   }
 
   void CollectGarbage() {
-    ResetDroppedFrames();
+    Tab::ReleaseLeftDocuments();
     blink::ThreadState::Current()->CollectAllGarbageForTesting(
         blink::ThreadState::StackState::kNoHeapPointers);
+    DroppedFramesCollected();
   }
 
   void CollectDroppedFrames() {
@@ -414,6 +423,15 @@ class Engine final {
       CollectGarbage();
     }
   }
+
+  // What the browser would say: fullscreen was left from outside the page,
+  // and whether the host page can be seen.
+  void ExitFullscreen() {
+    if (View()) {
+      View()->DidExitFullscreen();
+    }
+  }
+  void SetVisible(bool visible) { Tab::SetHostVisible(visible); }
 
  private:
   Tab* Active() { return Tab::Find(active_); }
@@ -449,21 +467,7 @@ class Engine final {
     blink::WebFrameWidget* widget = Widget();
     const blink::WebInputEventResult result = widget->HandleInputEvent(
         blink::WebCoalescedInputEvent(event, ui::LatencyInfo()));
-    EndPageDrag();
     return result;
-  }
-
-  // A drag that starts in the page waits for a browser process to run it, and
-  // until then the widget takes no input. Nothing runs it here, so end it at
-  // once, as if the user had given up: the page gets dragstart and dragend.
-  void EndPageDrag() {
-    if (!MainFrame() || !Widget()->DoingDragAndDrop()) {
-      return;
-    }
-    blink::mojom::blink::FrameWidget* widget = Widget();
-    widget->DragSourceEndedAt(gfx::PointF(), gfx::PointF(),
-                              ui::mojom::blink::DragOperation::kNone,
-                              base::DoNothing());
   }
 
   // PaintContent draws the page as it is before pinch zoom, which a compositor
@@ -569,6 +573,14 @@ EMSCRIPTEN_KEEPALIVE void manganese_activate_tab(int id) {
   Engine::Get().Activate(id);
 }
 
+EMSCRIPTEN_KEEPALIVE void manganese_exit_fullscreen() {
+  Engine::Get().ExitFullscreen();
+}
+
+EMSCRIPTEN_KEEPALIVE void manganese_set_visible(int visible) {
+  Engine::Get().SetVisible(visible);
+}
+
 EMSCRIPTEN_KEEPALIVE void manganese_navigate(const char* url) {
   Engine::Get().Navigate(GURL(url));
 }
@@ -593,6 +605,27 @@ EMSCRIPTEN_KEEPALIVE void manganese_collect_dropped_frames() {
 
 EMSCRIPTEN_KEEPALIVE void manganese_collect_garbage() {
   Engine::Get().CollectGarbage();
+}
+
+// What holds the engine's memory, as JSON in bytes: for finding out why there is
+// much of it.
+EMSCRIPTEN_KEEPALIVE const char* manganese_memory() {
+  static base::NoDestructor<std::string> json;
+  v8::HeapStatistics script;
+  v8::Isolate::GetCurrent()->GetHeapStatistics(&script);
+  const struct mallinfo all = mallinfo();
+  *json = absl::StrFormat(
+      R"({"script":%d,"scriptHeld":%d,"scriptOutside":%d,"page":%d,)"
+      R"("pageHeld":%d,"buffers":%d,"malloc":%d,"mallocHeld":%d,)"
+      R"("contexts":%d,"detached":%d})",
+      script.used_heap_size(), script.total_physical_size(),
+      script.external_memory(), blink::ProcessHeap::TotalAllocatedObjectSize(),
+      blink::ProcessHeap::TotalAllocatedSpace(),
+      blink::Partitions::TotalSizeOfCommittedPages(),
+      static_cast<size_t>(static_cast<uint32_t>(all.uordblks)),
+      static_cast<size_t>(static_cast<uint32_t>(all.arena)),
+      script.number_of_native_contexts(), script.number_of_detached_contexts());
+  return json->c_str();
 }
 
 EMSCRIPTEN_KEEPALIVE const char* manganese_keyboard() {

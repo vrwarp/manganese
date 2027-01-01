@@ -74,8 +74,12 @@ class Tab final : public blink::WebViewClient,
   // The tab that `view` is the view of, or null.
   static Tab* Of(const blink::WebView* view);
   static int Count();
+  // See SessionHistory.
+  static void ReleaseLeftDocuments();
   // The size and pixel ratio that shown tabs have.
   static void SetScreen(const gfx::Size& size, float scale);
+  // Whether the user can see the host's page, and so the tab in front.
+  static void SetHostVisible(bool visible);
 
   // A tab that the host opens. Its ids are positive.
   static Tab& Create(int id);

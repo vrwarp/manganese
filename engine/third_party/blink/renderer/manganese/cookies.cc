@@ -138,8 +138,79 @@ class Jar {
     Save();
   }
 
+  // Those for `url`, as DevTools' protocol describes them.
+  base::ListValue Describe(const GURL& url) {
+    base::ListValue list;
+    for (const net::CanonicalCookie& cookie : For(url)) {
+      base::DictValue dict;
+      dict.Set("name", cookie.Name());
+      dict.Set("value", cookie.Value());
+      dict.Set("domain", cookie.Domain());
+      dict.Set("path", cookie.Path());
+      dict.Set("expires", cookie.IsPersistent()
+                              ? cookie.ExpiryDate().InSecondsFSinceUnixEpoch()
+                              : -1.0);
+      dict.Set("size", static_cast<int>(cookie.Name().size() +
+                                        cookie.Value().size()));
+      dict.Set("httpOnly", cookie.IsHttpOnly());
+      dict.Set("secure", cookie.SecureAttribute());
+      dict.Set("session", !cookie.IsPersistent());
+      if (cookie.SameSite() != net::CookieSameSite::UNSPECIFIED) {
+        dict.Set("sameSite",
+                 cookie.SameSite() == net::CookieSameSite::STRICT_MODE ? "Strict"
+                 : cookie.SameSite() == net::CookieSameSite::LAX_MODE  ? "Lax"
+                                                                       : "None");
+      }
+      dict.Set("priority",
+               cookie.Priority() == net::COOKIE_PRIORITY_HIGH   ? "High"
+               : cookie.Priority() == net::COOKIE_PRIORITY_LOW ? "Low"
+                                                               : "Medium");
+      list.Append(std::move(dict));
+    }
+    return list;
+  }
+
+  // Of those for `url`, the ones that have each of the fields in `filter`.
+  void Remove(const GURL& url, const base::DictValue& filter) {
+    for (const net::CanonicalCookie& cookie : For(url)) {
+      auto matches = [&](std::string_view field, const std::string& value) {
+        const std::string* wanted = filter.FindString(field);
+        return !wanted || *wanted == value;
+      };
+      if (matches("name", cookie.Name()) &&
+          matches("domain", cookie.Domain()) &&
+          matches("path", cookie.Path())) {
+        store_.DeleteCanonicalCookieAsync(cookie, base::DoNothing());
+      }
+    }
+    Save();
+  }
+
+  // Those that a page of `url` would have sent.
+  void Clear(const GURL& url) {
+    for (const net::CanonicalCookie& cookie : For(url)) {
+      store_.DeleteCanonicalCookieAsync(cookie, base::DoNothing());
+    }
+    Save();
+  }
+
  private:
   friend class base::NoDestructor<Jar>;
+
+  net::CookieList For(const GURL& url) {
+    net::CookieList result;
+    store_.GetAllCookiesAsync(base::BindOnce(
+        [](net::CookieList* out, const std::string& host,
+           const net::CookieList& cookies) {
+          for (const net::CanonicalCookie& cookie : cookies) {
+            if (cookie.IsDomainMatch(host)) {
+              out->push_back(cookie);
+            }
+          }
+        },
+        &result, std::string(url.GetHost())));
+    return result;
+  }
 
   Jar() : store_(/*store=*/nullptr, /*net_log=*/nullptr) {
     changes_ = store_.GetChangeDispatcher().AddCallbackForAllChanges(
@@ -645,6 +716,27 @@ EMSCRIPTEN_KEEPALIVE void manganese_cookies_load(const char* json) {
 
 EMSCRIPTEN_KEEPALIVE void manganese_cookies_clear() {
   manganese::Jar::Get().Clear();
+}
+
+// The cookies for `url` as JSON. With `remove`, the fields of some of them as
+// JSON, those go first.
+EMSCRIPTEN_KEEPALIVE const char* manganese_cookies_for(const char* url,
+                                                       const char* remove) {
+  static base::NoDestructor<std::string> json;
+  if (*remove) {
+    const std::optional<base::DictValue> filter =
+        base::JSONReader::ReadDict(remove, base::JSON_PARSE_RFC);
+    if (filter) {
+      manganese::Jar::Get().Remove(GURL(url), *filter);
+    }
+  }
+  *json = base::WriteJson(manganese::Jar::Get().Describe(GURL(url)))
+              .value_or("[]");
+  return json->c_str();
+}
+
+EMSCRIPTEN_KEEPALIVE void manganese_cookies_clear_site(const char* origin) {
+  manganese::Jar::Get().Clear(GURL(origin));
 }
 
 }  // extern "C"

@@ -802,6 +802,13 @@ class Connection final : public mojom::IDBDatabase,
            mojom::IDBPutMode mode,
            blink::Vector<blink::IDBIndexKeys> index_keys,
            PutCallback callback) override {
+    // File system handles are not kept; losing one silently would be worse.
+    if (!value->FileSystemAccessTokens().empty()) {
+      std::move(callback).Run(mojom::IDBTransactionPutResult::NewErrorResult(
+          mojom::IDBError::New(mojom::IDBException::kDataError,
+                               "File handles cannot be stored here.")));
+      return;
+    }
     const int reply = AddReply(base::BindOnce(
         [](PutCallback callback, Reader* reader) {
           if (reader && reader->Int() == 0) {

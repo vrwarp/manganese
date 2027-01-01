@@ -10,6 +10,7 @@
 
 #include "third_party/blink/public/web/web_view.h"
 #include "third_party/blink/renderer/core/exported/web_view_impl.h"
+#include "third_party/blink/renderer/core/loader/history_item.h"
 
 EM_JS(void, manganese_js_history, (int tab, int back, int forward), {
   const host = Module["host"];
@@ -138,6 +139,16 @@ void SessionHistory::Report() {
         ->SetHistoryIndexAndLength(index_, length);
   }
   manganese_js_history(tab_, index_ > 0, index_ + 1 < length);
+}
+
+void SessionHistory::ReleaseLeftDocuments() {
+  for (const Entry& entry : entries_) {
+    for (const auto& [key, state] : entry) {
+      if (!state.item.IsNull()) {
+        static_cast<blink::HistoryItem*>(state.item)->ReleaseLeftDocument();
+      }
+    }
+  }
 }
 
 }  // namespace manganese

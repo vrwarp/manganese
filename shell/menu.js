@@ -10,7 +10,7 @@ import { appleHost } from './clipboard.js';
 const isWeb = (url) => /^https?:/i.test(url ?? '');
 
 export function createMenu({ view, getScale, clipboard, navigate, step, reload,
-                             canGo, focusPage }) {
+                             canGo, focusPage, inspect }) {
   let open = null;  // {data, backdrop, list}
 
   // Removes the menu, telling the engine what was chosen if that is for it.
@@ -98,6 +98,10 @@ export function createMenu({ view, getScale, clipboard, navigate, step, reload,
         ['Reload', leave(reload)],
       ]);
     }
+    groups.push([['Inspect', () => {
+      close();
+      inspect(data);
+    }]]);
     return groups;
   }
 

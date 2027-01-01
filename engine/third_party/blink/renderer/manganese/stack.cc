@@ -55,4 +55,8 @@ StayOnStack::~StayOnStack() {
   manganese_stack_limit = limit_;
 }
 
+bool CanSuspend() {
+  return manganese_stack_limit != std::numeric_limits<int>::max();
+}
+
 }  // namespace manganese

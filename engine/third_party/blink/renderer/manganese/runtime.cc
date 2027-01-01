@@ -14,6 +14,7 @@
 #include <string>
 #include <utility>
 
+#include "base/at_exit.h"
 #include "base/base_paths.h"
 #include "base/command_line.h"
 #include "base/feature_list.h"
@@ -187,6 +188,9 @@ class EnginePlatform final : public blink::Platform {
 
 blink::scheduler::WebThreadScheduler* InitializeRuntime() {
   base::CommandLine::Init(0, nullptr);
+  // Chromium's older singletons register themselves with one. It is never run:
+  // there is no shutdown.
+  static base::NoDestructor<base::AtExitManager> at_exit;
   // Async scripts wait for the parser. Scripts run slowly here while the relay
   // is quick, so a large one could otherwise hold up, and run ahead of, the
   // rest of a page whose author only ever saw it arrive last.

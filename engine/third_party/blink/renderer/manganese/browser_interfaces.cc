@@ -5,6 +5,7 @@
 #include "third_party/blink/renderer/manganese/browser_interfaces.h"
 
 #include <emscripten/em_js.h>
+#include <emscripten/emscripten.h>
 #include <stdint.h>
 #include <stdlib.h>
 
@@ -37,13 +38,18 @@
 #include "third_party/blink/public/web/web_local_frame.h"
 #include "third_party/blink/renderer/core/frame/local_dom_window.h"
 #include "third_party/blink/renderer/core/frame/local_frame.h"
+#include "third_party/blink/renderer/core/frame/manganese_binder_hook.h"
 #include "third_party/blink/renderer/core/frame/web_local_frame_impl.h"
 #include "third_party/blink/renderer/manganese/blob_store.h"
 #include "third_party/blink/renderer/manganese/clipboard.h"
 #include "third_party/blink/renderer/manganese/cookies.h"
 #include "third_party/blink/renderer/manganese/downloads.h"
 #include "third_party/blink/renderer/manganese/file_chooser.h"
+#include "third_party/blink/renderer/manganese/file_system.h"
 #include "third_party/blink/renderer/manganese/indexed_db.h"
+#include "third_party/blink/renderer/manganese/location.h"
+#include "third_party/blink/renderer/manganese/page_drag.h"
+#include "third_party/blink/renderer/manganese/site_permissions.h"
 #include "third_party/blink/renderer/manganese/websocket.h"
 #include "third_party/blink/renderer/platform/storage/blink_storage_key.h"
 #include "third_party/blink/renderer/platform/weborigin/security_origin.h"
@@ -168,6 +174,15 @@ class StorageArea final : public mojom::StorageArea {
     std::move(callback).Run();
   }
 
+  // Of the user's own doing.
+  void Clear() {
+    map_.clear();
+    for (const auto& observer : observers_) {
+      observer->AllDeleted(/*was_nonempty=*/true, nullptr);
+    }
+    ScheduleSave();
+  }
+
   void DeleteAll(
       mojom::StorageAreaSourcePtr source,
       mojo::PendingRemote<mojom::StorageAreaObserver> new_observer,
@@ -284,12 +299,77 @@ AreaMap& SessionAreas() {
   return *areas;
 }
 
-// Only the clipboard can be granted (clipboard.h). Without an answer at all,
-// promises from navigator.permissions and navigator.clipboard never settle.
-class DenyingPermissionService final : public mojom::PermissionService {
+// Who is told when the user changes whether an origin gets their location.
+class LocationObservers {
  public:
+  static LocationObservers& For(const std::string& origin) {
+    static base::NoDestructor<
+        std::map<std::string, std::unique_ptr<LocationObservers>>>
+        all;
+    std::unique_ptr<LocationObservers>& one = (*all)[origin];
+    if (!one) {
+      one = std::make_unique<LocationObservers>(origin);
+    }
+    return *one;
+  }
+
+  static mojom::PermissionStatusWithDetailsPtr StatusFor(
+      const std::string& origin) {
+    const SiteAnswer answer = AnswerFor(origin, SitePermission::kLocation);
+    return mojom::PermissionStatusWithDetails::New(
+        answer == SiteAnswer::kAllow   ? mojom::PermissionStatus::GRANTED
+        : answer == SiteAnswer::kBlock ? mojom::PermissionStatus::DENIED
+                                       : mojom::PermissionStatus::ASK,
+        nullptr);
+  }
+
+  explicit LocationObservers(const std::string& origin)
+      : origin_(origin),
+        last_(StatusFor(origin)->status),
+        changes_(ObserveSiteAnswers(base::BindRepeating(
+            &LocationObservers::AnswerChanged, base::Unretained(this)))) {}
+
+  void Add(mojo::PendingRemote<mojom::PermissionObserver> observer) {
+    observers_.Add(std::move(observer));
+  }
+
+ private:
+  void AnswerChanged() {
+    const mojom::PermissionStatus status = StatusFor(origin_)->status;
+    if (status == last_) {
+      return;
+    }
+    last_ = status;
+    for (const auto& observer : observers_) {
+      observer->OnPermissionStatusChange(StatusFor(origin_));
+    }
+  }
+
+  const std::string origin_;
+  mojom::PermissionStatus last_;
+  mojo::RemoteSet<mojom::PermissionObserver> observers_;
+  base::CallbackListSubscription changes_;
+};
+
+// What a document may do. The clipboard has rules of its own (clipboard.h), the
+// user says who gets their location (site_permissions.h), and the rest is
+// denied: without an answer at all, promises from navigator.permissions and
+// navigator.clipboard never settle.
+class PermissionService final : public mojom::PermissionService {
+ public:
+  // `origin` is who it asks as, or "null".
+  explicit PermissionService(const std::string& origin) : origin_(origin) {}
+
   void HasPermission(mojom::PermissionDescriptorPtr permission,
                      HasPermissionCallback callback) override {
+    if (permission->name == mojom::PermissionName::PERSISTENT_STORAGE) {
+      AnswerPersistence(std::move(callback));
+      return;
+    }
+    if (permission->name == mojom::PermissionName::GEOLOCATION) {
+      std::move(callback).Run(LocationStatus());
+      return;
+    }
     mojom::PermissionStatus status;
     if (HasClipboardPermission(*permission, &status)) {
       std::move(callback).Run(
@@ -312,6 +392,24 @@ class DenyingPermissionService final : public mojom::PermissionService {
   }
   void RequestPermission(mojom::PermissionDescriptorPtr permission,
                          RequestPermissionCallback callback) override {
+    // The host page asks its browser for this itself.
+    if (permission->name == mojom::PermissionName::PERSISTENT_STORAGE) {
+      AnswerPersistence(std::move(callback));
+      return;
+    }
+    if (permission->name == mojom::PermissionName::GEOLOCATION) {
+      AskForSite(origin_, SitePermission::kLocation,
+                 base::BindOnce(
+                     [](RequestPermissionCallback callback, bool allowed) {
+                       std::move(callback).Run(
+                           mojom::PermissionStatusWithDetails::New(
+                               allowed ? mojom::PermissionStatus::GRANTED
+                                       : mojom::PermissionStatus::DENIED,
+                               nullptr));
+                     },
+                     std::move(callback)));
+      return;
+    }
     if (RequestClipboardPermission(*permission, &callback)) {
       return;
     }
@@ -330,11 +428,17 @@ class DenyingPermissionService final : public mojom::PermissionService {
                         RevokePermissionCallback callback) override {
     std::move(callback).Run(Denied());
   }
-  // The answer never changes, so observers are dropped.
+  // Only the answer about the location changes; the other observers are dropped.
   void AddPermissionObserver(
       mojom::PermissionDescriptorPtr permission,
       mojom::PermissionStatusWithDetailsPtr last_known_status,
-      mojo::PendingRemote<mojom::PermissionObserver> observer) override {}
+      mojo::PendingRemote<mojom::PermissionObserver> observer) override {
+    if (permission->name != mojom::PermissionName::GEOLOCATION) {
+      return;
+    }
+    // It outlives this service, whose connection the page drops.
+    LocationObservers::For(origin_).Add(std::move(observer));
+  }
   void AddPageEmbeddedPermissionObserver(
       mojom::PermissionDescriptorPtr permission,
       mojom::PermissionStatus last_known_status,
@@ -344,23 +448,61 @@ class DenyingPermissionService final : public mojom::PermissionService {
                            bool is_added) override {}
 
  private:
+  static void AnswerPersistence(
+      base::OnceCallback<void(mojom::PermissionStatusWithDetailsPtr)>
+          callback) {
+    QueryStoragePersistence(base::BindOnce(
+        [](base::OnceCallback<void(mojom::PermissionStatusWithDetailsPtr)>
+               callback,
+           bool persisted) {
+          std::move(callback).Run(mojom::PermissionStatusWithDetails::New(
+              persisted ? mojom::PermissionStatus::GRANTED
+                        : mojom::PermissionStatus::DENIED,
+              nullptr));
+        },
+        std::move(callback)));
+  }
+
   static mojom::PermissionStatusWithDetailsPtr Denied() {
     return mojom::PermissionStatusWithDetails::New(
         mojom::PermissionStatus::DENIED, nullptr);
   }
+
+  mojom::PermissionStatusWithDetailsPtr LocationStatus() const {
+    return LocationObservers::StatusFor(origin_);
+  }
+
+  const std::string origin_;
 };
 
 void BindPermissionService(mojo::ScopedMessagePipeHandle pipe) {
   mojo::MakeSelfOwnedReceiver(
-      std::make_unique<DenyingPermissionService>(),
+      std::make_unique<PermissionService>("null"),
       mojo::PendingReceiver<mojom::PermissionService>(std::move(pipe)),
       MainTaskRunner());
+}
+
+// What depends on who asks.
+bool BindForContext(blink::ExecutionContext* context,
+                    mojo::GenericPendingReceiver& receiver) {
+  if (auto permissions = receiver.As<mojom::PermissionService>()) {
+    mojo::MakeSelfOwnedReceiver(
+        std::make_unique<PermissionService>(AskingOrigin(context)),
+        std::move(permissions), MainTaskRunner());
+    return true;
+  }
+  if (auto location = receiver.As<mojom::GeolocationService>()) {
+    BindLocation(AskingOrigin(context), std::move(location));
+    return true;
+  }
+  return BindFileSystem(context, receiver);
 }
 
 }  // namespace
 
 void InitializeBrowserInterfaces() {
   MainTaskRunner() = base::SingleThreadTaskRunner::GetCurrentDefault();
+  blink::SetManganeseBinder(&BindForContext);
   // A frame created without a broker uses the empty one, whose per-interface
   // overrides are the only way to bind a receiver before GetInterface()
   // returns.
@@ -373,6 +515,8 @@ void InitializeBrowserInterfaces() {
   InitializeFileChooser(MainTaskRunner());
   InitializeClipboard(MainTaskRunner());
   InitializeWebSockets(MainTaskRunner());
+  InitializePageDrag();
+  InitializeFileSystem(MainTaskRunner());
 }
 
 void CloneSessionStorage(const std::string& from,
@@ -425,3 +569,19 @@ void ProvideStorageAreas(blink::WebLocalFrame* frame,
 }
 
 }  // namespace manganese
+
+extern "C" {
+
+// Empties what `origin` has in localStorage and sessionStorage.
+EMSCRIPTEN_KEEPALIVE void manganese_storage_clear(const char* origin) {
+  const std::string name(origin);
+  manganese::GetArea(manganese::LocalAreas(), name, /*persistent=*/true)
+      .Clear();
+  for (auto& [key, area] : manganese::SessionAreas()) {
+    if (key.ends_with(" " + name)) {
+      area->Clear();
+    }
+  }
+}
+
+}  // extern "C"

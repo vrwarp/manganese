@@ -126,7 +126,8 @@ def main():
     seen.update(f for f in text.split(':', 1)[1].split()
                 # Ours, and newer than the compile's start: ninja would compile
                 # everything again each time.
-                if not f.startswith(source + '.'))
+                if not os.path.abspath(f).startswith(
+                    os.path.abspath(source) + '.'))
     os.remove(d)
   for name in scoped.values():
     os.remove(name)

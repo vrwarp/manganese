@@ -43,7 +43,9 @@
 #include "third_party/blink/renderer/manganese/blob_store.h"
 #include "third_party/blink/renderer/manganese/browser_interfaces.h"
 #include "third_party/blink/renderer/manganese/compositor.h"
+#include "third_party/blink/renderer/manganese/dialogs.h"
 #include "third_party/blink/renderer/manganese/frame_client.h"
+#include "third_party/blink/renderer/manganese/touch_input.h"
 #include "third_party/blink/renderer/platform/scheduler/public/thread_scheduler.h"
 #include "ui/display/screen_info.h"
 #include "ui/display/screen_infos.h"
@@ -88,6 +90,7 @@ gfx::Size& ScreenSize() {
 }
 float g_screen_scale = 1;
 bool g_composited = false;  // Tabs draw through Chromium's compositor.
+bool g_host_visible = true;
 
 display::ScreenInfos ScreenOf(const gfx::Size& size, float scale) {
   display::ScreenInfo screen;
@@ -163,7 +166,7 @@ void Tab::Initialize(blink::scheduler::WebThreadScheduler* scheduler,
   AgentGroup() = scheduler->CreateWebAgentGroupScheduler();
   blink::SetManganeseHistoryHandler(&OnHistoryRequest);
   blink::SetManganeseWindowHooks(
-      {&OnWindowClose, &OnWindowFocus, &AskConfirmUnload});
+      {&OnWindowClose, &OnWindowFocus, &AskConfirmUnload, &AskUser});
 }
 
 // static
@@ -188,9 +191,29 @@ int Tab::Count() {
 }
 
 // static
+void Tab::ReleaseLeftDocuments() {
+  for (const auto& [id, tab] : Tabs()) {
+    tab->history_.ReleaseLeftDocuments();
+  }
+}
+
+// static
 void Tab::SetScreen(const gfx::Size& size, float scale) {
   ScreenSize() = size;
   g_screen_scale = scale;
+}
+
+// static
+void Tab::SetHostVisible(bool visible) {
+  g_host_visible = visible;
+  for (const auto& [id, tab] : Tabs()) {
+    if (tab->shown_) {
+      tab->web_view_->SetVisibilityState(
+          visible ? blink::mojom::blink::PageVisibilityState::kVisible
+                  : blink::mojom::blink::PageVisibilityState::kHidden,
+          /*is_initial_state=*/false);
+    }
+  }
 }
 
 // static
@@ -241,6 +264,7 @@ Tab::Tab(int id, OpenedBy* by, bool visible)
   // As in a desktop browser: sound needs the user to have touched the page.
   preferences.autoplay_policy =
       blink::mojom::AutoplayPolicy::kDocumentUserActivationRequired;
+  ApplyTouchPreferences(&preferences);
   web_view_->SetWebPreferences(preferences);
   // A file or link dropped where the page does not take it is left alone: a
   // browser would open it, in a tab of its own.
@@ -340,7 +364,8 @@ void Tab::Show() {
   opened_popup_ = false;
   Fit();
   web_view_->SetVisibilityState(
-      blink::mojom::blink::PageVisibilityState::kVisible,
+      g_host_visible ? blink::mojom::blink::PageVisibilityState::kVisible
+                     : blink::mojom::blink::PageVisibilityState::kHidden,
       /*is_initial_state=*/false);
   web_view_->GetPage()->GetFocusController().SetActive(true);
   web_view_->GetPage()->GetFocusController().SetFocused(true);

@@ -143,6 +143,7 @@ const host = {
   askPermission(id, origin, name) {
     postMessage({ type: 'askPermission', id, origin, name });
   },
+  devtools(message) { postMessage({ type: 'devtools', message }); },
   location(id, on, high) { postMessage({ type: 'location', id, on, high }); },
   fullscreen: (on) => postMessage({ type: 'fullscreen', on }),
   async fetch(id, url, method, headers, body) {
@@ -519,6 +520,27 @@ const commands = {
     if (earlyResize) commands.resize(earlyResize);
     postMessage({ type: 'ready', gpu: !!device });
     schedule(0);
+  },
+  devtoolsAttach({ tab }) { engine._manganese_devtools_attach(tab); },
+  devtoolsDetach() { engine._manganese_devtools_detach(); },
+  devtoolsSend({ message }) {
+    const bytes = new TextEncoder().encode(message);
+    withBytes(bytes, (p) => engine._manganese_devtools_send(p, bytes.length));
+  },
+  devtoolsInspect({ x, y }) { engine._manganese_devtools_inspect(x, y); },
+  // Those for a URL, for DevTools, or the removal of the ones that match.
+  async cookies({ id, url, remove }) {
+    const json = await withString(url, (u) => withString(
+        remove ? JSON.stringify(remove) : '', (r) =>
+            engine._manganese_cookies_for(u, r)));
+    postMessage({ type: 'cookies', id,
+                  cookies: JSON.parse(engine.UTF8ToString(json >>> 0)) });
+  },
+  // For finding out what holds memory: in the console of this browser,
+  // send('memory').
+  async memory() {
+    const parts = engine.UTF8ToString(await engine._manganese_memory() >>> 0);
+    host.console(1, `Memory: ${engine.HEAPU8.length} ${parts}`);
   },
   clearCookies() {
     engine._manganese_cookies_clear();

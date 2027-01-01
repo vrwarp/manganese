@@ -86,6 +86,7 @@ Linux, 16 GB of memory, about 50 GB of disk and some hours:
     tools/setup.sh <work dir>
     tools/build.sh <work dir> -j8
     tools/fetch_fonts.sh
+    tools/devtools/build.sh <chromium>/third_party/devtools-frontend/src dist/devtools
     tools/package.sh <work dir>/emsdk manganese.tar.gz
 
 The pieces of these scripts come from the build that made the prototype, but the
@@ -99,14 +100,22 @@ Chromium.
 
 ## What is missing
 
-- No workers available to scripts.
+- No workers available to scripts. reCAPTCHA needs them.
 - Tabs share one thread, so a busy page stalls all of them, and all are in one
   process. Pop-ups and new windows are tabs, and are blocked without a tap or a
-  click, unless the site is allowed (no page lists or revokes those yet). No
-  `alert()`, `confirm()` or `prompt()`: the one thread cannot wait for an
-  answer. `Cross-Origin-Opener-Policy` does not cut an opener off,
+  click, unless the site is allowed. `alert()`, `confirm()` and `prompt()` stop every
+  tab until they are answered. `Cross-Origin-Opener-Policy` does not cut an opener off,
   `BroadcastChannel` does not work, tabs have letter badges and no icons, and
   going back in a tab's history does not survive a restart.
+- The engine needs JavaScript Promise Integration (Safari 27, Chrome 137): with
+  it, deep recursion goes on from an empty stack, and a dialog can wait. Without
+  it, pages that nest deeply crash in Safari, and dialogs are as if cancelled.
+- Sites can ask for the location, and the settings list what each may do. Other
+  permissions are denied unasked, notifications, camera and microphone among
+  them.
+- DevTools is Chromium's own (`tools/devtools/`), without breakpoints, the
+  Performance, Memory and Lighthouse panels, and device emulation. Its Network
+  panel does not show documents, only what they load.
 - IndexedDB is kept in the IndexedDB of the browser the page runs in, and all
   sites share that browser's quota for this page, and its rules for evicting it
   (Safari may delete it after seven days unused, except from the Home Screen).

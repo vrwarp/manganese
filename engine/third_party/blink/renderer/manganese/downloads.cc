@@ -32,11 +32,16 @@
 // returns.
 EM_JS(void,
       manganese_js_download,
-      (const char* name, const char* type, const uint8_t* bytes, int length),
+      (const char* name,
+       const char* type,
+       const uint8_t* bytes,
+       int length,
+       int handle),
       {
         if (Module["host"]["download"]) {
           Module["host"]["download"](UTF8ToString(name), UTF8ToString(type),
-                                     HEAPU8.slice(bytes, bytes + length));
+                                     HEAPU8.slice(bytes, bytes + length),
+                                     handle);
         }
       });
 
@@ -47,9 +52,10 @@ namespace {
 // The page makes the name safe, and makes one up if it is empty.
 void Save(const std::string& name,
           const std::string& type,
-          base::span<const uint8_t> bytes) {
+          base::span<const uint8_t> bytes,
+          int handle = 0) {
   manganese_js_download(name.c_str(), type.c_str(), bytes.data(),
-                        static_cast<int>(bytes.size()));
+                        static_cast<int>(bytes.size()), handle);
 }
 
 std::string HeaderOf(const HostResponse& response, std::string_view name) {
@@ -145,6 +151,13 @@ void Download(const blink::ResourceRequest& request) {
 }
 
 }  // namespace
+
+void SaveFile(const std::string& name,
+              const std::string& type,
+              base::span<const uint8_t> bytes,
+              int handle) {
+  Save(name, type, bytes, handle);
+}
 
 void InitializeDownloads() {
   blink::SetManganeseDownloadHandler(&Download);

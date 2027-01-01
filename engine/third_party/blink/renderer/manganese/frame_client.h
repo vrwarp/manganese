@@ -43,7 +43,8 @@ class FrameClient : public blink::WebLocalFrameClient, public HistoryFrame {
 void NoteDroppedFrames(int count);
 // Whether there are enough of them to collect now.
 bool ShouldCollectDroppedFrames();
-void ResetDroppedFrames();
+// Blink's heap has just been collected.
+void DroppedFramesCollected();
 
 }  // namespace manganese
 

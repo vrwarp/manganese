@@ -19,6 +19,7 @@ import { createPermissions } from './permissions.js';
 import { createPopupNotice } from './popup-notice.js';
 import { createLocation } from './location.js';
 import { createSiteSettings } from './site-settings.js';
+import { createDevTools } from './devtools.js';
 import { ask, askFor } from './dialog.js';
 import { createFullscreen } from './fullscreen.js';
 import { TOUCH, createTouch, isTouch, touchScreen } from './touch.js';
@@ -139,6 +140,7 @@ function showTab(tab) {
   endChoice?.();
   endDrag();
   popupNotice.show(tab);
+  devtools.switched();
   if (tab.home) home.show();
   else home.hide();
   $('address').blur();
@@ -300,6 +302,20 @@ const menu = createMenu({
   view: $('view'), getScale: () => scale, clipboard, navigate, step, focusPage,
   reload: () => $('reload').onclick(),
   canGo: (by) => (by < 0 ? tabs.active.back : tabs.active.forward),
+  inspect: ({ x, y }) => devtools.open({ x, y }),
+});
+const cookieAsks = new Map();  // By id: who waits for the engine's answer.
+let lastCookieAsk = 0;
+const askCookies = (url, remove) => new Promise((resolve) => {
+  cookieAsks.set(++lastCookieAsk, resolve);
+  send('cookies', { id: lastCookieAsk, url, remove });
+});
+const devtools = createDevTools({
+  view: $('view'), send, tab: () => tabs.active, navigate,
+  reload: () => $('reload').onclick(),
+  cookies: (url) => askCookies(url),
+  deleteCookies: askCookies,
+  closed: focusPage,
 });
 const popupNotice = createPopupNotice({
   prompts: document.querySelector('.prompts'),
@@ -441,6 +457,11 @@ const handlers = {
     send('dialogAnswer', { answer });
   },
   askPermission: (data) => permissions.ask(data),
+  devtools: ({ message }) => devtools.message(message),
+  cookies({ id, cookies }) {
+    cookieAsks.get(id)(cookies);
+    cookieAsks.delete(id);
+  },
   location: whereabouts.handle,
   siteCleared({ id, error }) {
     const { resolve, reject } = clearing.get(id);
@@ -554,6 +575,19 @@ const siteSettings = createSiteSettings({
   },
 });
 $('sites').onclick = () => siteSettings.open();
+$('devtools-open').onclick = () => {
+  $('settings').close();
+  if (ready) devtools.open();
+};
+// As in Chrome.
+addEventListener('keydown', (e) => {
+  if (e.key !== 'F12' && !(e.code === 'KeyI' &&
+      (appleHost ? e.metaKey && e.altKey : e.ctrlKey && e.shiftKey))) return;
+  e.preventDefault();
+  e.stopImmediatePropagation();
+  if (devtools.isOpen) devtools.close();
+  else if (ready) devtools.open();
+}, { capture: true });
 if (isStatic) {
   $('version-row').hidden = false;
   keepUpdated({ version: $('version'), button: $('update') });

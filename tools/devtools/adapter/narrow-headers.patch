@@ -1,0 +1,38 @@
+--- a/front_end/panels/network/components/HeaderSectionRow.css	2027-01-01 10:33:15.281817686 +0000
++++ b/front_end/panels/network/components/HeaderSectionRow.css	2027-01-01 10:33:15.287110399 +0000
+@@ -193,3 +193,16 @@
+ .flex-columns {
+   flex-direction: column;
+ }
++
++/* Narrow panes: put each header value under its name. */
++@media (max-width: 480px) {
++  .row {
++    flex-wrap: wrap;
++    gap: 0;
++  }
++
++  .header-name {
++    width: 100%;
++    max-width: none;
++  }
++}
+--- a/front_end/panels/network/components/RequestHeadersView.css	2027-01-01 10:37:44.177710993 +0000
++++ b/front_end/panels/network/components/RequestHeadersView.css	2027-01-01 10:37:44.183175209 +0000
+@@ -184,3 +184,16 @@
+ summary devtools-checkbox {
+   margin-top: var(--sys-size-1);
+ }
++
++/* Narrow panes: put each header value under its name. */
++@media (max-width: 480px) {
++  .row {
++    flex-wrap: wrap;
++    gap: 0;
++  }
++
++  .header-name {
++    width: 100%;
++    max-width: none;
++  }
++}

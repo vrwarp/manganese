@@ -5,7 +5,9 @@
 #include "third_party/blink/renderer/manganese/frame_client.h"
 
 #include <emscripten/em_js.h>
+#include <malloc.h>
 
+#include <algorithm>
 #include <optional>
 #include <string>
 #include <utility>
@@ -53,6 +55,9 @@
 #include "third_party/blink/renderer/manganese/popups.h"
 #include "third_party/blink/renderer/manganese/session_history.h"
 #include "third_party/blink/renderer/manganese/tab.h"
+#include "v8/include/v8-context.h"
+#include "v8/include/v8-object.h"
+#include "v8/include/v8-primitive.h"
 #include "third_party/blink/renderer/platform/weborigin/security_origin.h"
 
 EM_JS(void, manganese_js_console, (int level, const char* text), {
@@ -75,7 +80,14 @@ namespace manganese {
 namespace {
 
 // Child frames removed since the last full collection.
-int g_dropped_frames = 0;
+bool g_frames_dropped = false;  // Since this was last looked at.
+size_t g_memory_after_collection = 0;
+
+// Of malloc, which both heaps get their pages from. Walks all of it, so not for
+// every task.
+size_t MemoryInUse() {
+  return static_cast<uint32_t>(mallinfo().uordblks);
+}
 
 // One frame of a tab: the top one, or an iframe or frame in it.
 class FrameClientImpl final : public FrameClient {
@@ -316,6 +328,16 @@ class FrameClientImpl final : public FrameClient {
   }
   std::unique_ptr<blink::URLLoader> CreateURLLoaderForTesting() override {
     return std::make_unique<FetchLoader>();
+  }
+  // There is no Cache Storage, and reading `caches` would throw, which stops
+  // scripts that only ask whether it is there (YouTube's).
+  void DidClearWindowObject() override {
+    v8::Isolate* isolate = v8::Isolate::GetCurrent();
+    v8::HandleScope handles(isolate);
+    v8::Local<v8::Context> context = frame_->MainWorldScriptContext();
+    v8::Context::Scope scope(context);
+    std::ignore = context->Global()->Delete(
+        context, v8::String::NewFromUtf8Literal(isolate, "caches"));
   }
   void DidAddMessageToConsole(const blink::WebConsoleMessage& message,
                               const blink::WebString& source_name,
@@ -641,18 +663,24 @@ std::unique_ptr<FrameClient> FrameClient::CreateTop(Tab& tab) {
 }
 
 void NoteDroppedFrames(int count) {
-  g_dropped_frames += count;
+  if (count > 0) {
+    g_frames_dropped = true;
+  }
 }
 
 bool ShouldCollectDroppedFrames() {
   // A page that keeps dropping frames is never idle, and V8 does not see how
-  // much their documents hold, so the heap would run out.
-  constexpr int kFramesBetweenCollections = 32;
-  return g_dropped_frames >= kFramesBetweenCollections;
+  // much their documents hold, so the heap would only grow.
+  if (!std::exchange(g_frames_dropped, false)) {
+    return false;
+  }
+  constexpr size_t kLeast = 32 * 1024 * 1024;
+  return MemoryInUse() > g_memory_after_collection +
+                             std::max(kLeast, g_memory_after_collection / 4);
 }
 
-void ResetDroppedFrames() {
-  g_dropped_frames = 0;
+void DroppedFramesCollected() {
+  g_memory_after_collection = MemoryInUse();
 }
 
 }  // namespace manganese

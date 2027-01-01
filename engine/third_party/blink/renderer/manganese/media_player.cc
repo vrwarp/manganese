@@ -36,6 +36,7 @@
 #include "media/renderers/paint_canvas_video_renderer.h"
 #include "services/network/public/mojom/fetch_api.mojom-blink.h"
 #include "third_party/blink/public/mojom/fetch/fetch_api_request.mojom-blink.h"
+#include "third_party/blink/public/platform/task_type.h"
 #include "third_party/blink/public/platform/web_media_player.h"
 #include "third_party/blink/public/platform/web_media_player_source.h"
 #include "third_party/blink/public/platform/web_string.h"
@@ -48,6 +49,7 @@
 #include "third_party/blink/renderer/core/loader/threadable_loader.h"
 #include "third_party/blink/renderer/core/loader/threadable_loader_client.h"
 #include "third_party/blink/renderer/manganese/gpu_presenter.h"
+#include "third_party/blink/renderer/manganese/host_media_source.h"
 #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
 #include "third_party/blink/renderer/platform/heap/persistent.h"
 #include "third_party/blink/renderer/platform/loader/fetch/resource_error.h"
@@ -242,7 +244,8 @@ class RangeLoader final : public blink::GarbageCollected<RangeLoader>,
   Result result_;
 };
 
-class HostMediaPlayer final : public blink::WebMediaPlayer {
+class HostMediaPlayer final : public blink::WebMediaPlayer,
+                              public MediaSourceOwner {
  public:
   HostMediaPlayer(blink::LocalDOMWindow* window,
                   blink::MediaPlayerClient* client)
@@ -276,6 +279,10 @@ class HostMediaPlayer final : public blink::WebMediaPlayer {
       return;
     }
     has_audio_ = has_audio;
+    // A MediaSource's own duration comes with what it has done.
+    if (media_source_) {
+      duration = duration_;
+    }
     const bool had_metadata = ready_state_ >= kReadyStateHaveMetadata;
     if (ready >= kReadyStateHaveMetadata) {
       const bool duration_changed =
@@ -346,6 +353,64 @@ class HostMediaPlayer final : public blink::WebMediaPlayer {
     }
   }
 
+  // The host's MediaSource is open, so the page's can be.
+  void OnSourceOpen() {
+    if (client_ && pending_source_) {
+      client_->MediaSourceOpened(std::move(pending_source_));
+    }
+  }
+
+  // Runs `task` after whatever the host's answers have already queued, in the
+  // order they came.
+  void PostAfterAnswers(base::OnceClosure task) override {
+    if (window_) {
+      window_->GetTaskRunner(blink::TaskType::kMediaElementEvent)
+          ->PostTask(FROM_HERE, std::move(task));
+    }
+  }
+  bool HasMediaSource() const { return media_source_; }
+  // For a MediaSource's element: after the task posted here, or sooner if an
+  // append ends first.
+  void QueueState(base::OnceClosure report) {
+    pending_states_.push_back(std::move(report));
+    PostAfterAnswers(base::BindOnce(&HostMediaPlayer::ApplyPendingState,
+                                    weak_factory_.GetWeakPtr()));
+  }
+  base::WeakPtr<HostMediaPlayer> Weak() { return weak_factory_.GetWeakPtr(); }
+
+  // MediaSourceOwner:
+  void ApplyPendingState() override {
+    std::vector<base::OnceClosure> reports;
+    reports.swap(pending_states_);
+    base::WeakPtr<HostMediaPlayer> self = weak_factory_.GetWeakPtr();
+    for (auto& report : reports) {
+      if (self) {
+        std::move(report).Run();
+      }
+    }
+  }
+  bool HasMetadata() const override {
+    return ready_state_ >= kReadyStateHaveMetadata;
+  }
+  void SetSourceDuration(double duration, bool notify) override {
+    duration_ = duration;
+    // Before there is metadata, reaching it announces the duration.
+    if (notify && HasMetadata()) {
+      // Its event follows those of the append that brought it.
+      PostAfterAnswers(base::BindOnce(&HostMediaPlayer::NotifyDuration,
+                                      weak_factory_.GetWeakPtr()));
+    }
+  }
+  void NotifyDuration() {
+    if (client_) {
+      client_->DurationChanged();
+    }
+  }
+  void OnSourceError(bool network) override {
+    Fail(network ? kNetworkStateNetworkError : kNetworkStateDecodeError,
+         "The MediaSource ended with an error");
+  }
+
   // The host element stopped without being told to, as when a call comes in,
   // or refused to start.
   void OnHostPaused() {
@@ -398,7 +463,17 @@ class HostMediaPlayer final : public blink::WebMediaPlayer {
                   CorsMode cors_mode,
                   bool) override {
     base::WeakPtr<HostMediaPlayer> self = weak_factory_.GetWeakPtr();
-    // Media Source Extensions are not here yet.
+    if (type == kLoadTypeMediaSource) {
+      media_source_ = true;
+      pending_source_ =
+          CreateHostMediaSource(id_, source_weak_factory_.GetWeakPtr());
+      network_state_ = kNetworkStateLoading;
+      client_->NetworkStateChanged();
+      if (self) {
+        Command("source");
+      }
+      return LoadTiming::kImmediate;
+    }
     if (type != kLoadTypeURL || !source.IsURL()) {
       base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
           FROM_HERE,
@@ -412,6 +487,7 @@ class HostMediaPlayer final : public blink::WebMediaPlayer {
     network_state_ = kNetworkStateLoading;
     client_->NetworkStateChanged();
     if (self) {
+      SendPreload();
       Command("load");
     }
     return LoadTiming::kImmediate;
@@ -445,7 +521,10 @@ class HostMediaPlayer final : public blink::WebMediaPlayer {
     multiplier_ = multiplier;
     Command("volume", volume_ * multiplier_);
   }
-  void SetPreload(Preload preload) override { Command("preload", preload); }
+  void SetPreload(Preload preload) override {
+    preload_ = preload;
+    SendPreload();
+  }
   void SetPreservesPitch(bool preserves) override {
     Command("pitch", preserves);
   }
@@ -592,6 +671,14 @@ class HostMediaPlayer final : public blink::WebMediaPlayer {
     return ++next;
   }
 
+  // As in Chromium, a blob: is loaded whatever the page says, so that a dead
+  // one fails.
+  void SendPreload() const {
+    Command("preload", preload_ == kPreloadNone && url_.ProtocolIs("blob")
+                           ? kPreloadMetaData
+                           : preload_);
+  }
+
   void Command(const char* name, double value = 0) const {
     manganese_js_media_command(id_, name, value);
   }
@@ -710,6 +797,11 @@ class HostMediaPlayer final : public blink::WebMediaPlayer {
   blink::WeakPersistent<blink::LocalDOMWindow> window_;
   blink::MediaPlayerClient* client_;  // Null once shut down.
   blink::KURL url_;
+  bool media_source_ = false;
+  // Until the host's is open.
+  std::unique_ptr<blink::WebMediaSource> pending_source_;
+  std::vector<base::OnceClosure> pending_states_;
+  Preload preload_ = kPreloadAuto;
   CorsMode cors_mode_ = kCorsModeUnspecified;
   std::map<int, blink::Persistent<RangeLoader>> loaders_;
 
@@ -742,6 +834,7 @@ class HostMediaPlayer final : public blink::WebMediaPlayer {
   unsigned bitmap_frame_ = 0;
   media::PaintCanvasVideoRenderer renderer_;
 
+  base::WeakPtrFactory<MediaSourceOwner> source_weak_factory_{this};
   base::WeakPtrFactory<HostMediaPlayer> weak_factory_{this};
 };
 
@@ -781,9 +874,32 @@ EMSCRIPTEN_KEEPALIVE void manganese_media_state(int id,
                                                 int seeking,
                                                 int error,
                                                 const char* message) {
-  if (auto* player = Find(id)) {
+  auto* player = Find(id);
+  if (!player) {
+    return;
+  }
+  if (!player->HasMediaSource()) {
     player->OnState(ready, network, duration, width, height, has_audio, ended,
                     seeking, error, message);
+    return;
+  }
+  // So that a page sees an append's end before what the element made of it.
+  player->QueueState(base::BindOnce(
+      [](base::WeakPtr<manganese::HostMediaPlayer> player, int ready,
+         int network, double duration, int width, int height, bool has_audio,
+         bool ended, bool seeking, int error, const std::string& message) {
+        if (player) {
+          player->OnState(ready, network, duration, width, height, has_audio,
+                          ended, seeking, error, message.c_str());
+        }
+      },
+      player->Weak(), ready, network, duration, width, height, has_audio,
+      ended, seeking, error, std::string(message)));
+}
+
+EMSCRIPTEN_KEEPALIVE void manganese_source_open(int id) {
+  if (auto* player = Find(id)) {
+    player->OnSourceOpen();
   }
 }
 

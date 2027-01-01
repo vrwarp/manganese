@@ -53,8 +53,8 @@ scoped_refptr<base::SingleThreadTaskRunner>& ChooserTaskRunner() {
 }
 
 struct PendingChoice {
-  mojom::FileChooser::OpenFileChooserCallback callback;
-  blink::Vector<mojom::FileChooserFileInfoPtr> files;
+  base::OnceCallback<void(std::vector<ChosenFile>)> callback;
+  std::vector<ChosenFile> files;
 };
 
 std::map<int, PendingChoice>& Choices() {
@@ -63,6 +63,26 @@ std::map<int, PendingChoice>& Choices() {
 }
 
 // A null result is a cancellation.
+void Answer(mojom::FileChooser::OpenFileChooserCallback callback,
+            std::vector<ChosenFile> chosen) {
+  blink::Vector<mojom::FileChooserFileInfoPtr> files;
+  for (ChosenFile& file : chosen) {
+    const int64_t size = file.bytes.size();
+    const GURL url =
+        AddChosenFile(file.name, file.type, std::move(file.bytes));
+    files.push_back(mojom::FileChooserFileInfo::NewFileSystem(
+        mojom::FileSystemFileInfo::New(
+            blink::KURL(url),
+            base::Time::FromMillisecondsSinceUnixEpoch(file.last_modified_ms),
+            size)));
+  }
+  mojom::FileChooserResultPtr result;
+  if (!files.empty()) {
+    result = mojom::FileChooserResult::New(std::move(files), base::FilePath());
+  }
+  std::move(callback).Run(std::move(result));
+}
+
 class FileChooser final : public mojom::FileChooser {
  public:
   void OpenFileChooser(mojom::FileChooserParamsPtr params,
@@ -80,14 +100,8 @@ class FileChooser final : public mojom::FileChooser {
       }
       accept += type.Utf8();
     }
-    static int next_id = 0;
-    const int id = ++next_id;
-    Choices()[id].callback = std::move(callback);
-    if (!manganese_js_choose_files(id, accept.c_str(),
-                                   params->mode == Mode::kOpenMultiple)) {
-      auto node = Choices().extract(id);
-      std::move(node.mapped().callback).Run(nullptr);
-    }
+    ChooseHostFiles(accept, params->mode == Mode::kOpenMultiple,
+                    base::BindOnce(&Answer, std::move(callback)));
   }
 
   void EnumerateChosenDirectory(
@@ -105,6 +119,19 @@ void BindFileChooser(mojo::ScopedMessagePipeHandle pipe) {
 }
 
 }  // namespace
+
+void ChooseHostFiles(
+    const std::string& accept,
+    bool multiple,
+    base::OnceCallback<void(std::vector<ChosenFile>)> callback) {
+  static int next_id = 0;
+  const int id = ++next_id;
+  Choices()[id].callback = std::move(callback);
+  if (!manganese_js_choose_files(id, accept.c_str(), multiple)) {
+    auto node = Choices().extract(id);
+    std::move(node.mapped().callback).Run({});
+  }
+}
 
 void InitializeFileChooser(
     scoped_refptr<base::SingleThreadTaskRunner> main_task_runner) {
@@ -131,13 +158,8 @@ EMSCRIPTEN_KEEPALIVE void manganese_file_chosen(int id,
   }
   // SAFETY: the host passes a buffer it allocated with this length.
   std::vector<uint8_t> data(bytes, UNSAFE_BUFFERS(bytes + size));
-  const GURL url = manganese::AddChosenFile(name, type, std::move(data));
   it->second.files.push_back(
-      blink::mojom::blink::FileChooserFileInfo::NewFileSystem(
-          blink::mojom::blink::FileSystemFileInfo::New(
-              blink::KURL(url),
-              base::Time::FromMillisecondsSinceUnixEpoch(last_modified_ms),
-              static_cast<int64_t>(size))));
+      {name, type, last_modified_ms, std::move(data)});
 }
 
 // Ends request `id`. Without any files, it was cancelled.
@@ -146,13 +168,7 @@ EMSCRIPTEN_KEEPALIVE void manganese_files_done(int id) {
   if (node.empty()) {
     return;
   }
-  manganese::PendingChoice& choice = node.mapped();
-  blink::mojom::blink::FileChooserResultPtr result;
-  if (!choice.files.empty()) {
-    result = blink::mojom::blink::FileChooserResult::New(
-        std::move(choice.files), base::FilePath());
-  }
-  std::move(choice.callback).Run(std::move(result));
+  std::move(node.mapped().callback).Run(std::move(node.mapped().files));
 }
 
 }  // extern "C"

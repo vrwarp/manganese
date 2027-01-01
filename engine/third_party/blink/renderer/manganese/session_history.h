@@ -67,6 +67,10 @@ class SessionHistory {
   // Whether that would take the top frame to another document.
   bool LeavesDocument(int offset) const;
 
+  // Lets go of the documents that are no longer shown. What is in their forms
+  // stays. For before a collection.
+  void ReleaseLeftDocuments();
+
  private:
   using Entry = std::map<std::string, FrameState>;
 

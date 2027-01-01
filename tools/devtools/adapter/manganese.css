@@ -1,0 +1,6 @@
+/* Copyright 2027 The Manganese Authors
+ * Use of this source code is governed by a BSD-style license that can be
+ * found in the LICENSE file. */
+html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; overscroll-behavior: none; }
+body { touch-action: manipulation; -webkit-touch-callout: none; }
+@media (prefers-color-scheme: dark) { body { background-color: rgb(41 42 45); } }

@@ -22,6 +22,9 @@ class StayOnStack {
   const int limit_;
 };
 
+// Whether the host lets the engine be suspended now.
+bool CanSuspend();
+
 }  // namespace manganese
 
 #endif  // THIRD_PARTY_BLINK_RENDERER_MANGANESE_STACK_H_

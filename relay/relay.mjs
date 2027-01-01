@@ -412,7 +412,8 @@ function onUpgrade(request, socket, head) {
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript',
   '.mjs': 'text/javascript', '.css': 'text/css', '.wasm': 'application/wasm',
   '.ttf': 'font/ttf', '.pem': 'application/x-pem-file', '.woff2': 'font/woff2', '.png': 'image/png',
-  '.svg': 'image/svg+xml',
+  '.svg': 'image/svg+xml', '.md': 'text/markdown; charset=utf-8',
+  '.txt': 'text/plain; charset=utf-8',
   '.json': 'application/json', '.webmanifest': 'application/manifest+json' };
 
 function handleStatic(request, reply) {
