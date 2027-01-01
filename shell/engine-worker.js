@@ -161,8 +161,27 @@ let lastFrame = 0;  // When it began.
 // (see display-rate.js), so do frames. Not requestAnimationFrame: in WebKit, a
 // Worker's is a 15 ms timer.
 const FRAME_INTERVAL = 15;
-const INPUT_FRAME_INTERVAL = 7;
 let answering = false;  // There was input since the last frame.
+
+// Frames that answer input keep to every refresh of a 120 Hz display, every
+// second one and so on, whichever they can keep up: a steady 60 looks smoother
+// than a 90 that is sometimes one refresh and sometimes two.
+const REFRESH = 1000 / 120;
+let refreshes = 1;  // From one frame to the next.
+const costs = [];  // What the latest frames took.
+
+function addCost(cost) {
+  costs.push(cost);
+  if (costs.length < 8) return;
+  const typical = costs.sort((a, b) => a - b)[5];  // Not led by one slow frame.
+  costs.length = 0;
+  const fits = (count, part) => typical < count * REFRESH * part;
+  if (!fits(refreshes, 0.9)) {
+    while (refreshes < 4 && !fits(refreshes, 0.9)) ++refreshes;
+  } else if (refreshes > 1 && fits(refreshes - 1, 0.7)) {
+    --refreshes;
+  }
+}
 let idleTicks = 0;
 
 function schedule(delay) {
@@ -174,6 +193,10 @@ function schedule(delay) {
 // Moves and scrolls wait here for the next frame, and ones that come meanwhile
 // are merged: the engine may lay the page out again for each.
 let move = null;
+let moveTime = 0;  // When the latest came.
+let moveIsNew = false;  // It came since the last tick.
+// Without another for this long, they have stopped.
+const MOVES_END = 20;
 
 function merge(next) {
   if (move?.type !== next.type || move.modifiers !== next.modifiers ||
@@ -194,11 +217,18 @@ function sendMove() {
 }
 
 const frameDue = () =>
-    lastFrame + (answering ? INPUT_FRAME_INTERVAL : FRAME_INTERVAL);
+    lastFrame + (answering ? refreshes * REFRESH - 1.5 : FRAME_INTERVAL);
 
 function tick() {
   timer = 0;
-  if (performance.now() >= frameDue() && framesInFlight < 2) sendMove();
+  const began = performance.now();
+  // Drawn as they come, not when this timer finds them: they come in step with
+  // the display, and one that has waited shows where the finger was.
+  if (began >= frameDue() && framesInFlight < 2 &&
+      (moveIsNew || began - moveTime > MOVES_END)) {
+    sendMove();
+  }
+  moveIsNew = false;
   engine._manganese_tick();
   const now = performance.now();
   // A move still waiting came too early for this frame, or the GPU is behind.
@@ -219,7 +249,9 @@ function tick() {
           gpuTime = performance.now() - submitted;
         });
       }
-      postMessage({ type: 'frame', time: performance.now() - now, gpu: gpuTime });
+      const end = performance.now();
+      addCost(Math.max(end - began, gpuTime ?? 0));
+      postMessage({ type: 'frame', time: end - now, gpu: gpuTime });
     } else {
       ++idleTicks;
     }
@@ -347,6 +379,8 @@ self.onmessage = async ({ data }) => {
         sendMove();
         move = data;
       }
+      moveTime = performance.now();
+      moveIsNew = true;
       answering = true;
     } else {
       sendMove();  // Keeps the order.
