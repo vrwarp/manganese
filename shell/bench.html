@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>manganese: drawing benchmark</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+body { margin: 0; padding: 24px; font: 16px system-ui, sans-serif; background: #f2f2f4; color: #1c1c1e; }
+#stage { position: fixed; inset: 0; z-index: -1; opacity: .15; }
+#stage canvas { width: 100%; height: 100%; }
+pre { padding: 12px; overflow: auto; border-radius: 9px; background: #fff; font-size: 14px; }
+</style>
+</head>
+<body>
+<div id="stage"></div>
+<h1>Drawing benchmark</h1>
+<p id="status">Running: keep this page open and do not touch it.</p>
+<pre id="results"></pre>
+<script type="module" src="bench.js"></script>
+</body>
+</html>
