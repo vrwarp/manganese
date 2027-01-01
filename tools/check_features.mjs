@@ -471,7 +471,7 @@ const checks = {
     const app = await App.open(name, { '/': `<body style="margin:0">
       <button id=b ${BUTTON}>full</button>${READY}<script>
       b.onclick = () => document.documentElement.requestFullscreen();
-      onfullscreenchange = () =>
+      document.onfullscreenchange = () =>
           console.log('T full ' + !!document.fullscreenElement);</script>` });
     await app.click(50, 30);
     await app.hears('full true');
