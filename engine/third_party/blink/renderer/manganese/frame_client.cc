@@ -677,9 +677,16 @@ void NoteDroppedFrames(int count) {
 bool ShouldCollectDroppedFrames() {
   // V8 cannot collect Blink's heap during a task (see Heap::CollectGarbage), so
   // its limits leave that out, and this is the limit for it.
-  constexpr size_t kLeastAllocated = 48 * 1024 * 1024;
+  // Best when a page has just gone: there is most to collect then, and the user
+  // waits for the next one anyway. So do it early there, and else late, as it
+  // would interrupt what goes on.
+  constexpr size_t kLeastAllocated = 96 * 1024 * 1024;
+  constexpr size_t kLeastWhenDropped = 24 * 1024 * 1024;
   if (manganese_cpp_heap_allocated >
-      std::max(kLeastAllocated, manganese_cpp_heap_marked)) {
+      (g_frames_dropped
+           ? kLeastWhenDropped
+           : std::max(kLeastAllocated, manganese_cpp_heap_marked))) {
+    g_frames_dropped = false;
     return true;
   }
   // A page that keeps dropping frames is never idle, and V8 does not see how

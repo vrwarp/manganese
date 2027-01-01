@@ -25,9 +25,11 @@ EM_JS(void, manganese_js_fresh_stack, (Run run, void* data), {
 extern "C" {
 
 int manganese_stack_level = 0;
+int manganese_stack_moves = 0;
 int manganese_stack_limit = std::numeric_limits<int>::max();
 
 void manganese_on_fresh_stack(void (*run)(void*), void* data) {
+  ++manganese_stack_moves;
   const int level = std::exchange(manganese_stack_level, 0);
   manganese_js_fresh_stack(run, data);
   manganese_stack_level = level;
@@ -35,6 +37,16 @@ void manganese_on_fresh_stack(void (*run)(void*), void* data) {
 
 EMSCRIPTEN_KEEPALIVE void manganese_run_on_stack(Run run, void* data) {
   run(data);
+}
+
+// Goes to an empty stack `count` times, for the host to see what that takes.
+EMSCRIPTEN_KEEPALIVE void manganese_move_stack(int count) {
+  if (!manganese::CanSuspend()) {
+    return;
+  }
+  for (int i = 0; i < count; ++i) {
+    manganese_on_fresh_stack([](void*) {}, nullptr);
+  }
 }
 
 // How many calls may nest before the rest goes to an empty stack. Zero for no

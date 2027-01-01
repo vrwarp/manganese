@@ -5263,7 +5263,7 @@ var stringToUTF8Array = (str, heap, outIdx, maxBytesToWrite) => {
   
       // Only cache full string reads (when maxBytesToRead is omitted).
       // We use `== null` here since its shorter than `=== undefined`
-      var useCache = maxBytesToRead == null && ptr >= 1024 && ptr < 21588080;
+      var useCache = maxBytesToRead == null && ptr >= 1024 && ptr < 21588144;
       if (useCache) {
         var rtn = UTF8ToString_cache[ptr];
         if (rtn != null) {
@@ -10478,6 +10478,7 @@ var stringToUTF8Array = (str, heap, outIdx, maxBytesToWrite) => {
 
 
 
+
   var syscallGetVarargP = syscallGetVarargI;
   var _exit = exitJS;
   
@@ -10531,6 +10532,7 @@ function manganese_js_clipboard_ask(id) { const host = Module["host"]; if (!host
 function manganese_js_context_menu(json) { const host = Module["host"]; if (host && host["contextMenu"]) { host["contextMenu"](UTF8ToString(json)); } }
 function manganese_js_cookies_save(json) { const host = Module["host"]; if (host && host["cookiesSave"]) { host["cookiesSave"](UTF8ToString(json)); } }
 function manganese_js_devtools(json,length) { const host = Module["host"]; if (host && host["devtools"]) { host["devtools"](UTF8ToString(json, length)); } }
+function manganese_js_cursor(tab,type,pixels,width,height,x,y,scale) { const host = Module["host"]; if (!host || !host["cursor"]) { return; } const start = pixels >>> 0; host["cursor"](tab, type, width ? HEAPU8.slice(start, start + width * height * 4) : null, width, height, x, y, scale); }
 function manganese_js_dialog(kind,origin,message,initial) { return 0; }
 function manganese_js_download(name,type,bytes,length,handle) { if (Module["host"]["download"]) { Module["host"]["download"](UTF8ToString(name), UTF8ToString(type), HEAPU8.slice(bytes, bytes + length), handle); } }
 function manganese_js_icon(page,bytes,size) { const host = Module["host"]; if (host && host["icon"]) { host["icon"](UTF8ToString(page), HEAPU8.slice(bytes >>> 0, (bytes >>> 0) + size)); } }
@@ -10643,6 +10645,7 @@ var _free,
   _manganese_media_read,
   _manganese_open_blocked,
   _manganese_run_on_stack,
+  _manganese_move_stack,
   _manganese_set_stack_limit,
   _manganese_set_permission,
   _manganese_permission_answer,
@@ -11323,6 +11326,7 @@ function assignWasmExports(wasmExports) {
   _manganese_media_read = Module['_manganese_media_read'] = wasmExports['manganese_media_read'];
   _manganese_open_blocked = Module['_manganese_open_blocked'] = wasmExports['manganese_open_blocked'];
   _manganese_run_on_stack = Module['_manganese_run_on_stack'] = wasmExports['manganese_run_on_stack'];
+  _manganese_move_stack = Module['_manganese_move_stack'] = wasmExports['manganese_move_stack'];
   _manganese_set_stack_limit = Module['_manganese_set_stack_limit'] = wasmExports['manganese_set_stack_limit'];
   _manganese_set_permission = Module['_manganese_set_permission'] = wasmExports['manganese_set_permission'];
   _manganese_permission_answer = Module['_manganese_permission_answer'] = wasmExports['manganese_permission_answer'];
@@ -13235,6 +13239,8 @@ var wasmImports = {
   manganese_js_context_menu,
   /** @export */
   manganese_js_cookies_save,
+  /** @export */
+  manganese_js_cursor,
   /** @export */
   manganese_js_devtools,
   /** @export */

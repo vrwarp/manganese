@@ -17,6 +17,9 @@
 #include "base/values.h"
 #include "v8/include/manganese-timing.h"
 
+// In stack.cc: how often something went on from an empty stack.
+extern "C" int manganese_stack_moves;
+
 namespace manganese {
 
 namespace {
@@ -38,6 +41,9 @@ struct Timing {
   int work = 0;
   double since = 0;  // When it began, or was last added.
   double started = 0;
+  int moves = 0;  // Until then, and in the steps.
+  int moves_in_steps = 0;
+  int moves_before_step = 0;
   std::array<double, kWorks> all = {};
   std::array<int, kWorks> times = {};
   std::vector<Step> steps;
@@ -94,6 +100,10 @@ void manganese_timing_mark(const char* mark) {
   Timing& timing = manganese::Get();
   const std::string_view name(mark);
   timing.Add();
+  if (timing.phase != Timing::kOutside) {
+    timing.moves_in_steps += manganese_stack_moves - timing.moves_before_step;
+  }
+  timing.moves_before_step = manganese_stack_moves;
   // Speedometer's: "Suite.Step-start", "-sync-end", "-async-start" and
   // "-async-end". Its others have no point in them.
   if (name.ends_with("-async-end") || name.ends_with("-sync-end")) {
@@ -116,6 +126,7 @@ EMSCRIPTEN_KEEPALIVE const char* manganese_timing(int on) {
   if (on) {
     timing = manganese::Timing();
     timing.since = timing.started = emscripten_get_now();
+    timing.moves = manganese_stack_moves;
     manganese_timing_on = true;
     return json->c_str();
   }
@@ -138,6 +149,8 @@ EMSCRIPTEN_KEEPALIVE const char* manganese_timing(int on) {
   }
   report.Set("look", (last - first) / kLooks);
   report.Set("grain", steps ? (last - first) / steps : 0);
+  report.Set("moves", manganese_stack_moves - timing.moves);
+  report.Set("movesInSteps", timing.moves_in_steps);
   report.Set("all", manganese::Describe(timing.all));
   base::DictValue times;
   for (int i = 0; i < manganese::kWorks; ++i) {

@@ -43,6 +43,7 @@
 #include "third_party/blink/renderer/manganese/blob_store.h"
 #include "third_party/blink/renderer/manganese/browser_interfaces.h"
 #include "third_party/blink/renderer/manganese/compositor.h"
+#include "third_party/blink/renderer/manganese/cursor.h"
 #include "third_party/blink/renderer/manganese/dialogs.h"
 #include "third_party/blink/renderer/manganese/favicon.h"
 #include "third_party/blink/renderer/manganese/frame_client.h"
@@ -177,7 +178,7 @@ void Tab::Initialize(blink::scheduler::WebThreadScheduler* scheduler,
   blink::SetManganeseHistoryHandler(&OnHistoryRequest);
   blink::SetManganeseWindowHooks(
       {&OnWindowClose, &OnWindowFocus, &AskConfirmUnload, &AskUser,
-       &UpdateFavicon});
+       &UpdateFavicon, &ShowCursor});
 }
 
 // static
