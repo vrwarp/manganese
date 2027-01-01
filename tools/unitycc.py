@@ -32,6 +32,31 @@ def scope_directive(path, text):
       ''.join('\n#undef %s' % n for n in names) + '\n'
 
 
+def join(clang, output, parts):
+  """Links `parts` into the object `output`. wasm-ld does not do that with uses
+  of thread-local variables from elsewhere, so gives it weak ones, which the
+  real ones replace in the final link."""
+  lld = [os.path.join(os.path.dirname(clang), 'wasm-ld'), '-r', '--no-demangle',
+         '--error-limit=0', '-o', output]
+  result = subprocess.run([*lld, *parts], capture_output=True, text=True)
+  if result.returncode == 0:
+    return
+  names = sorted(set(re.findall(
+      r'relocation R_WASM_MEMORY_ADDR_TLS_SLEB cannot be used against an '
+      r'undefined symbol `(\w+)`', result.stderr)))
+  if not names:
+    sys.stderr.write(result.stderr)
+    sys.exit(1)
+  weak = output + '.weak.o'
+  # Pointers, as all of them are so far.
+  source = ''.join('__attribute__((weak)) _Thread_local void* v%d __asm__("%s");\n'
+                   % named for named in enumerate(names))
+  subprocess.run([clang, '--target=wasm32-unknown-emscripten', '-pthread', '-x',
+                  'c', '-c', '-', '-o', weak], input=source, text=True, check=True)
+  subprocess.run([*lld, *parts, weak], check=True)
+  os.remove(weak)
+
+
 def main():
   command = sys.argv[1:]
   source = command[command.index('-c') + 1]
@@ -116,8 +141,7 @@ def main():
   if len(parts) == 1:
     os.replace(parts[0], output)
   else:
-    lld = os.path.join(os.path.dirname(command[0]), 'wasm-ld')
-    subprocess.run([lld, '-r', '-o', output, *parts], check=True)
+    join(command[0], output, parts)
     for p in parts:
       os.remove(p)
   seen = set(scoped)
