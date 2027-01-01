@@ -283,18 +283,18 @@ async function openGpu(canvas, popupCanvas) {
 let framesInFlight = 0;
 let gpuTime = null;  // What the last finished one took.
 let timer = 0;
-let lastFrame = 0;  // When it began.
-// The least time between the starts of frames. Animations run at 60 a second.
+let lastFrame = 0;  // When it was due.
+// Animations run at 60 frames a second.
 // Input is answered sooner, so on a 120 Hz display, where it comes at that rate
 // (see display-rate.js), so do frames. Not requestAnimationFrame: in WebKit, a
 // Worker's is a 15 ms timer.
-const FRAME_INTERVAL = 15;
 let answering = false;  // There was input since the last frame.
 
 // Frames that answer input keep to every refresh of a 120 Hz display, every
 // second one and so on, whichever they can keep up: a steady 60 looks smoother
 // than a 90 that is sometimes one refresh and sometimes two.
 const REFRESH = 1000 / 120;
+const ANIMATING = 2;  // From one frame to the next, when there is no input.
 let refreshes = 1;  // From one frame to the next.
 let fewest = 1;  // 2 where the page shows them, 60 times a second.
 let engineCosts = [];  // What the latest frames took the engine...
@@ -389,8 +389,10 @@ function sendMove() {
   if (sent) commands[sent.type](sent);
 }
 
+// Timers come late more often than early.
+const SLACK = 1.5;
 const frameDue = () =>
-    lastFrame + (answering ? refreshes * REFRESH - 1.5 : FRAME_INTERVAL);
+    lastFrame + (answering ? refreshes : ANIMATING) * REFRESH - SLACK;
 
 let ticking = false;
 async function tick() {
@@ -403,7 +405,9 @@ async function tick() {
     ticking = false;
   }
   const wait = frameDue() - performance.now();
-  schedule(idleTicks > 200 ? 30 : wait > 0 ? Math.min(wait, 4) : 4);
+  // One that is due and did not come may be on its way through the compositor.
+  schedule(idleTicks > 200 ? 30 : wait > 0 ? Math.min(wait, 4)
+      : idleTicks < 4 ? 1 : 4);
 }
 
 async function tickOnce() {
@@ -421,11 +425,16 @@ async function tickOnce() {
   const now = performance.now();
   // A move still waiting came too early for this frame, or the GPU is behind.
   if (!move && now >= frameDue() && framesInFlight < 2) {
+    // Through the compositor a frame is finished some ticks after it was begun,
+    // and the next is not to wait for so much longer: count from when this one
+    // was due, in step with those before. Long ago, nothing moved.
+    const late = now - frameDue() - SLACK;
+    const start = late < 100 ? now - late % (ANIMATING * REFRESH) : now;
     answering = false;
     const pixels = await engine._manganese_frame() >>> 0;
     if (pixels) {
       await reportKeyboard(false);
-      lastFrame = now;
+      lastFrame = start;
       idleTicks = 0;
       const { width, height } = size;
       // A copy, since an ImageData takes no shared memory.
