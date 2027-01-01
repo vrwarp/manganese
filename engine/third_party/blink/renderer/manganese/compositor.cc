@@ -35,16 +35,15 @@
 #include "third_party/blink/renderer/platform/widget/manganese_compositor_hooks.h"
 #include "third_party/skia/include/core/SkCanvas.h"
 #include "third_party/skia/include/core/SkSurface.h"
+#include "ui/gfx/gpu_fence.h"
 #include "ui/gfx/presentation_feedback.h"
 
-namespace manganese {
+namespace gpu {
 
-namespace {
-
-// Names Graphite surfaces as if they were a GPU process's images.
-class Images final : public gpu::SharedImageInterface {
+// Has the name that gpu::SharedImageInterface makes a friend. Names Graphite surfaces as if they were a GPU process's images.
+class ManganeseSharedImageInterface final : public SharedImageInterface {
  public:
-  Images() = default;
+  ManganeseSharedImageInterface() = default;
 
   // Null for an image that nothing has been drawn into.
   sk_sp<SkSurface> SurfaceOf(const gpu::Mailbox& mailbox) {
@@ -127,7 +126,7 @@ class Images final : public gpu::SharedImageInterface {
   }
 
  private:
-  ~Images() override = default;
+  ~ManganeseSharedImageInterface() override = default;
 
   scoped_refptr<gpu::ClientSharedImage> Create(
       const gpu::SharedImageInfo& info) {
@@ -140,6 +139,14 @@ class Images final : public gpu::SharedImageInterface {
   std::map<gpu::Mailbox, sk_sp<SkSurface>> surfaces_;
   gpu::SharedImageCapabilities capabilities_;
 };
+
+}  // namespace gpu
+
+namespace manganese {
+
+namespace {
+
+using Images = gpu::ManganeseSharedImageInterface;
 
 // Draws tiles with Graphite. Its recorder belongs to one thread, the
 // compositor's, so that is where TaskRunner below runs the tile tasks.

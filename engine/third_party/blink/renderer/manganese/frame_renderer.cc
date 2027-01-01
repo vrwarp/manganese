@@ -10,6 +10,7 @@
 
 #include "cc/base/math_util.h"
 #include "cc/paint/paint_filter.h"
+#include "cc/paint/paint_flags.h"
 #include "cc/paint/render_surface_filters.h"
 #include "components/viz/common/quads/solid_color_draw_quad.h"
 #include "components/viz/common/quads/texture_draw_quad.h"
@@ -31,6 +32,26 @@
 namespace manganese {
 
 namespace {
+
+// The filter that Skia runs, or null. PaintFilter gives it only to its friends.
+sk_sp<SkImageFilter> BuildFilter(const cc::FilterOperations& operations,
+                                 std::optional<gfx::Rect> bounds,
+                                 const SkMatrix& local) {
+  cc::PaintFlags flags;
+  flags.setImageFilter(
+      bounds ? cc::RenderSurfaceFilters::BuildImageFilter(operations, *bounds)
+             : cc::RenderSurfaceFilters::BuildImageFilter(operations));
+  const sk_sp<SkImageFilter> filter = flags.ToSkPaint().refImageFilter();
+  return filter ? filter->makeWithLocalMatrix(local) : nullptr;
+}
+
+// Filters count in the element's own pixels, before the page's scale.
+SkMatrix FilterMatrix(const viz::CompositorRenderPassDrawQuad& quad) {
+  SkMatrix matrix =
+      SkMatrix::Translate(quad.filters_origin.x(), quad.filters_origin.y());
+  matrix.postScale(quad.filters_scale.x(), quad.filters_scale.y());
+  return matrix;
+}
 
 // The part of `source`, which fills the quad, that its visible part shows.
 SkRect VisibleSource(const viz::DrawQuad& quad, const gfx::RectF& source) {
@@ -221,21 +242,15 @@ void FrameRenderer::DrawPassQuad(
         mask->makeShader(SkSamplingOptions(SkFilterMode::kLinear), matrix)));
   }
 
-  sk_sp<SkImageFilter> filter;
   if (!pass->second->filters.IsEmpty()) {
-    sk_sp<cc::PaintFilter> built =
-        cc::RenderSurfaceFilters::BuildImageFilter(pass->second->filters);
-    filter = built ? built->cached_sk_filter_ : nullptr;
-  }
-  if (filter) {
-    // Filters count in the element's own pixels, before the page's scale.
-    SkMatrix local = SkMatrix::Translate(quad.filters_origin.x(),
-                                         quad.filters_origin.y());
-    local.postScale(quad.filters_scale.x(), quad.filters_scale.y());
-    paint.setImageFilter(filter->makeWithLocalMatrix(local));
-    canvas->drawImage(image, quad.rect.x(), quad.rect.y(),
-                      SkSamplingOptions(SkFilterMode::kLinear), &paint);
-    return;
+    sk_sp<SkImageFilter> filter = BuildFilter(
+        pass->second->filters, std::nullopt, FilterMatrix(quad));
+    if (filter) {
+      paint.setImageFilter(std::move(filter));
+      canvas->drawImage(image, quad.rect.x(), quad.rect.y(),
+                        SkSamplingOptions(SkFilterMode::kLinear), &paint);
+      return;
+    }
   }
   DrawImageQuad(
       quad, image,
@@ -248,10 +263,7 @@ void FrameRenderer::DrawBackdrop(
     const viz::CompositorRenderPassDrawQuad& quad,
     const viz::CompositorRenderPass& pass,
     SkCanvas* canvas) {
-  SkMatrix local =
-      SkMatrix::Translate(quad.filters_origin.x(), quad.filters_origin.y());
-  local.postScale(quad.filters_scale.x(), quad.filters_scale.y());
-
+  const SkMatrix local = FilterMatrix(quad);
   SkAutoCanvasRestore restore(canvas, /*doSave=*/true);
   gfx::Rect bounds = quad.visible_rect;
   if (pass.backdrop_filter_bounds) {
@@ -259,13 +271,11 @@ void FrameRenderer::DrawBackdrop(
     canvas->clipPath(path, /*doAntiAlias=*/true);
     bounds = gfx::SkIRectToRect(path.getBounds().roundOut());
   }
-  sk_sp<cc::PaintFilter> built = cc::RenderSurfaceFilters::BuildImageFilter(
-      pass.backdrop_filters, bounds);
-  if (!built || !built->cached_sk_filter_) {
+  const sk_sp<SkImageFilter> filter =
+      BuildFilter(pass.backdrop_filters, bounds, local);
+  if (!filter) {
     return;
   }
-  const sk_sp<SkImageFilter> filter =
-      built->cached_sk_filter_->makeWithLocalMatrix(local);
   SkPaint paint;
   paint.setAlphaf(quad.shared_quad_state->opacity);
   const SkRect layer = gfx::RectToSkRect(bounds);
