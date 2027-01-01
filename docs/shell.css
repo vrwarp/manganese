@@ -1,10 +1,14 @@
 * { box-sizing: border-box; }
+/* --top: the space above the toolbar's buttons. */
+:root { --top: calc(6px + env(safe-area-inset-top, 0px)); --bar: calc(var(--top) + 41px); }
 html, body { height: 100%; margin: 0; overflow: hidden; overscroll-behavior: none; }
-body { display: flex; flex-direction: column; font: 15px system-ui, sans-serif; background: #f2f2f4; color: #1c1c1e; }
-header { display: flex; gap: 6px; align-items: center; padding: calc(6px + env(safe-area-inset-top, 0px)) max(8px, env(safe-area-inset-right, 0px)) 6px max(8px, env(safe-area-inset-left, 0px)); border-bottom: 1px solid #c8c8cc; }
-/* Clear of the window's own buttons, which end 62px from the left and 43px from
-   the top, and of the blur above them, which fades out by 40px. See window.js. */
-[data-windowed] header { padding-top: max(34px, calc(6px + env(safe-area-inset-top, 0px))); padding-left: 72px; padding-right: 16px; }
+body { display: flex; flex-direction: column; padding-top: var(--bar); font: 15px system-ui, sans-serif; background: #f2f2f4; color: #1c1c1e; }
+/* Fixed, opaque and as wide as the page, which keeps iOS 26 and later from
+   blurring the top of a Home Screen app (WebKit's fixedContainerEdges()). */
+header { position: fixed; inset: 0 0 auto; z-index: 1; height: var(--bar); display: flex; gap: 6px; align-items: center; padding: var(--top) max(8px, env(safe-area-inset-right, 0px)) 6px max(8px, env(safe-area-inset-left, 0px)); border-bottom: 1px solid #c8c8cc; background: #f2f2f4; }
+/* Clear of the window's own buttons, over the top left corner. See window.js. */
+[data-windowed] { --top: max(34px, calc(6px + env(safe-area-inset-top, 0px))); }
+[data-windowed] header { padding-left: 72px; padding-right: 16px; }
 button { min-width: 36px; height: 34px; border: 0; border-radius: 8px; background: none; font-size: 20px; color: inherit; }
 button:disabled { opacity: .3; }
 #go { flex: 1; }

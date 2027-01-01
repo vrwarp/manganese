@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+<!-- Manganese's symbol, on the color of permanganate. Drawn in strokes: no font
+     needed. Full bleed, as the system rounds the corners; tools/icons.mjs makes
+     the PNGs. -->
+<defs>
+<linearGradient id="g" x1="0" y1="0" x2="0.6" y2="1"><stop offset="0" stop-color="#8a2be0"/><stop offset="0.55" stop-color="#5a1496"/><stop offset="1" stop-color="#2c0650"/></linearGradient>
+</defs>
+<rect width="512" height="512" fill="url(#g)"/>
+<g fill="none" stroke="#fff" stroke-width="44" stroke-linecap="round" stroke-linejoin="round">
+<path d="M102 352V164l82 112 82-112v188"/>
+<path d="M330 352V232"/>
+<path d="M330 290c0-36 20-58 46-58 24 0 38 18 38 48v72"/>
+</g>
+</svg>
