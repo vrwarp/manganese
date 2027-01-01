@@ -124,7 +124,9 @@ def main():
   for d in deps:
     text = open(d).read().replace('\\\n', ' ')
     seen.update(f for f in text.split(':', 1)[1].split()
-                if '.cc.scoped' not in f)
+                # Ours, and newer than the compile's start: ninja would compile
+                # everything again each time.
+                if not f.startswith(source + '.'))
     os.remove(d)
   for name in scoped.values():
     os.remove(name)

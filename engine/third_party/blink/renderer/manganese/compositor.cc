@@ -358,6 +358,9 @@ cc::LayerTreeSettings CompositorSettings(const gfx::Size& size, float scale) {
   cc::LayerTreeSettings settings = blink::GenerateLayerTreeSettings(
       /*has_compositor=*/false, /*is_for_embedded_frame=*/false,
       /*is_for_scalable_page=*/false, size, scale);
+  // Off in Blink, which has one thread only in web tests, and those ask for
+  // each frame.
+  settings.single_thread_proxy_scheduler = true;
   // Few large tiles: each costs Graphite a render pass.
   settings.default_tile_size = gfx::Size(1024, 512);
   settings.max_untiled_layer_size = gfx::Size(1024, 1024);
