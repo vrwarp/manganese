@@ -13315,7 +13315,7 @@ index 67cfca8..5a4c265 100644
                                          compilation_details);
  
 diff --git a/v8/src/execution/arm/simulator-arm.cc b/v8/src/execution/arm/simulator-arm.cc
-index 2ca9199..3052b77 100644
+index 2ca9199..8d4ca6b 100644
 --- a/v8/src/execution/arm/simulator-arm.cc
 +++ b/v8/src/execution/arm/simulator-arm.cc
 @@ -4,10 +4,17 @@
@@ -13559,17 +13559,19 @@ index 2ca9199..3052b77 100644
  #ifdef DEBUG
              TrashCallerSaveRegisters();
  #endif
-@@ -1919,6 +2113,9 @@ void Simulator::SoftwareInterrupt(Instruction* instr) {
+@@ -1919,6 +2113,11 @@ void Simulator::SoftwareInterrupt(Instruction* instr) {
            PrintF("\n");
          }
          CHECK(stack_aligned);
++#if defined(__EMSCRIPTEN__)
 +        if (manganese_collect_wanted) [[unlikely]] {
 +          manganese_collect_from_call();
 +        }
++#endif
          SimulatorRuntimeDirectApiCall target =
              reinterpret_cast<SimulatorRuntimeDirectApiCall>(external);
          target(arg0);
-@@ -1937,9 +2134,17 @@ void Simulator::SoftwareInterrupt(Instruction* instr) {
+@@ -1937,9 +2136,17 @@ void Simulator::SoftwareInterrupt(Instruction* instr) {
            PrintF("\n");
          }
          CHECK(stack_aligned);
@@ -13587,7 +13589,7 @@ index 2ca9199..3052b77 100644
  #ifdef DEBUG
          TrashCallerSaveRegisters();
  #endif
-@@ -1961,9 +2166,14 @@ void Simulator::SoftwareInterrupt(Instruction* instr) {
+@@ -1961,9 +2168,14 @@ void Simulator::SoftwareInterrupt(Instruction* instr) {
            PrintF("\n");
          }
          CHECK(stack_aligned);
@@ -13602,7 +13604,7 @@ index 2ca9199..3052b77 100644
  #ifdef DEBUG
          TrashCallerSaveRegisters();
  #endif
-@@ -6245,9 +6455,11 @@ void Simulator::DecodeSpecialCondition(Instruction* instr) {
+@@ -6245,9 +6457,11 @@ void Simulator::DecodeSpecialCondition(Instruction* instr) {
  
  // Executes the current instruction.
  void Simulator::InstructionDecode(Instruction* instr) {
@@ -13614,7 +13616,7 @@ index 2ca9199..3052b77 100644
    pc_modified_ = false;
    if (InstructionTracingEnabled()) {
      disasm::NameConverter converter;
-@@ -6301,7 +6513,333 @@ void Simulator::InstructionDecode(Instruction* instr) {
+@@ -6301,7 +6515,333 @@ void Simulator::InstructionDecode(Instruction* instr) {
    }
  }
  
@@ -13948,11 +13950,13 @@ index 2ca9199..3052b77 100644
    // Get the PC to simulate. Cannot use the accessor here as we need the
    // raw PC value and not the one used as input to arithmetic instructions.
    int program_counter = get_pc();
-@@ -6333,6 +6871,7 @@ void Simulator::Execute() {
+@@ -6333,6 +6873,9 @@ void Simulator::Execute() {
  }
  
  void Simulator::CallInternal(Address entry) {
++#if defined(__EMSCRIPTEN__)
 +  ::manganese::ScriptEntry script_entry;
++#endif
    // Adjust JS-based stack limit to C-based stack limit.
    isolate_->stack_guard()->AdjustStackLimitForSimulator();
  
