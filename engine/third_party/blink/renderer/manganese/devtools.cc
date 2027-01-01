@@ -29,9 +29,6 @@
 #include "third_party/inspector_protocol/crdtp/dispatch.h"
 #include "third_party/inspector_protocol/crdtp/json.h"
 #include "third_party/inspector_protocol/crdtp/span.h"
-#include "ui/gfx/geometry/point.h"
-#include "ui/gfx/geometry/point_conversions.h"
-#include "ui/gfx/geometry/point_f.h"
 
 // One JSON message, a response or an event.
 EM_JS_DEPS(manganese_devtools, "$UTF8ToString");
@@ -79,9 +76,6 @@ class DevTools final : public mojom::DevToolsSessionHost {
             command.Method().size())),
         cbor, blink::String(""));
   }
-
-  // Has the interface show what is at `point`, in the page's own pixels.
-  void Inspect(const gfx::Point& point) { agent_->InspectElement(point); }
 
   // mojom::DevToolsSessionHost:
   void DispatchProtocolResponse(
@@ -158,12 +152,6 @@ EMSCRIPTEN_KEEPALIVE int manganese_devtools_attach(int tab) {
 
 EMSCRIPTEN_KEEPALIVE void manganese_devtools_detach() {
   manganese::Current() = nullptr;
-}
-
-EMSCRIPTEN_KEEPALIVE void manganese_devtools_inspect(float x, float y) {
-  if (manganese::Current()) {
-    manganese::Current()->Inspect(gfx::ToRoundedPoint(gfx::PointF(x, y)));
-  }
 }
 
 // One JSON command.

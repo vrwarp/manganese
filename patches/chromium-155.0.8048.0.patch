@@ -6340,6 +6340,26 @@ index 0000000..ab25ebf
 +}  // namespace blink
 +
 +#endif  // THIRD_PARTY_BLINK_RENDERER_PLATFORM_HEAP_WASM_HEAP_PLATFORM_H_
+diff --git a/third_party/blink/renderer/platform/widget/compositing/layer_tree_view.cc b/third_party/blink/renderer/platform/widget/compositing/layer_tree_view.cc
+index 260a705..5f8742b 100644
+--- a/third_party/blink/renderer/platform/widget/compositing/layer_tree_view.cc
++++ b/third_party/blink/renderer/platform/widget/compositing/layer_tree_view.cc
+@@ -82,7 +82,14 @@ void LayerTreeView::Initialize(
+   params.main_task_runner = std::move(main_thread);
+   params.mutator_host = animation_host_.get();
+   params.dark_mode_filter = &RasterDarkModeFilterImpl::Instance();
+-  if (base::ThreadPoolInstance::Get()) {
++#if defined(__EMSCRIPTEN__)
++  // There is no pool, but the main thread stands in for one. Without a runner,
++  // img.decode() would be fatal.
++  const bool has_pool = true;
++#else
++  const bool has_pool = !!base::ThreadPoolInstance::Get();
++#endif
++  if (has_pool) {
+     // The image worker thread needs to allow waiting since it makes discardable
+     // shared memory allocations which need to make synchronous calls to the
+     // IO thread.
 diff --git b/third_party/blink/renderer/platform/widget/manganese_compositor_hooks.h b/third_party/blink/renderer/platform/widget/manganese_compositor_hooks.h
 new file mode 100644
 index 0000000..c435488

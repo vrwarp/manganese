@@ -10587,7 +10587,6 @@ var _free,
   _manganese_cookies_clear_site,
   _manganese_devtools_attach,
   _manganese_devtools_detach,
-  _manganese_devtools_inspect,
   _manganese_devtools_send,
   _manganese_drag_begin,
   _manganese_drag_string,
@@ -11265,7 +11264,6 @@ function assignWasmExports(wasmExports) {
   _manganese_cookies_clear_site = Module['_manganese_cookies_clear_site'] = wasmExports['manganese_cookies_clear_site'];
   _manganese_devtools_attach = Module['_manganese_devtools_attach'] = wasmExports['manganese_devtools_attach'];
   _manganese_devtools_detach = Module['_manganese_devtools_detach'] = wasmExports['manganese_devtools_detach'];
-  _manganese_devtools_inspect = Module['_manganese_devtools_inspect'] = wasmExports['manganese_devtools_inspect'];
   _manganese_devtools_send = Module['_manganese_devtools_send'] = wasmExports['manganese_devtools_send'];
   _manganese_drag_begin = Module['_manganese_drag_begin'] = wasmExports['manganese_drag_begin'];
   _manganese_drag_string = Module['_manganese_drag_string'] = wasmExports['manganese_drag_string'];
