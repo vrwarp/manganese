@@ -4,6 +4,8 @@ Manganese is Chromium compiled to WebAssembly and run as an ordinary web page in
 
 It rests on nine research threads. Their notes, with a source for every claim, are in [`research_notes/Manganese implementation plan/`](../research_notes/Manganese%20implementation%20plan/). Research was stopped early at your request, so coverage is uneven: each notes file ends with what it did not reach, and section 10 lists what still has to be measured on a real iPad. Version numbers and "current" claims are as of 2026-12-31. Durations, budgets and thresholds are my estimates unless a source is given.
 
+> **Status, 2027-01-01.** A prototype exists and loads all nine pages of the test site; the [README](../README.md) says what it does and lacks. It took shortcuts this plan does not: V8's ARM simulator instead of a WebAssembly backend (4.5), one thread, no compositor, and a relay that sees plaintext (4.8). Nothing in section 10 that needs Safari or an iPad has been measured yet.
+
 ## 1. The short version
 
 **It is feasible, and the hardest pieces now have public prior art.** Three projects from the second half of 2026 each prove one part of manganese. None has been tested in Safari.

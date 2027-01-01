@@ -93,6 +93,10 @@ const host = {
     postMessage({ type: 'storage', origin, json });
   },
   canvasTexture() { return context?.getCurrentTexture(); },
+  // The page answers with a filesChosen message.
+  chooseFiles(id, accept, multiple) {
+    postMessage({ type: 'chooseFiles', id, accept, multiple });
+  },
 };
 
 // A device with what the adapter offers that Graphite can use, or null.
@@ -214,6 +218,25 @@ const commands = {
   key({ kind, key, code, keyCode, text, modifiers }) {
     withString(key, (k) => withString(code, (c) => withString(text, (t) =>
         engine._manganese_key(kind, k, c, keyCode, t, modifiers))));
+  },
+  filesChosen({ id, files }) {
+    for (const { name, type, lastModified, bytes } of files) {
+      const data = new Uint8Array(bytes);
+      const pointer = engine._malloc(data.length || 1);
+      if (!pointer) {
+        host.console(3, `${name}: too large to open`);
+        continue;
+      }
+      engine.HEAPU8.set(data, pointer >>> 0);
+      try {
+        withString(name, (n) => withString(type, (t) =>
+            engine._manganese_file_chosen(id, n, t, lastModified, pointer,
+                                          data.length)));
+      } finally {
+        engine._free(pointer);
+      }
+    }
+    engine._manganese_files_done(id);
   },
   execute({ script }) {
     withString(script, (p) => engine._manganese_execute(p));

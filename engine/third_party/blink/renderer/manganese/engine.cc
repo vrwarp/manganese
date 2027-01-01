@@ -30,6 +30,7 @@
 #include "third_party/blink/public/common/input/web_keyboard_event.h"
 #include "third_party/blink/public/common/input/web_mouse_event.h"
 #include "third_party/blink/public/common/input/web_mouse_wheel_event.h"
+#include "third_party/blink/public/common/page/color_provider_color_maps.h"
 #include "third_party/blink/public/mojom/frame/policy_container.mojom-blink.h"
 #include "third_party/blink/public/mojom/page/prerender_page_param.mojom.h"
 #include "third_party/blink/public/mojom/page/widget.mojom-blink.h"
@@ -59,12 +60,14 @@
 #include "third_party/blink/renderer/core/page/focus_controller.h"
 #include "third_party/blink/renderer/core/page/page.h"
 #include "third_party/blink/renderer/core/paint/paint_layer_scrollable_area.h"
+#include "third_party/blink/renderer/manganese/blob_store.h"
 #include "third_party/blink/renderer/manganese/browser_interfaces.h"
 #include "third_party/blink/renderer/manganese/fetch_loader.h"
 #include "third_party/blink/renderer/manganese/gpu_presenter.h"
 #include "third_party/blink/renderer/manganese/host_fonts.h"
 #include "third_party/blink/renderer/manganese/runtime.h"
 #include "third_party/blink/renderer/platform/heap/thread_state.h"
+#include "third_party/blink/renderer/platform/scheduler/main_thread/main_thread_scheduler_impl.h"
 #include "third_party/blink/renderer/platform/scheduler/public/thread_scheduler.h"
 #include "third_party/blink/renderer/platform/weborigin/security_origin.h"
 #include "third_party/skia/include/core/SkBitmap.h"
@@ -107,6 +110,7 @@ class FrameClient final : public blink::WebLocalFrameClient {
       const blink::DocumentPolicyFeatureState& document_policy_header)
       override {
     ProvideStorageAreas(frame_);
+    ProvideBlobUrlStore(frame_);
   }
 
   FrameClient() = default;
@@ -274,7 +278,8 @@ class Engine final : public blink::WebViewClient,
     preferences.dom_paste_enabled = true;
     preferences.plugins_enabled = false;
     web_view_->SetWebPreferences(preferences);
-    web_view_->GetPage()->UpdateColorProvidersForTest();
+    web_view_->UpdateColorProviders(
+        blink::ColorProviderColorMaps::CreateDefault());
     web_view_->SetDefaultPageScaleLimits(1, 1);
 
     blink::WebLocalFrame* frame = blink::WebLocalFrame::CreateMainFrame(
@@ -286,6 +291,10 @@ class Engine final : public blink::WebViewClient,
     Resize(width, height, scale);
     web_view_->GetPage()->GetFocusController().SetActive(true);
     web_view_->GetPage()->GetFocusController().SetFocused(true);
+    // Lets idle callbacks run whenever nothing else is ready. Nothing ends the
+    // idle time again: no compositor announces frames to this scheduler.
+    static_cast<blink::scheduler::MainThreadSchedulerImpl*>(scheduler)
+        ->BeginFrameNotExpectedSoon();
   }
 
   void Resize(int width, int height, float scale) {

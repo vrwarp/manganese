@@ -14,11 +14,13 @@
 //   HOST           127.0.0.1; set 0.0.0.0 to reach it from a tablet
 //   TOKEN          required in the page's URL (#token=...) when set, and
 //                  mandatory unless HOST is a loopback address
+//   TLS_CERT       certificate file, and TLS_KEY its key, to serve HTTPS. Away
+//   TLS_KEY        from localhost browsers offer WebGPU only over HTTPS
 //   ALLOW_PRIVATE  1 to let pages reach private and loopback addresses
 
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import dns from 'node:dns';
-import { createReadStream, existsSync, statSync } from 'node:fs';
+import { createReadStream, existsSync, readFileSync, statSync } from 'node:fs';
 import http from 'node:http';
 import https from 'node:https';
 import net from 'node:net';
@@ -194,30 +196,38 @@ function handleStatic(request, reply) {
   if (name === '/') name = '/index.html';
   const base = name.startsWith('/dist/') ? ROOT : path.join(ROOT, 'shell');
   const file = path.join(base, path.normalize(name));
-  if (!file.startsWith(base + path.sep) || !existsSync(file) ||
-      !statSync(file).isFile()) {
+  // A .br beside a file is sent in its place, or alone if there is only that.
+  const compressed = `${file}.br`;
+  const plain = existsSync(file) && statSync(file).isFile();
+  const packed = existsSync(compressed) &&
+      (!plain || statSync(compressed).mtimeMs >= statSync(file).mtimeMs);
+  if (!file.startsWith(base + path.sep) || !(plain || packed)) {
     return reply.writeHead(404).end('not found');
   }
+  const source = packed ? compressed : file;
+  const { size, mtimeMs } = statSync(source);
   const headers = {
     'content-type': TYPES[path.extname(file)] ?? 'application/octet-stream',
     'cross-origin-opener-policy': 'same-origin',
     'cross-origin-embedder-policy': 'require-corp',
-    'cache-control': 'no-cache',
+    'cache-control': 'no-cache',  // Ask each time; usually the answer is 304.
+    'vary': 'accept-encoding',
+    'etag': `W/"${size.toString(36)}-${Math.round(mtimeMs).toString(36)}"`,
   };
-  const compressed = `${file}.br`;
-  if (existsSync(compressed) &&
-      statSync(compressed).mtimeMs >= statSync(file).mtimeMs &&
-      /\bbr\b/.test(String(request.headers['accept-encoding']))) {
-    headers['content-encoding'] = 'br';
-    reply.writeHead(200, headers);
-    return createReadStream(compressed).pipe(reply);
+  if (request.headers['if-none-match'] === headers.etag) {
+    return reply.writeHead(304, headers).end();
   }
-  headers['content-length'] = statSync(file).size;
+  const steps = [createReadStream(source)];
+  // Browsers only take Brotli over HTTPS and from localhost.
+  const brotli = /\bbr\b/.test(String(request.headers['accept-encoding']));
+  if (packed && brotli) headers['content-encoding'] = 'br';
+  else if (packed) steps.push(zlib.createBrotliDecompress());
+  if (!packed || brotli) headers['content-length'] = size;
   reply.writeHead(200, headers);
-  createReadStream(file).pipe(reply);
+  pipeline(...steps, reply, () => {});
 }
 
-http.createServer({ maxHeaderSize: MAX_HEADERS }, (request, reply) => {
+const onRequest = (request, reply) => {
   try {
     const { pathname } = new URL(request.url, 'http://x');
     if (pathname === '/fetch' && request.method === 'POST') {
@@ -230,6 +240,15 @@ http.createServer({ maxHeaderSize: MAX_HEADERS }, (request, reply) => {
   } catch {
     reply.writeHead(400).end('bad request');  // A malformed path.
   }
-}).listen(PORT, HOST, () => {
-  console.log(`manganese: http://${HOST}:${PORT}/${TOKEN ? `#token=${TOKEN}` : ''}`);
+};
+
+const tls = process.env.TLS_CERT && {
+  cert: readFileSync(process.env.TLS_CERT),
+  key: readFileSync(process.env.TLS_KEY),
+};
+const server = tls
+    ? https.createServer({ maxHeaderSize: MAX_HEADERS, ...tls }, onRequest)
+    : http.createServer({ maxHeaderSize: MAX_HEADERS }, onRequest);
+server.listen(PORT, HOST, () => {
+  console.log(`manganese: ${tls ? 'https' : 'http'}://${HOST}:${PORT}/${TOKEN ? `#token=${TOKEN}` : ''}`);
 });

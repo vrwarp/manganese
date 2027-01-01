@@ -15,6 +15,7 @@
 
 #include "base/functional/callback.h"
 #include "base/memory/weak_ptr.h"
+#include "third_party/blink/renderer/manganese/blob_store.h"
 #include "third_party/blink/public/platform/web_url_response.h"
 #include "third_party/blink/renderer/platform/loader/fetch/url_loader/url_loader.h"
 #include "url/gurl.h"
@@ -80,6 +81,13 @@ class FetchLoader final : public blink::URLLoader {
       override;
 
  private:
+  void Send(std::unique_ptr<network::ResourceRequest> request,
+            blink::URLLoaderClient* client,
+            std::string headers,
+            std::string body);
+  void OnBlob(std::unique_ptr<network::ResourceRequest> request,
+              blink::URLLoaderClient* client,
+              std::optional<BlobContents> blob);
   void OnResponse(std::unique_ptr<network::ResourceRequest> request,
                   blink::URLLoaderClient* client,
                   HostResponse response);

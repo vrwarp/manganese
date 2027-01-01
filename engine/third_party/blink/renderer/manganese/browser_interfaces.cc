@@ -38,6 +38,8 @@
 #include "third_party/blink/renderer/core/frame/local_dom_window.h"
 #include "third_party/blink/renderer/core/frame/local_frame.h"
 #include "third_party/blink/renderer/core/frame/web_local_frame_impl.h"
+#include "third_party/blink/renderer/manganese/blob_store.h"
+#include "third_party/blink/renderer/manganese/file_chooser.h"
 #include "third_party/blink/renderer/platform/storage/blink_storage_key.h"
 #include "third_party/blink/renderer/platform/weborigin/security_origin.h"
 
@@ -338,6 +340,8 @@ void InitializeBrowserInterfaces() {
   blink::GetEmptyBrowserInterfaceBroker().SetBinderForTesting(
       mojom::PermissionService::Name_,
       base::BindRepeating(&BindPermissionService));
+  InitializeBlobStore(MainTaskRunner());
+  InitializeFileChooser(MainTaskRunner());
 }
 
 void ProvideStorageAreas(blink::WebLocalFrame* frame) {

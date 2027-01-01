@@ -3784,6 +3784,31 @@ index aae6a60..2112314 100644
  
    gfx::Rect compositor_viewport_pixel_rect(gfx::ScaleToCeiledSize(
        new_window_rect.size(),
+diff --git a/third_party/blink/renderer/core/html/canvas/canvas_async_blob_creator.cc b/third_party/blink/renderer/core/html/canvas/canvas_async_blob_creator.cc
+index 335bff5..4e68bdc 100644
+--- a/third_party/blink/renderer/core/html/canvas/canvas_async_blob_creator.cc
++++ b/third_party/blink/renderer/core/html/canvas/canvas_async_blob_creator.cc
+@@ -306,9 +306,18 @@ void CanvasAsyncBlobCreator::ScheduleAsyncBlobCreation(const double& quality) {
+       (enforce_idle_encoding_for_test_ ||
+        !RuntimeEnabledFeatures::NoIdleEncodingForWebTestsEnabled());
+ 
++#if defined(__EMSCRIPTEN__)
++  // With one thread there is neither an encoder thread nor much idle time.
++  use_idle_encoding = false;
++  constexpr bool kEncodeInPlace = true;
++#else
++  constexpr bool kEncodeInPlace = false;
++#endif
++
+   if (!use_idle_encoding) {
+-    if (!IsMainThread()) {
+-      DCHECK(function_type_ == kOffscreenCanvasConvertToBlobPromise);
++    if (kEncodeInPlace || !IsMainThread()) {
++      DCHECK(kEncodeInPlace ||
++             function_type_ == kOffscreenCanvasConvertToBlobPromise);
+       // In-thread case, see (2b) in function comment.
+       //
+       // When OffscreenCanvas.convertToBlob() occurs on worker thread,
 diff --git a/third_party/blink/renderer/core/layout/build.gni b/third_party/blink/renderer/core/layout/build.gni
 index fd9840c..d74a39a 100644
 --- a/third_party/blink/renderer/core/layout/build.gni
@@ -10411,10 +10436,19 @@ index eefb5ea..51a3620 100644
  #else
      return false;
 diff --git a/v8/src/execution/arm/simulator-arm.cc b/v8/src/execution/arm/simulator-arm.cc
-index 2ca9199..bf1ea89 100644
+index 2ca9199..f13e2cd 100644
 --- a/v8/src/execution/arm/simulator-arm.cc
 +++ b/v8/src/execution/arm/simulator-arm.cc
-@@ -1714,6 +1714,109 @@ using SimulatorRuntimeDirectGetterCall = int32_t (*)(int32_t arg0,
+@@ -8,6 +8,8 @@
+ 
+ #if defined(USE_SIMULATOR)
+ 
++#include <tuple>
++#include <type_traits>
+ #include <stdarg.h>
+ #include <stdlib.h>
+ 
+@@ -1714,6 +1716,172 @@ using SimulatorRuntimeDirectGetterCall = int32_t (*)(int32_t arg0,
  using SimulatorRuntimeDirectSetterCall = int32_t (*)(int32_t arg0, int32_t arg1,
                                                       int32_t arg2);
  
@@ -10426,6 +10460,7 @@ index 2ca9199..bf1ea89 100644
 +// AAPCS assigns each integer argument to the next register or stack word, and
 +// a 64-bit one to the next even pair, so the words the simulated caller set up
 +// are the callee's arguments in order as long as all of them are 32 bits wide.
++// Functions with wider arguments are few and short; see FindWideCaller().
 +namespace {
 +
 +enum class HostResult : uint8_t { kVoid, kWord, kPair };
@@ -10492,6 +10527,67 @@ index 2ca9199..bf1ea89 100644
 +  return kCallers[signature.arity][static_cast<int>(signature.result)];
 +}
 +
++// The word at which the argument after the given ones starts, if it is a T.
++template <typename T, typename... Before>
++constexpr size_t WordOf() {
++  size_t word = 0;
++  ((word = (sizeof(Before) == 8 ? RoundUp(word, 2) + 2 : word + 1)), ...);
++  return sizeof(T) == 8 ? RoundUp(word, 2) : word;
++}
++
++// Reads the arguments in order, then makes the call.
++template <typename R, typename... All>
++struct WideCall {
++  template <typename... Read>
++  static int64_t Call(intptr_t function, const int32_t* args, Read... read) {
++    if constexpr (sizeof...(Read) < sizeof...(All)) {
++      using T = std::tuple_element_t<sizeof...(Read), std::tuple<All...>>;
++      return Call(function, args, read...,
++                  base::ReadUnalignedValue<T>(reinterpret_cast<Address>(
++                      args + WordOf<T, Read...>())));
++    } else if constexpr (std::is_void_v<R>) {
++      reinterpret_cast<R (*)(All...)>(function)(read...);
++      return 0;
++    } else if constexpr (sizeof(R) == 4) {
++      return static_cast<uint32_t>(
++          reinterpret_cast<R (*)(All...)>(function)(read...));
++    } else {
++      return reinterpret_cast<R (*)(All...)>(function)(read...);
++    }
++  }
++  static int64_t Start(intptr_t function, const int32_t* args) {
++    return Call(function, args);
++  }
++};
++
++template <typename R, typename... A>
++__attribute__((target("gc,reference-types"))) bool HasWideSignature(
++    intptr_t function) {
++  return __builtin_wasm_test_function_pointer_signature(
++      reinterpret_cast<R (*)(A...)>(function));
++}
++
++// Tries every mix of 32-bit and 64-bit arguments, up to five of them.
++template <typename... A>
++HostCaller FindWideCaller(intptr_t function) {
++  if (HasWideSignature<int32_t, A...>(function)) {
++    return WideCall<int32_t, A...>::Start;
++  }
++  if (HasWideSignature<int64_t, A...>(function)) {
++    return WideCall<int64_t, A...>::Start;
++  }
++  if (HasWideSignature<void, A...>(function)) {
++    return WideCall<void, A...>::Start;
++  }
++  if constexpr (sizeof...(A) < 5) {
++    if (HostCaller caller = FindWideCaller<A..., int32_t>(function)) {
++      return caller;
++    }
++    return FindWideCaller<A..., int64_t>(function);
++  }
++  return nullptr;
++}
++
 +int64_t CallHostFunction(intptr_t function, const int32_t* args) {
 +  // Function pointers are indices into the module's table: small and dense.
 +  static HostCaller* callers = nullptr;
@@ -10508,12 +10604,13 @@ index 2ca9199..bf1ea89 100644
 +  HostCaller caller = callers[index];
 +  if (V8_UNLIKELY(caller == nullptr)) {
 +    HostSignature signature;
-+    if (!FindSignature<0>(function, &signature)) {
-+      FATAL("host function %zu has an argument that is not 32 bits wide",
-+            index);
++    if (FindSignature<0>(function, &signature)) {
++      caller = CallerFor(signature,
++                         std::make_index_sequence<kMaxHostArity + 1>());
++    } else if (!(caller = FindWideCaller<>(function))) {
++      FATAL("host function %zu has a signature with no caller", index);
 +    }
-+    caller = callers[index] = CallerFor(
-+        signature, std::make_index_sequence<kMaxHostArity + 1>());
++    callers[index] = caller;
 +  }
 +  return caller(function, args);
 +}
@@ -10524,7 +10621,7 @@ index 2ca9199..bf1ea89 100644
  // Separate for fine-grained UBSan blocklisting. Casting any given C++
  // function to {SimulatorRuntimeCall} is undefined behavior; but since
  // the target function can indeed be any function that's exposed via
-@@ -1725,11 +1828,18 @@ int64_t UnsafeGenericFunctionCall(intptr_t function, int32_t arg0, int32_t arg1,
+@@ -1725,11 +1893,18 @@ int64_t UnsafeGenericFunctionCall(intptr_t function, int32_t arg0, int32_t arg1,
                                    int32_t arg11, int32_t arg12, int32_t arg13,
                                    int32_t arg14, int32_t arg15, int32_t arg16,
                                    int32_t arg17, int32_t arg18, int32_t arg19) {
@@ -10543,7 +10640,7 @@ index 2ca9199..bf1ea89 100644
  }
  
  // Software interrupt instructions are used by the simulator to call into the
-@@ -1819,9 +1929,15 @@ void Simulator::SoftwareInterrupt(Instruction* instr) {
+@@ -1819,9 +1994,15 @@ void Simulator::SoftwareInterrupt(Instruction* instr) {
          CHECK(stack_aligned);
          switch (redirection->type()) {
            case ExternalReference::BUILTIN_COMPARE_CALL: {
@@ -10559,7 +10656,7 @@ index 2ca9199..bf1ea89 100644
  #ifdef DEBUG
              TrashCallerSaveRegisters();
  #endif
-@@ -1937,9 +2053,14 @@ void Simulator::SoftwareInterrupt(Instruction* instr) {
+@@ -1937,9 +2118,14 @@ void Simulator::SoftwareInterrupt(Instruction* instr) {
            PrintF("\n");
          }
          CHECK(stack_aligned);
@@ -10574,7 +10671,7 @@ index 2ca9199..bf1ea89 100644
  #ifdef DEBUG
          TrashCallerSaveRegisters();
  #endif
-@@ -1961,9 +2082,14 @@ void Simulator::SoftwareInterrupt(Instruction* instr) {
+@@ -1961,9 +2147,14 @@ void Simulator::SoftwareInterrupt(Instruction* instr) {
            PrintF("\n");
          }
          CHECK(stack_aligned);
@@ -10589,11 +10686,368 @@ index 2ca9199..bf1ea89 100644
  #ifdef DEBUG
          TrashCallerSaveRegisters();
  #endif
+@@ -6245,9 +6436,11 @@ void Simulator::DecodeSpecialCondition(Instruction* instr) {
+ 
+ // Executes the current instruction.
+ void Simulator::InstructionDecode(Instruction* instr) {
++#if !V8_HOST_ARCH_WASM32  // ExecuteFast() does not model the cache.
+   if (v8_flags.check_icache) {
+     CheckICache(i_cache(), instr);
+   }
++#endif  // !V8_HOST_ARCH_WASM32
+   pc_modified_ = false;
+   if (InstructionTracingEnabled()) {
+     disasm::NameConverter converter;
+@@ -6301,7 +6494,333 @@ void Simulator::InstructionDecode(Instruction* instr) {
+   }
+ }
+ 
++#if V8_HOST_ARCH_WASM32
++namespace {
++
++// For each condition, the values of NZCV that satisfy it.
++constexpr uint16_t kConditionTable[16] = {
++    0xF0F0, 0x0F0F, 0xCCCC, 0x3333, 0xFF00, 0x00FF, 0xAAAA, 0x5555,
++    0x0C0C, 0xF3F3, 0xAA55, 0x55AA, 0x0A05, 0xF5FA, 0xFFFF, 0x0000};
++
++// A register shifted by an immediate. `carry` holds C on entry.
++V8_INLINE uint32_t ShiftByImmediate(uint32_t value, uint32_t bits,
++                                    bool* carry) {
++  const uint32_t amount = (bits >> 7) & 31;
++  switch ((bits >> 5) & 3) {
++    case 0:  // LSL
++      if (amount == 0) return value;
++      *carry = (value >> (32 - amount)) & 1;
++      return value << amount;
++    case 1:  // LSR, where 0 stands for 32
++      if (amount == 0) {
++        *carry = value >> 31;
++        return 0;
++      }
++      *carry = (value >> (amount - 1)) & 1;
++      return value >> amount;
++    case 2:  // ASR, where 0 stands for 32
++      if (amount == 0) {
++        *carry = value >> 31;
++        return static_cast<int32_t>(value) >> 31;
++      }
++      *carry = (value >> (amount - 1)) & 1;
++      return static_cast<int32_t>(value) >> amount;
++    default:  // ROR; the caller excludes 0, which is RRX
++      *carry = (value >> (amount - 1)) & 1;
++      return (value >> amount) | (value << (32 - amount));
++  }
++}
++
++}  // namespace
++
++// Dispatches once on bits 27 to 20 for the instructions that make up nearly all
++// generated code, and leaves the rest to InstructionDecode(). It differs from
++// the general loop in what only matters to debugging or to other threads: no
++// tracing, no instruction cache check, no instruction count, and plain loads
++// and stores do not tell the exclusive access monitors.
++void Simulator::ExecuteFast() {
++  uint32_t* const r = reinterpret_cast<uint32_t*>(registers_);
++  uint32_t at = r[pc];
++
++#define MEM(type, address) (*reinterpret_cast<type __attribute__((aligned(1)))*>(address))
++
++  while (at != static_cast<uint32_t>(end_sim_pc)) {
++    const uint32_t bits = *reinterpret_cast<const uint32_t*>(at);
++    const uint32_t condition = bits >> 28;
++    if (condition != 14) {
++      if (condition == 15) goto general;
++      const uint32_t nzcv =
++          (n_flag_ << 3) | (z_flag_ << 2) | (c_flag_ << 1) | v_flag_;
++      if (!((kConditionTable[condition] >> nzcv) & 1)) {
++        at += kInstrSize;
++        continue;
++      }
++    }
++    // What reading the pc yields. Instructions that write it are followed below.
++    r[pc] = at + Instruction::kPcLoadDelta;
++    {
++      const uint32_t rd = (bits >> 12) & 15;
++      const uint32_t rn = (bits >> 16) & 15;
++
++#define LOGICAL_FLAGS(result)                \
++  n_flag_ = static_cast<int32_t>(result) < 0; \
++  z_flag_ = (result) == 0;                   \
++  c_flag_ = carry
++#define ADD_FLAGS(a, b, result)              \
++  n_flag_ = static_cast<int32_t>(result) < 0; \
++  z_flag_ = (result) == 0;                   \
++  c_flag_ = (result) < (a);                  \
++  v_flag_ = (~((a) ^ (b)) & ((a) ^ (result))) >> 31
++#define SUB_FLAGS(a, b, result)              \
++  n_flag_ = static_cast<int32_t>(result) < 0; \
++  z_flag_ = (result) == 0;                   \
++  c_flag_ = (a) >= (b);                      \
++  v_flag_ = (((a) ^ (b)) & ((a) ^ (result))) >> 31
++#define WRITE_RD(result)  \
++  r[rd] = (result);       \
++  if (rd == pc) {         \
++    at = r[pc];           \
++    continue;             \
++  }                       \
++  break
++
++// Operand 2, as a register shifted by an immediate or as an immediate. The
++// other forms with these opcodes have bit 4 set.
++#define REGISTER_OPERAND                                       \
++  if (bits & 0x10) goto special;                               \
++  if ((bits & 0xFE0) == 0x60) goto general;                    \
++  bool carry = c_flag_;                                        \
++  const uint32_t a = r[rn];                                    \
++  const uint32_t b = ShiftByImmediate(r[bits & 15], bits, &carry)
++#define IMMEDIATE_OPERAND                                      \
++  const uint32_t rotation = (bits >> 7) & 30;                  \
++  const uint32_t a = r[rn];                                    \
++  const uint32_t b = base::bits::RotateRight32(bits & 0xFF, rotation); \
++  bool carry = rotation ? b >> 31 : c_flag_
++
++#define DATA_PROCESSING(base, OPERAND)                         \
++  case (base) + 0x00: { OPERAND; USE(carry); WRITE_RD(a & b); } \
++  case (base) + 0x01: { OPERAND; const uint32_t v = a & b; LOGICAL_FLAGS(v); WRITE_RD(v); } \
++  case (base) + 0x02: { OPERAND; USE(carry); WRITE_RD(a ^ b); } \
++  case (base) + 0x03: { OPERAND; const uint32_t v = a ^ b; LOGICAL_FLAGS(v); WRITE_RD(v); } \
++  case (base) + 0x04: { OPERAND; USE(carry); WRITE_RD(a - b); } \
++  case (base) + 0x05: { OPERAND; USE(carry); const uint32_t v = a - b; SUB_FLAGS(a, b, v); WRITE_RD(v); } \
++  case (base) + 0x06: { OPERAND; USE(carry); WRITE_RD(b - a); } \
++  case (base) + 0x07: { OPERAND; USE(carry); const uint32_t v = b - a; SUB_FLAGS(b, a, v); WRITE_RD(v); } \
++  case (base) + 0x08: { OPERAND; USE(carry); WRITE_RD(a + b); } \
++  case (base) + 0x09: { OPERAND; USE(carry); const uint32_t v = a + b; ADD_FLAGS(a, b, v); WRITE_RD(v); } \
++  case (base) + 0x11: { OPERAND; const uint32_t v = a & b; LOGICAL_FLAGS(v); break; } \
++  case (base) + 0x13: { OPERAND; const uint32_t v = a ^ b; LOGICAL_FLAGS(v); break; } \
++  case (base) + 0x15: { OPERAND; USE(carry); const uint32_t v = a - b; SUB_FLAGS(a, b, v); break; } \
++  case (base) + 0x17: { OPERAND; USE(carry); const uint32_t v = a + b; ADD_FLAGS(a, b, v); break; } \
++  case (base) + 0x18: { OPERAND; USE(carry); WRITE_RD(a | b); } \
++  case (base) + 0x19: { OPERAND; const uint32_t v = a | b; LOGICAL_FLAGS(v); WRITE_RD(v); } \
++  case (base) + 0x1A: { OPERAND; USE(a); USE(carry); WRITE_RD(b); } \
++  case (base) + 0x1B: { OPERAND; USE(a); LOGICAL_FLAGS(b); WRITE_RD(b); } \
++  case (base) + 0x1C: { OPERAND; USE(carry); WRITE_RD(a & ~b); } \
++  case (base) + 0x1D: { OPERAND; const uint32_t v = a & ~b; LOGICAL_FLAGS(v); WRITE_RD(v); } \
++  case (base) + 0x1E: { OPERAND; USE(a); USE(carry); WRITE_RD(~b); } \
++  case (base) + 0x1F: { OPERAND; USE(a); const uint32_t v = ~b; LOGICAL_FLAGS(v); WRITE_RD(v); }
++
++#define IMMEDIATE_OFFSET const uint32_t offset = bits & 0xFFF
++#define REGISTER_OFFSET                     \
++  if (bits & 0x10) goto general;            \
++  if ((bits & 0xFE0) == 0x60) goto general; \
++  bool carry;                               \
++  const uint32_t offset = ShiftByImmediate(r[bits & 15], bits, &carry)
++
++// A word or byte moved at [rn, offset], with and without writing rn back.
++#define LOAD_STORE(base, sign, OFFSET)                                       \
++  case (base) + 0x0: { OFFSET; MEM(uint32_t, r[rn] sign offset) = r[rd]; break; } \
++  case (base) + 0x1: { OFFSET; WRITE_RD(MEM(uint32_t, r[rn] sign offset)); } \
++  case (base) + 0x2: { OFFSET; const uint32_t to = r[rn] sign offset; r[rn] = to; MEM(uint32_t, to) = r[rd]; break; } \
++  case (base) + 0x3: { OFFSET; const uint32_t to = r[rn] sign offset; r[rn] = to; WRITE_RD(MEM(uint32_t, to)); } \
++  case (base) + 0x4: { OFFSET; MEM(uint8_t, r[rn] sign offset) = r[rd]; break; } \
++  case (base) + 0x5: { OFFSET; r[rd] = MEM(uint8_t, r[rn] sign offset); break; } \
++  case (base) + 0x6: { OFFSET; const uint32_t to = r[rn] sign offset; r[rn] = to; MEM(uint8_t, to) = r[rd]; break; } \
++  case (base) + 0x7: { OFFSET; const uint32_t to = r[rn] sign offset; r[rn] = to; r[rd] = MEM(uint8_t, to); break; }
++
++// The same at [rn], which then moves by the offset.
++#define LOAD_STORE_POST(base, sign)                                          \
++  case (base) + 0x0: { const uint32_t to = r[rn]; r[rn] = to sign (bits & 0xFFF); MEM(uint32_t, to) = r[rd]; break; } \
++  case (base) + 0x1: { const uint32_t to = r[rn]; r[rn] = to sign (bits & 0xFFF); WRITE_RD(MEM(uint32_t, to)); } \
++  case (base) + 0x4: { const uint32_t to = r[rn]; r[rn] = to sign (bits & 0xFFF); MEM(uint8_t, to) = r[rd]; break; } \
++  case (base) + 0x5: { const uint32_t to = r[rn]; r[rn] = to sign (bits & 0xFFF); r[rd] = MEM(uint8_t, to); break; }
++
++      switch ((bits >> 20) & 0xFF) {
++        DATA_PROCESSING(0x00, REGISTER_OPERAND)
++        DATA_PROCESSING(0x20, IMMEDIATE_OPERAND)
++
++        case 0x12:  // bx and blx, among others
++          if ((bits & 0xF0) == 0x10) {
++            at = r[bits & 15];
++            continue;
++          }
++          if ((bits & 0xF0) == 0x30) {
++            const uint32_t target = r[bits & 15];
++            r[lr] = at + kInstrSize;
++            at = target;
++            continue;
++          }
++          goto special;
++        case 0x10:
++        case 0x14:
++        case 0x16:
++          goto special;
++
++        case 0x30:  // movw
++          r[rd] = ((bits >> 4) & 0xF000) | (bits & 0xFFF);
++          break;
++        case 0x34:  // movt
++          r[rd] = (r[rd] & 0xFFFF) |
++                  ((((bits >> 4) & 0xF000) | (bits & 0xFFF)) << 16);
++          break;
++
++        LOAD_STORE_POST(0x40, -)
++        LOAD_STORE_POST(0x48, +)
++        LOAD_STORE(0x50, -, IMMEDIATE_OFFSET)
++        LOAD_STORE(0x58, +, IMMEDIATE_OFFSET)
++        LOAD_STORE(0x70, -, REGISTER_OFFSET)
++        LOAD_STORE(0x78, +, REGISTER_OFFSET)
++
++        case 0x88:  // stm and ldm: increment after
++        case 0x89:
++        case 0x8A:
++        case 0x8B:
++        case 0x90:  // decrement before
++        case 0x91:
++        case 0x92:
++        case 0x93: {
++          uint32_t list = bits & 0xFFFF;
++          const uint32_t size = base::bits::CountPopulation(list) * 4;
++          const bool up = bits & (1 << 23);
++          uint32_t from = up ? r[rn] : r[rn] - size;
++          const uint32_t base = up ? from + size : from;
++          if (bits & (1 << 20)) {
++            if (bits & (1 << 21)) r[rn] = base;
++            for (; list; list &= list - 1, from += 4) {
++              r[base::bits::CountTrailingZeros(list)] = MEM(uint32_t, from);
++            }
++            if (bits & (1 << pc)) {
++              at = r[pc];
++              continue;
++            }
++          } else {
++            for (; list; list &= list - 1, from += 4) {
++              MEM(uint32_t, from) = r[base::bits::CountTrailingZeros(list)];
++            }
++            if (bits & (1 << 21)) r[rn] = base;
++          }
++          break;
++        }
++
++        case 0xA0: case 0xA1: case 0xA2: case 0xA3:  // b
++        case 0xA4: case 0xA5: case 0xA6: case 0xA7:
++        case 0xA8: case 0xA9: case 0xAA: case 0xAB:
++        case 0xAC: case 0xAD: case 0xAE: case 0xAF:
++          at += Instruction::kPcLoadDelta +
++                (static_cast<int32_t>(bits << 8) >> 6);
++          continue;
++        case 0xB0: case 0xB1: case 0xB2: case 0xB3:  // bl
++        case 0xB4: case 0xB5: case 0xB6: case 0xB7:
++        case 0xB8: case 0xB9: case 0xBA: case 0xBB:
++        case 0xBC: case 0xBD: case 0xBE: case 0xBF:
++          r[lr] = at + kInstrSize;
++          at += Instruction::kPcLoadDelta +
++                (static_cast<int32_t>(bits << 8) >> 6);
++          continue;
++
++        case 0xD0: case 0xD1: case 0xD4: case 0xD5:  // vstr and vldr
++        case 0xD8: case 0xD9: case 0xDC: case 0xDD: {
++          const uint32_t offset = (bits & 0xFF) * 4;
++          const uint32_t address =
++              bits & (1 << 23) ? r[rn] + offset : r[rn] - offset;
++          const uint32_t d = (bits >> 22) & 1;
++          const bool load = bits & (1 << 20);
++          if ((bits & 0xF00) == 0xB00) {
++            uint32_t* const v = vfp_registers_ + ((d << 4) | rd) * 2;
++            if (load) {
++              memcpy(v, reinterpret_cast<void*>(address), 8);
++            } else {
++              memcpy(reinterpret_cast<void*>(address), v, 8);
++            }
++          } else if ((bits & 0xF00) == 0xA00) {
++            uint32_t* const v = vfp_registers_ + ((rd << 1) | d);
++            if (load) {
++              *v = MEM(uint32_t, address);
++            } else {
++              MEM(uint32_t, address) = *v;
++            }
++          } else {
++            goto general;
++          }
++          break;
++        }
++
++        default:
++          goto general;
++      }
++      at += kInstrSize;
++      continue;
++
++    special:
++      // Halfwords and signed bytes at [rn, offset]. Bits 7 and 4 are set.
++      if ((bits & 0x0120'0090) == 0x0100'0090 && (bits & 0x60)) {
++        uint32_t offset = bits & (1 << 22)
++                              ? ((bits >> 4) & 0xF0) | (bits & 15)
++                              : r[bits & 15];
++        if (!(bits & (1 << 23))) offset = 0 - offset;
++        const uint32_t address = r[rn] + offset;
++        switch (((bits >> 18) & 4) | ((bits >> 5) & 3)) {
++          case 1:
++            MEM(uint16_t, address) = r[rd];
++            break;
++          case 5:
++            r[rd] = MEM(uint16_t, address);
++            break;
++          case 6:
++            r[rd] = static_cast<int32_t>(MEM(int8_t, address));
++            break;
++          case 7:
++            r[rd] = static_cast<int32_t>(MEM(int16_t, address));
++            break;
++          default:  // ldrd and strd
++            goto general;
++        }
++        at += kInstrSize;
++        continue;
++      }
++    }
++
++  general:
++    r[pc] = at;
++    InstructionDecode(reinterpret_cast<Instruction*>(at));
++    at = r[pc];
++  }
++  r[pc] = at;
++
++#undef MEM
++#undef LOGICAL_FLAGS
++#undef ADD_FLAGS
++#undef SUB_FLAGS
++#undef WRITE_RD
++#undef REGISTER_OPERAND
++#undef IMMEDIATE_OPERAND
++#undef DATA_PROCESSING
++#undef IMMEDIATE_OFFSET
++#undef REGISTER_OFFSET
++#undef LOAD_STORE
++#undef LOAD_STORE_POST
++}
++#endif  // V8_HOST_ARCH_WASM32
++
++
+ void Simulator::Execute() {
++#if V8_HOST_ARCH_WASM32
++  if (v8_flags.stop_sim_at == 0 && !InstructionTracingEnabled()) {
++    return ExecuteFast();
++  }
++#endif  // V8_HOST_ARCH_WASM32
+   // Get the PC to simulate. Cannot use the accessor here as we need the
+   // raw PC value and not the one used as input to arithmetic instructions.
+   int program_counter = get_pc();
 diff --git a/v8/src/execution/arm/simulator-arm.h b/v8/src/execution/arm/simulator-arm.h
-index 553f302..4735918 100644
+index 553f302..ff71a95 100644
 --- a/v8/src/execution/arm/simulator-arm.h
 +++ b/v8/src/execution/arm/simulator-arm.h
-@@ -290,7 +290,7 @@ class Simulator : public SimulatorBase {
+@@ -252,6 +252,10 @@ class Simulator : public SimulatorBase {
+ 
+   // Executes ARM instructions until the PC reaches end_sim_pc.
+   void Execute();
++#if V8_HOST_ARCH_WASM32
++  // Execute() for one thread and no debugging.
++  void ExecuteFast();
++#endif  // V8_HOST_ARCH_WASM32
+ 
+   template <typename Return, typename... Args>
+   Return Call(Address entry, Args... args) {
+@@ -290,7 +294,7 @@ class Simulator : public SimulatorBase {
  
    // EABI variant for double arguments in use.
    bool use_eabi_hardfloat() {

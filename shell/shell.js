@@ -44,6 +44,53 @@ function step(by) {
   navigate(history[position]);
 }
 
+// The engine's file chooser, as one of this page's. The click that asked for it
+// reached the engine in a message, so its user activation may have expired, and
+// WebKit does not carry it that far at all: then a button here opens it.
+let endChoice = null;  // Cancels the choice in progress.
+
+function chooseFiles({ id, accept, multiple }) {
+  endChoice?.();
+  const input = document.createElement('input');
+  input.type = 'file';
+  input.accept = accept;
+  input.multiple = multiple;
+  input.hidden = true;
+  document.body.append(input);
+  let done = false;
+  const finish = async (chosen) => {
+    if (done) return;
+    done = true;
+    endChoice = null;
+    input.remove();
+    $('chooser').hidden = true;
+    const files = [];
+    for (const file of chosen) {
+      try {
+        files.push({ name: file.name, type: file.type,
+                     lastModified: file.lastModified,
+                     bytes: await file.arrayBuffer() });
+      } catch (error) {
+        console.warn(`${file.name} was not read: ${error.message}`);
+      }
+    }
+    worker.postMessage({ type: 'filesChosen', id, files },
+                       files.map((file) => file.bytes));
+  };
+  endChoice = () => finish([]);
+  input.addEventListener('change', () => finish([...input.files]));
+  input.addEventListener('cancel', () => finish([]));
+  $('choose').textContent = multiple ? 'Choose files…' : 'Choose file…';
+  $('choose').onclick = () => {
+    $('chooser').hidden = true;
+    input.click();
+  };
+  $('choose-cancel').onclick = () => finish([]);
+  const webKit = navigator.vendor === 'Apple Computer, Inc.';
+  if (!webKit && navigator.userActivation?.isActive) input.click();
+  else $('chooser').hidden = false;
+}
+
 const handlers = {
   ready() {
     ready = true;
@@ -68,6 +115,7 @@ const handlers = {
     }
   },
   title({ title }) { document.title = title || 'manganese'; },
+  chooseFiles,
   frame({ time }) { status(`${Math.round(time)} ms`); },
   console({ level, text }) {
     (level >= 3 ? console.error : level === 2 ? console.warn : console.log)(text);

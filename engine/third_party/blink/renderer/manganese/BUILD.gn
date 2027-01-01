@@ -65,6 +65,8 @@ executable("engine") {
   output_name = "manganese"
 
   sources = [
+    "blob_store.cc",
+    "blob_store.h",
     "browser_interfaces.cc",
     "browser_interfaces.h",
     "engine.cc",
@@ -72,6 +74,8 @@ executable("engine") {
     "engine_crypto.h",
     "fetch_loader.cc",
     "fetch_loader.h",
+    "file_chooser.cc",
+    "file_chooser.h",
     "host_fonts.cc",
     "host_fonts.h",
     "resources.h",
@@ -98,6 +102,7 @@ executable("engine") {
     "//gin",
     "//mojo/core/embedder",
     "//mojo/public/cpp/bindings",
+    "//mojo/public/cpp/system",
     "//net",
     "//services/network/public/cpp",
     "//skia",

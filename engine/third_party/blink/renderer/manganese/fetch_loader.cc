@@ -11,16 +11,22 @@
 #include <map>
 #include <string_view>
 
+#include "base/functional/bind.h"
 #include "base/no_destructor.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/string_split.h"
 #include "base/strings/string_util.h"
+#include "base/strings/string_view_util.h"
 #include "base/task/single_thread_task_runner.h"
+#include "mojo/public/cpp/bindings/remote.h"
+#include "mojo/public/cpp/system/data_pipe_drainer.h"
+#include "net/http/http_byte_range.h"
 #include "net/base/net_errors.h"
 #include "net/http/http_request_headers.h"
 #include "net/http/http_util.h"
 #include "services/network/public/cpp/resource_request.h"
 #include "services/network/public/cpp/resource_request_body.h"
+#include "services/network/public/mojom/data_pipe_getter.mojom.h"
 #include "services/network/public/mojom/fetch_api.mojom-shared.h"
 #include "third_party/blink/public/platform/resource_load_info_notifier_wrapper.h"
 #include "third_party/blink/public/platform/web_url_error.h"
@@ -56,19 +62,79 @@ std::map<int, HostFetchCallback>& Pending() {
   return *pending;
 }
 
-std::string BodyOf(const network::ResourceRequest& request) {
-  std::string body;
-  if (!request.request_body) {
-    return body;
-  }
-  for (const network::DataElement& element :
-       *request.request_body->elements()) {
-    if (element.type() == network::DataElement::Tag::kBytes) {
-      body += element.As<network::DataElementBytes>().AsStringView();
+// Gathers a request's body. Parts that are blobs arrive through data pipes, so
+// the answer may take a while; it deletes itself once it has given it.
+class BodyReader final : public mojo::DataPipeDrainer::Client {
+ public:
+  using Callback = base::OnceCallback<void(std::string)>;
+
+  static void Read(const network::ResourceRequest& request, Callback callback) {
+    auto* reader = new BodyReader(std::move(callback));
+    if (request.request_body) {
+      for (const network::DataElement& element :
+           *request.request_body->elements()) {
+        Part part;
+        if (element.type() == network::DataElement::Tag::kBytes) {
+          part.bytes = element.As<network::DataElementBytes>().AsStringView();
+        } else if (element.type() == network::DataElement::Tag::kDataPipe) {
+          part.getter = element.As<network::DataElementDataPipe>()
+                            .CloneDataPipeGetter();
+        }
+        reader->parts_.push_back(std::move(part));
+      }
     }
+    reader->Next();
   }
-  return body;
-}
+
+  void OnDataAvailable(base::span<const uint8_t> data) override {
+    body_.append(base::as_string_view(data));
+  }
+
+  void OnDataComplete() override {
+    // Not from within the drainer, which Next() destroys.
+    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE, base::BindOnce(&BodyReader::Next, base::Unretained(this)));
+  }
+
+ private:
+  struct Part {
+    std::string bytes;
+    mojo::PendingRemote<network::mojom::DataPipeGetter> getter;
+  };
+
+  explicit BodyReader(Callback callback) : callback_(std::move(callback)) {}
+
+  void Next() {
+    drainer_.reset();
+    getter_.reset();
+    while (next_ < parts_.size()) {
+      Part& part = parts_[next_++];
+      if (!part.getter) {
+        body_ += part.bytes;
+        continue;
+      }
+      mojo::ScopedDataPipeProducerHandle producer;
+      mojo::ScopedDataPipeConsumerHandle consumer;
+      CHECK_EQ(mojo::CreateDataPipe(nullptr, producer, consumer),
+               MOJO_RESULT_OK);
+      getter_.Bind(std::move(part.getter));
+      getter_->Read(std::move(producer),
+                    base::BindOnce([](int32_t status, uint64_t size) {}));
+      drainer_ =
+          std::make_unique<mojo::DataPipeDrainer>(this, std::move(consumer));
+      return;
+    }
+    std::move(callback_).Run(std::move(body_));
+    delete this;
+  }
+
+  Callback callback_;
+  std::vector<Part> parts_;
+  size_t next_ = 0;
+  std::string body_;
+  mojo::Remote<network::mojom::DataPipeGetter> getter_;
+  std::unique_ptr<mojo::DataPipeDrainer> drainer_;
+};
 
 std::optional<std::string> HeaderOf(const HostResponse& response,
                                     std::string_view name) {
@@ -204,8 +270,13 @@ void FetchLoader::LoadAsynchronously(
     headers += "Origin: " + request->request_initiator->Serialize() + "\n";
   }
   const GURL url = request->url;
-  const std::string method = request->method;
-  const std::string body = BodyOf(*request);
+  if (url.SchemeIsBlob() &&
+      request->method == net::HttpRequestHeaders::kGetMethod) {
+    ReadBlobUrl(url.GetWithoutRef(),
+                base::BindOnce(&FetchLoader::OnBlob, weak_factory_.GetWeakPtr(),
+                               std::move(request), client));
+    return;
+  }
   if (!url.SchemeIsHTTPOrHTTPS()) {
     HostResponse failed;
     failed.url = url;
@@ -215,10 +286,69 @@ void FetchLoader::LoadAsynchronously(
                        std::move(request), client, std::move(failed)));
     return;
   }
+  // The request is moved into the callback, but stays where it is.
+  const network::ResourceRequest& body_source = *request;
+  BodyReader::Read(
+      body_source,
+      base::BindOnce(&FetchLoader::Send, weak_factory_.GetWeakPtr(),
+                     std::move(request), client, std::move(headers)));
+}
+
+void FetchLoader::Send(std::unique_ptr<network::ResourceRequest> request,
+                       blink::URLLoaderClient* client,
+                       std::string headers,
+                       std::string body) {
+  const GURL url = request->url;
+  const std::string method = request->method;
   fetch_id_ = StartHostFetch(
       url, method, headers, body,
       base::BindOnce(&FetchLoader::OnResponse, weak_factory_.GetWeakPtr(),
                      std::move(request), client));
+}
+
+// Answers as a browser's blob URL loader would, ranges included.
+void FetchLoader::OnBlob(std::unique_ptr<network::ResourceRequest> request,
+                         blink::URLLoaderClient* client,
+                         std::optional<BlobContents> blob) {
+  HostResponse response;
+  response.url = request->url;
+  if (blob) {
+    const std::vector<uint8_t>& bytes = blob->bytes->data;
+    const int64_t size = static_cast<int64_t>(bytes.size());
+    int64_t first = 0;
+    int64_t length = size;
+    response.ok = true;
+    response.status = 200;
+    if (std::optional<std::string> range =
+            request->headers.GetHeader(net::HttpRequestHeaders::kRange)) {
+      std::vector<net::HttpByteRange> ranges;
+      if (net::HttpUtil::ParseRangeHeader(*range, &ranges) &&
+          ranges.size() == 1 && ranges[0].ComputeBounds(size)) {
+        first = ranges[0].first_byte_position();
+        length = ranges[0].last_byte_position() - first + 1;
+        response.status = 206;
+        response.headers.emplace_back(
+            "Content-Range",
+            "bytes " + base::NumberToString(first) + "-" +
+                base::NumberToString(first + length - 1) + "/" +
+                base::NumberToString(size));
+      } else {
+        response.ok = false;
+      }
+    }
+    if (response.ok) {
+      const auto slice =
+          base::span(bytes).subspan(static_cast<size_t>(first),
+                                    static_cast<size_t>(length));
+      response.body.assign(slice.begin(), slice.end());
+      if (!blob->type.empty()) {
+        response.headers.emplace_back("Content-Type", blob->type);
+      }
+      response.headers.emplace_back("Content-Length",
+                                    base::NumberToString(length));
+    }
+  }
+  OnResponse(std::move(request), client, std::move(response));
 }
 
 scoped_refptr<base::SingleThreadTaskRunner>
