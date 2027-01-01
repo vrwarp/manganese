@@ -200,6 +200,35 @@ export const mediaHost = {
     player.pending = false;
     post('taken', { id });
   },
+  mediaSource(id, buffer, seq, action, a, b, text) {
+    post('source', { id, buffer, seq, action, a, b, text });
+  },
+  mediaSourceAppend(id, buffer, seq, bytes) {
+    post('source', { id, buffer, seq, action: 'append', bytes },
+         [bytes.buffer]);
+  },
+  // MediaSource.isTypeSupported(). Asked for exactly where the Worker can ask,
+  // and else from what the page found out.
+  isTypeSupported(type) {
+    if (!playable.source) return 0;  // The page has no MediaSource.
+    const Source = self.ManagedMediaSource ?? self.MediaSource;
+    if (Source) return Source.isTypeSupported(type) ? 1 : 0;
+    const [container, ...parameters] = type.split(';').map((p) => p.trim());
+    const codecs = parameters.find((p) => /^codecs=/i.test(p))
+        ?.slice(7).replace(/"/g, '') ?? '';
+    const known = (codec) => playable.source[codec
+        ? `${container.toLowerCase()}; codecs="${codec}"`
+        : container.toLowerCase()];
+    if (!codecs) return known('') ? 1 : 0;
+    return codecs.split(',').every((codec) => {
+      const name = family(codec);
+      return known(codec.trim()) ?? Object.keys(playable.source).some((key) => {
+        const [base, listed] = key.split('; codecs=');
+        return base === container.toLowerCase() && listed && name &&
+               family(listed) === name && playable.source[key];
+      });
+    }) ? 1 : 0;
+  },
   canPlayType(type, codecs) {
     const answers = playable[type];
     if (!answers) return 0;
@@ -254,6 +283,24 @@ export const mediaCommands = {
     rebase(player, timeOf(player));
     player.advancing = false;
     engine._manganese_media_paused(id);
+  },
+  mediaSourceOpen({ id }) {
+    engine._manganese_source_open(id);
+  },
+  mediaSourceState({ id, buffers, duration, durationSeq, done }) {
+    for (const [buffer, values] of buffers) {
+      const pointer = engine._malloc(values.length * 8 || 8);
+      new Float64Array(engine.HEAPU8.buffer, pointer >>> 0, values.length)
+          .set(values);
+      after(engine._manganese_source_ranges(id, buffer, pointer, values.length),
+            () => engine._free(pointer));
+    }
+    if (done) {
+      engine._manganese_source_done(id, done.buffer, done.seq, done.ok,
+                                    done.offset, done.full);
+    }
+    // After `done`, so that durationchange follows the append's updateend.
+    engine._manganese_source_duration(id, duration, durationSeq);
   },
   mediaRead({ id, request, offset, length }) {
     engine._manganese_media_read(id, request, offset, length);

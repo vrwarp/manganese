@@ -17,7 +17,12 @@ import * as media from './media.js';
 import { createTabs } from './tabs.js';
 import { createPermissions } from './permissions.js';
 import { createPopupNotice } from './popup-notice.js';
-import { ask } from './dialog.js';
+import { createLocation } from './location.js';
+import { createSiteSettings } from './site-settings.js';
+import { ask, askFor } from './dialog.js';
+import { createFullscreen } from './fullscreen.js';
+import { TOUCH, createTouch, isTouch, touchScreen } from './touch.js';
+import { createPageDrag } from './page-drag.js';
 
 const $ = (id) => document.getElementById(id);
 const canvas = $('page');
@@ -58,6 +63,14 @@ const permissions = createPermissions((type, values) => {
   if (ready) send(type, values);
 });
 media.attach(worker, $('view'));
+const location_ = createLocation(send);
+const fullscreen = createFullscreen({
+  view: $('view'), send,
+  site: () => URL.parse(tabs.active.url ?? '')?.host || 'This page',
+});
+// The page's visibility follows this one's.
+const sendVisibility = () => send('visibility', { visible: !document.hidden });
+document.addEventListener('visibilitychange', sendVisibility);
 
 function viewSize() {
   const box = $('view').getBoundingClientRect();
@@ -117,6 +130,7 @@ function step(by) {
 // Brings the engine, and what belongs to the page in view, to `tab`.
 function showTab(tab) {
   menu.close();
+  fullscreen.leave();
   clipboard.reset();
   keyboard.reset();
   endChoice?.();
@@ -186,13 +200,20 @@ $('save-cancel').onclick = () => {
   offer();
 };
 
-function download({ name, mime, bytes }) {
+function download({ name, mime, bytes, handle }) {
   // A type the browser might open instead of saving would run as this page,
   // with the relay's address and every site's storage, so none is passed on.
   const type = /(html|xml|javascript|ecmascript)/i.test(mime)
       ? 'application/octet-stream' : mime;
   const file = { name: safeName(name, mime),
-                 blob: new Blob([bytes], { type }) };
+                 blob: new Blob([bytes], { type }), handle };
+  // A newer version of a file that still waits takes its place.
+  const older = handle ? waiting.findIndex((one) => one.handle === handle) : -1;
+  if (older >= 0) {
+    waiting[older] = file;
+    offer();
+    return;
+  }
   const webKit = navigator.vendor === 'Apple Computer, Inc.';
   if (!webKit && !waiting.length && navigator.userActivation?.isActive) {
     save(file);
@@ -303,14 +324,31 @@ const crashReport = createCrashReport({
   },
 });
 
+const pageDrag = createPageDrag(
+    { canvas, view: $('view'), getScale: () => scale, send });
+const touches = createTouch({
+  canvas, getScale: () => scale, send,
+  tap: () => clipboard.activated(),
+  ended() {
+    keyboard.tapped();
+    if (!menu.isOpen) focusPage();
+  },
+});
+
 const handlers = {
   media: media.handle,
+  pageDragStarted(data) {
+    pageDrag.started(data);
+    focusPage();  // Escape ends it.
+  },
+  pageDragEffect: pageDrag.effect,
   ready() {
     ready = true;
     // Before anything is loaded, so that a page finds what it is allowed.
     permissions.sync();
     status('Ready');
     showTab(tabs.active);
+    if (document.hidden) sendVisibility();
   },
   committed(data) {
     const tab = tabOf(data);
@@ -324,8 +362,11 @@ const handlers = {
     if (!sameDocument) {
       tab.title = '';
       tab.blocked = null;
+      tab.asked = 0;
+      tab.quiet = false;
       if (tab === tabs.active) {
         keyboard.committed();
+        fullscreen.leave();
         menu.close();
         clipboard.reset();
         popupNotice.show(tab);
@@ -375,6 +416,35 @@ const handlers = {
     from.blocked = { origin, count, openable, tooMany };
     if (from === tabs.active) popupNotice.show(from);
   },
+  // The engine, and every tab with it, waits for the answer.
+  async dialog({ kind, origin, message, initial }) {
+    const tab = tabs.active;
+    let answer = null;
+    if (!tab.quiet) {
+      fullscreen.leave();
+      menu.close();
+      tab.asked = (tab.asked ?? 0) + 1;
+      const { ok, text, checked } = await askFor({
+        title: `${URL.parse(origin)?.host || 'This page'} says`, message,
+        ok: 'OK', cancel: kind === 'alert' ? '' : 'Cancel',
+        text: kind === 'prompt' ? initial : undefined,
+        // As in Chrome, from the second on, until the page is left.
+        check: tab.asked > 1 ? 'Don’t let this page ask again' : undefined,
+      });
+      if (checked) tab.quiet = true;
+      if (ok) answer = kind === 'prompt' ? text : '';
+      focusPage();
+    }
+    send('dialogAnswer', { answer });
+  },
+  askPermission: (data) => permissions.ask(data),
+  location: location_.handle,
+  siteCleared({ id, error }) {
+    const { resolve, reject } = clearing.get(id);
+    clearing.delete(id);
+    if (error) reject(new Error(error));
+    else resolve();
+  },
   // A page that asks to be asked before it is left (beforeunload).
   async confirmLeave({ tab, kind }) {
     const leaving = tabs.byId(tab);
@@ -421,6 +491,7 @@ const handlers = {
     if (drag?.id === id) drag.effect = DROP_EFFECTS[effect] ?? 'none';
   },
   frame: countFrame,
+  fullscreen({ on }) { fullscreen.set(on); },
   console({ level, text }) {
     crashReport.note(level, text);
     (level >= 3 ? console.error : level === 2 ? console.warn : console.log)(text);
@@ -463,6 +534,23 @@ const settings = createSettings({
   },
 });
 $('settings-button').onclick = () => settings.open();
+const clearing = new Map();  // By id: who waits for clearSite's end.
+let lastClearing = 0;
+const siteSettings = createSiteSettings({
+  permissions,
+  current() {
+    const { origin } = URL.parse(tabs.active.url ?? '') ?? {};
+    return /^https?:/.test(origin ?? '') ? origin : null;
+  },
+  clear(origin) {
+    if (!ready) throw new Error('the engine has not started');
+    const { promise, resolve, reject } = Promise.withResolvers();
+    clearing.set(++lastClearing, { resolve, reject });
+    send('clearSite', { id: lastClearing, origin });
+    return promise;
+  },
+});
+$('sites').onclick = () => siteSettings.open();
 if (isStatic) {
   $('version-row').hidden = false;
   keepUpdated({ version: $('version'), button: $('update') });
@@ -521,9 +609,10 @@ function endTouch() {
   touch = null;
 }
 canvas.addEventListener('pointerdown', (e) => {
+  lastPointer = e.pointerType;
+  if (isTouch(e)) return;
   canvas.setPointerCapture(e.pointerId);
   const p = point(e);
-  lastPointer = e.pointerType;
   if (e.pointerType === 'touch') {
     endTouch();
     fingers.set(e.pointerId, p);
@@ -542,6 +631,7 @@ canvas.addEventListener('pointerdown', (e) => {
   }
 });
 canvas.addEventListener('pointermove', (e) => {
+  if (isTouch(e)) return;
   const p = point(e);
   if (e.pointerType !== 'touch') {
     send('mouse', { kind: 2, ...p, button: e.buttons & 1 && !controlClick ? 0 : -1, clicks: 0, modifiers: modifiers(e) });
@@ -564,6 +654,7 @@ canvas.addEventListener('pointermove', (e) => {
   }
 });
 canvas.addEventListener('pointerup', (e) => {
+  if (isTouch(e)) return;
   const p = point(e);
   if (e.pointerType === 'touch') {
     if (fingers.size > 1) {
@@ -596,7 +687,9 @@ function endFinger(e) {
   const [[id, p]] = fingers;
   touch = { id, ...p, startX: p.x, startY: p.y, moved: true };
 }
-canvas.addEventListener('pointercancel', endFinger);
+canvas.addEventListener('pointercancel', (e) => {
+  if (!isTouch(e)) endFinger(e);
+});
 // A trackpad's pinch: WebKit has events for it, and others say that it is a
 // wheel with Ctrl.
 let gesture = 1;  // Its scale so far.
@@ -604,7 +697,8 @@ for (const type of ['gesturestart', 'gesturechange', 'gestureend']) {
   canvas.addEventListener(type, (e) => {
     e.preventDefault();
     if (type === 'gesturestart') gesture = 1;
-    if (!fingers.size && e.scale > 0) {
+    // Fingers on a touch screen make these too.
+    if (!fingers.size && !touches.active && e.scale > 0) {
       send('pinch', { ...point(e), dx: 0, dy: 0, factor: e.scale / gesture });
       gesture = e.scale;
     }
@@ -624,7 +718,10 @@ canvas.addEventListener('wheel', (e) => {
 // pressed the secondary button, the page's engine is told that it was.
 canvas.addEventListener('contextmenu', (e) => {
   e.preventDefault();
-  if (lastPointer === 'touch' || performance.now() - lastRight < 1500) return;
+  if (lastPointer === 'touch' || (lastPointer === 'pen' && TOUCH) ||
+      performance.now() - lastRight < 1500) {
+    return;
+  }
   const p = point(e);
   for (const kind of [0, 1]) {
     send('mouse', { kind, ...p, button: 2, clicks: 1, modifiers: modifiers(e) });
@@ -845,6 +942,7 @@ worker.postMessage({
   relay, packed: isStatic, compositor, mediaTypes: media.playableTypes(),
   // For tests: how many of the engine's calls may nest. See calls.js.
   stack: Number(parameters.get('stack')) || undefined,
+  touchScreen: touchScreen(),
   fonts: ['./dist/fonts/Arimo.ttf', './dist/fonts/Arimo-Italic.ttf',
           './dist/fonts/Tinos.ttf', './dist/fonts/Cousine.ttf',
           './dist/fonts/NotoSansSC.ttf', './dist/fonts/NotoColorEmoji.ttf'],
