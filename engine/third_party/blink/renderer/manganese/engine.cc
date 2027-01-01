@@ -79,6 +79,7 @@
 #include "third_party/blink/renderer/core/page/page.h"
 #include "third_party/blink/renderer/core/page/page_animator.h"
 #include "third_party/blink/renderer/core/paint/paint_layer_scrollable_area.h"
+#include "third_party/blink/renderer/manganese/autofill.h"
 #include "third_party/blink/renderer/manganese/blob_store.h"
 #include "third_party/blink/renderer/manganese/browser_interfaces.h"
 #include "third_party/blink/renderer/manganese/context_menu.h"
@@ -891,6 +892,13 @@ class Engine final : public blink::WebViewClient,
     }
   }
 
+  // What the focused field is for, and what the host filled in (autofill.h).
+  const char* Autofill() { return manganese::AutofillKind(FocusedFrame()); }
+  void CommitAutofill() {
+    manganese::CommitAutofill(FocusedFrame());
+    needs_frame_ = true;
+  }
+
   // Moves the field being typed in out from behind the keyboard.
   void ShowFocus() {
     if (!MainFrame()) {
@@ -939,6 +947,15 @@ class Engine final : public blink::WebViewClient,
   }
   blink::WebFrameWidgetImpl* Widget() {
     return MainFrame()->FrameWidgetImpl();
+  }
+  // The one with the keyboard's focus, laid out.
+  blink::LocalFrame* FocusedFrame() {
+    if (!MainFrame()) {
+      return nullptr;
+    }
+    Widget()->UpdateLifecycle(blink::WebLifecycleUpdate::kLayout,
+                              blink::DocumentUpdateReason::kInput);
+    return web_view_->GetPage()->GetFocusController().FocusedFrame();
   }
 
   blink::WebInputEventResult Send(const blink::WebInputEvent& event) {
@@ -1111,6 +1128,19 @@ EMSCRIPTEN_KEEPALIVE void manganese_collect_garbage() {
 
 EMSCRIPTEN_KEEPALIVE const char* manganese_keyboard() {
   return Engine::Get().Keyboard();
+}
+
+EMSCRIPTEN_KEEPALIVE const char* manganese_autofill_kind() {
+  return Engine::Get().Autofill();
+}
+
+EMSCRIPTEN_KEEPALIVE void manganese_autofill(const char* token,
+                                             const char* value) {
+  manganese::AddAutofillValue(token, value);
+}
+
+EMSCRIPTEN_KEEPALIVE void manganese_autofill_commit() {
+  Engine::Get().CommitAutofill();
 }
 
 EMSCRIPTEN_KEEPALIVE void manganese_show_focus() {

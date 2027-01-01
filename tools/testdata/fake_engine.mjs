@@ -146,6 +146,7 @@ export default async function createEngine({ host, preinitializedWebGPUDevice })
       setTimeout(done, 0, reply);
     },
     _manganese_keyboard: () => 0,
+    _manganese_autofill_kind: () => 0,
     _manganese_hop_request: () => 0,
     _manganese_hop_response: () => {},
     _manganese_cookies_load: () => {},

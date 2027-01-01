@@ -5263,7 +5263,7 @@ var stringToUTF8Array = (str, heap, outIdx, maxBytesToWrite) => {
   
       // Only cache full string reads (when maxBytesToRead is omitted).
       // We use `== null` here since its shorter than `=== undefined`
-      var useCache = maxBytesToRead == null && ptr >= 1024 && ptr < 21553728;
+      var useCache = maxBytesToRead == null && ptr >= 1024 && ptr < 21555120;
       if (useCache) {
         var rtn = UTF8ToString_cache[ptr];
         if (rtn != null) {
@@ -10566,6 +10566,9 @@ var _free,
   _manganese_collect_dropped_frames,
   _manganese_collect_garbage,
   _manganese_keyboard,
+  _manganese_autofill_kind,
+  _manganese_autofill,
+  _manganese_autofill_commit,
   _manganese_show_focus,
   _manganese_execute,
   _manganese_mouse,
@@ -11213,6 +11216,9 @@ function assignWasmExports(wasmExports) {
   _manganese_collect_dropped_frames = Module['_manganese_collect_dropped_frames'] = wasmExports['manganese_collect_dropped_frames'];
   _manganese_collect_garbage = Module['_manganese_collect_garbage'] = wasmExports['manganese_collect_garbage'];
   _manganese_keyboard = Module['_manganese_keyboard'] = wasmExports['manganese_keyboard'];
+  _manganese_autofill_kind = Module['_manganese_autofill_kind'] = wasmExports['manganese_autofill_kind'];
+  _manganese_autofill = Module['_manganese_autofill'] = wasmExports['manganese_autofill'];
+  _manganese_autofill_commit = Module['_manganese_autofill_commit'] = wasmExports['manganese_autofill_commit'];
   _manganese_show_focus = Module['_manganese_show_focus'] = wasmExports['manganese_show_focus'];
   _manganese_execute = Module['_manganese_execute'] = wasmExports['manganese_execute'];
   _manganese_mouse = Module['_manganese_mouse'] = wasmExports['manganese_mouse'];

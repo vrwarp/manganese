@@ -275,13 +275,15 @@ function addCosts(engineCost, gpuCost) {
     patience = 2;
   }
 }
-// Which on-screen keyboard the engine wants. See keyboard.js.
-let keyboard = 'none';
+// Which on-screen keyboard the engine wants, and what its focused field is for
+// (an autocomplete token). See keyboard.js and autofill.js.
+let keyboard = 'none ';
 function reportKeyboard(tapped) {
-  const mode = engine.UTF8ToString(engine._manganese_keyboard());
-  if (mode === keyboard && !tapped) return;
-  keyboard = mode;
-  postMessage({ type: 'keyboard', mode, tapped });
+  const mode = engine.UTF8ToString(engine._manganese_keyboard() >>> 0);
+  const kind = engine.UTF8ToString(engine._manganese_autofill_kind() >>> 0);
+  if (`${mode} ${kind}` === keyboard && !tapped) return;
+  keyboard = `${mode} ${kind}`;
+  postMessage({ type: 'keyboard', mode, kind, tapped });
 }
 
 let idleTicks = 0;
@@ -502,6 +504,15 @@ const commands = {
     engine._manganese_pinch(x, y, dx, dy, factor);
   },
   showFocus() { engine._manganese_show_focus(); },
+  // What the host browser's AutoFill put into the page's fields for it: pairs of
+  // autocomplete token and value, some of them passwords.
+  autofill({ values }) {
+    for (const [token, value] of values) {
+      withString(token, (t) => withString(value, (v) =>
+          engine._manganese_autofill(t, v)));
+    }
+    engine._manganese_autofill_commit();
+  },
   execute({ script }) {
     withString(script, (p) => engine._manganese_execute(p));
   },
@@ -527,7 +538,8 @@ self.onmessage = async ({ data }) => {
       answering = true;
     } else {
       sendMove();  // Keeps the order.
-      answering ||= data.type === 'mouse' || data.type === 'key';
+      answering ||= data.type === 'mouse' || data.type === 'key' ||
+          data.type === 'autofill';
       await commands[data.type](data);
       if (data.type === 'mouse' && data.kind === 1) reportKeyboard(true);
     }

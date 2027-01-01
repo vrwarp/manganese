@@ -67,6 +67,8 @@ executable("engine") {
   output_name = "manganese"
 
   sources = [
+    "autofill.cc",
+    "autofill.h",
     "blob_store.cc",
     "blob_store.h",
     "body_pipe.cc",
