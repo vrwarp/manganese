@@ -337,6 +337,48 @@ const checks = {
     return app;
   },
 
+  // A tab behind another neither draws over it nor makes the GPU work.
+  async behind(name) {
+    const app = await App.open(name, {
+      '/': `<title>Busy</title><style>@keyframes a { to { transform:
+          rotate(1turn) } } div { position: fixed; inset: 0; background:
+          rgb(220,0,0); animation: a 1s linear infinite }</style><div></div>
+          ${READY}`,
+      '/calm': `<title>Calm</title><body style="background:rgb(0,120,0)">${READY}`,
+    }, { hash: '&compositor=1&gpu=page' });
+    const { page } = app;
+    await app.rest(1000);
+    await page.locator('[aria-label="New tab"]:visible').first().click();
+    await page.fill('#address', app.url('/calm'));
+    await page.press('#address', 'Enter');
+    await app.hears('ready');
+    await app.rest(1500);
+    await page.evaluate(() => {
+      window.submitted = 0;
+      const { submit } = GPUQueue.prototype;
+      GPUQueue.prototype.submit = function(...args) {
+        ++submitted;
+        return submit.apply(this, args);
+      };
+    });
+    const box = await page.locator('#page').boundingBox();
+    for (let i = 0; i < 12; ++i) {
+      const shot = await page.screenshot({ clip: {
+        x: box.x + 300, y: box.y + 200, width: 4, height: 4 } });
+      const [r, g] = await page.evaluate(async (url) => {
+        const image = await createImageBitmap(await (await fetch(url)).blob());
+        const context = new OffscreenCanvas(4, 4).getContext('2d');
+        context.drawImage(image, 0, 0);
+        return [...context.getImageData(1, 1, 1, 1).data];
+      }, `data:image/png;base64,${shot.toString('base64')}`);
+      if (r > 60 || g < 90) throw new Error(`the tab behind shows: ${r},${g}`);
+      await app.rest(120);
+    }
+    const count = await page.evaluate(() => submitted);
+    if (count > 10) throw new Error(`${count} frames of a page that is still`);
+    return app;
+  },
+
   // A video shows, with the compositor and without, and one frame after another
   // does not fill the memory with pixels.
   async video(name) {

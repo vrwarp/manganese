@@ -4,6 +4,7 @@
 
 #include "third_party/blink/renderer/manganese/compositor.h"
 
+#include <algorithm>
 #include <map>
 #include <set>
 #include <memory>
@@ -313,11 +314,13 @@ class FrameSink final : public cc::LayerTreeFrameSink,
   void SubmitCompositorFrame(viz::CompositorFrame frame, bool) override {
     MANGANESE_TIMED(kDraw);
     const StayOnStack stay_on_stack;  // The canvas's texture is the task's.
-    if (Tab* tab = Tab::OfSurface(surface_)) {
-      manganese_js_tab_shown(tab->id());
-    }
-    if (renderer_.Draw(frame)) {
-      drawn_ = true;
+    Tab* tab = Tab::OfSurface(surface_);
+    // One that was begun before its tab was hidden would cover the tab in front.
+    if (!tab || tab->shown()) {
+      if (tab) {
+        manganese_js_tab_shown(tab->id());
+      }
+      drawn_ |= renderer_.Draw(frame);
     }
     // What the next frame draws into a tile comes after this one's use of it.
     std::vector<viz::ReturnedResource> returned;
@@ -379,6 +382,11 @@ cc::LayerTreeSettings CompositorSettings(const gfx::Size& size, float scale) {
   // Few large tiles: each costs Graphite a render pass.
   settings.default_tile_size = gfx::Size(1024, 512);
   settings.max_untiled_layer_size = gfx::Size(1024, 1024);
+  // Blink's own limit counts `scale` twice for a size in pixels, and is meant
+  // for computers: gigabytes, on an iPad that ends a page for less.
+  const size_t screen = size.Area64() * 4;
+  settings.memory_policy.bytes_limit_when_visible =
+      std::clamp<size_t>(6 * screen, 64 * 1024 * 1024, 256 * 1024 * 1024);
   return settings;
 }
 
