@@ -5049,6 +5049,26 @@ index b12163a..3de02df 100644
    TRACE_EVENT("blink", "HTMLDocumentParser::append",
                perfetto::Flow::FromPointer(this), "size", input_source.length(),
                "parser", (void*)this);
+diff --git a/third_party/blink/renderer/core/inspector/inspector_overlay_agent.cc b/third_party/blink/renderer/core/inspector/inspector_overlay_agent.cc
+index e4073df..980a310 100644
+--- a/third_party/blink/renderer/core/inspector/inspector_overlay_agent.cc
++++ b/third_party/blink/renderer/core/inspector/inspector_overlay_agent.cc
+@@ -418,6 +418,15 @@ class InspectorOverlayAgent::InspectorPageOverlayDelegate final
+ 
+     overlay_->PaintOverlayPage();
+ 
++#if defined(__EMSCRIPTEN__)
++    // Among what the page draws, as there may be no compositor to take a layer.
++    DrawingRecorder recorder(graphics_context, frame_overlay,
++                             DisplayItem::kFrameOverlay, gfx::Rect(size));
++    graphics_context.Canvas()->drawPicture(
++        overlay_->OverlayMainFrame()->View()->GetPaintRecord());
++    return;
++#endif
++
+     // The emulation scale factor is baked in the contents of the overlay layer,
+     // so the size of the layer also needs to be scaled.
+     layer_->SetBounds(
 diff --git a/third_party/blink/renderer/core/layout/block_node.cc b/third_party/blink/renderer/core/layout/block_node.cc
 index 68b5bb2..5e46de7 100644
 --- a/third_party/blink/renderer/core/layout/block_node.cc
