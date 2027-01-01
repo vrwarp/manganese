@@ -601,6 +601,10 @@ EMSCRIPTEN_KEEPALIVE int manganese_add_font(const uint8_t* bytes, int length) {
       UNSAFE_BUFFERS(base::span(bytes, static_cast<size_t>(length))));
 }
 
+EMSCRIPTEN_KEEPALIVE void manganese_set_user_agent(const char* user_agent) {
+  manganese::SetUserAgent(user_agent);
+}
+
 EMSCRIPTEN_KEEPALIVE void manganese_start(int width,
                                           int height,
                                           float scale,

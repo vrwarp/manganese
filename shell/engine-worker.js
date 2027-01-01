@@ -544,6 +544,9 @@ const commands = {
     http = await opening;
     startMedia(engine, mediaTypes, gpuQueue);
     await touchCommands.configure(engine, touchScreen);
+    if (site.userAgent) {
+      withString(site.userAgent, (p) => engine._manganese_set_user_agent(p));
+    }
     await engine._manganese_start(width, height, scale,
                                   site.compositor ? 1 : 0);
     // Before anything is loaded.

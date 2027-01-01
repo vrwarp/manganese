@@ -339,8 +339,15 @@ const checks = {
 
   // img.decode(), which the compositor does apart from drawing.
   // A second window has tabs of its own, and leaves those of the first alone.
+  // By Control, which is what Apple's systems let through too.
   async windows(name) {
-    const app = await App.open(name, { '/': `<title>first</title>${READY}` });
+    const app = await App.open(name, { '/': `<title>first</title>${READY}` },
+        { init: () => {
+          for (const [key, value] of [['vendor', 'Apple Computer, Inc.'],
+                                      ['platform', 'MacIntel']]) {
+            Object.defineProperty(Navigator.prototype, key, { get: () => value });
+          }
+        } });
     const tabs = (page) => page.locator('#strip [role=tab]').count();
     await app.page.keyboard.press('Control+t');
     await app.until('a second tab', async () => await tabs(app.page) === 2);
@@ -365,14 +372,13 @@ const checks = {
     await closes;
     return app;
   },
-  // A file input: at once, as in WebKit too; next to the click when the page is
-  // late with it; and not at all when the user clicks elsewhere.
+  // A file input, as in WebKit: by a button next to the click, which goes when
+  // the user clicks elsewhere.
   async files(name) {
     const app = await App.open(name, { '/': `<body style="margin:0">
-      <input id=f type=file hidden><button id=a ${BUTTON}>now</button>
-      <button id=b ${BUTTON}>later</button>${READY}<script>
-      a.onclick = () => f.click();
-      b.onclick = () => setTimeout(() => f.click(), 1500);
+      <input id=f type=file hidden><div style="height:60px"></div>
+      <button id=b ${BUTTON}>choose</button>${READY}<script>
+      b.onclick = () => f.click();
       f.onchange = () => console.log('T got ' + f.files[0].name);
       f.oncancel = () => console.log('T canceled');</script>` },
       { init: () => Object.defineProperty(Navigator.prototype, 'vendor',
@@ -380,11 +386,6 @@ const checks = {
     const file = { name: 'a.txt', mimeType: 'text/plain', buffer: Buffer.from('a') };
     const opens = () => app.page.waitForEvent('filechooser', { timeout: 4000 });
     const button = app.page.locator('#choose');
-    let chooser = opens();
-    await app.click(100, 30);
-    await (await chooser).setFiles(file);
-    await app.hears('got a.txt');
-    equal(await button.isVisible(), false, 'button');
     await app.click(100, 90);
     await button.waitFor({ timeout: 4000 });
     const page = await app.page.locator('#page').boundingBox();
@@ -400,10 +401,54 @@ const checks = {
     await app.hears('canceled');
     await app.click(100, 90);
     await button.waitFor({ timeout: 4000 });
-    chooser = opens();
+    const chooser = opens();
     await button.click();
     await (await chooser).setFiles({ ...file, name: 'b.txt' });
     await app.hears('got b.txt');
+    return app;
+  },
+  // What sites are told the browser is: pages, and their servers.
+  async agent(name) {
+    const app = await App.open(name, { '/': `${READY}<script>
+      addEventListener('load', () => console.log('T is ' + navigator.userAgent));
+      </script>` });
+    await app.hears('is Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36');
+    let sent;
+    app.site.prependListener('request', (request) => {
+      if (request.url === '/') sent = request.headers['user-agent'];
+    });
+    const set = async (text) => {
+      await app.page.click('#settings-button');
+      await app.page.click('#tab-connection');
+      await app.page.fill('#user-agent', text);
+      await app.page.click('#settings-save');
+    };
+    await set('Tést/1.0 (mine)');
+    await app.hears('is Tst/1.0 (mine)', 40000);
+    equal(sent, 'Tst/1.0 (mine)', 'the header');
+    await app.rest(500);
+    await set('');
+    await app.hears('is Mozilla/5.0 (X11', 40000);
+    return app;
+  },
+  // Shortcuts go by what a layout has on a key. In Dvorak, T is where K is in the
+  // US, N where L is, and W where the comma is; and where T is, there is Y.
+  async layout(name) {
+    const app = await App.open(name, { '/': READY });
+    const tabs = () => app.page.locator('#strip [role=tab]').count();
+    const press = (key, code, keyCode) => app.page.evaluate((init) => {
+      document.activeElement.dispatchEvent(new KeyboardEvent('keydown',
+          { ...init, ctrlKey: true, bubbles: true, cancelable: true }));
+    }, { key, code, keyCode });
+    await press('t', 'KeyK', 84);
+    await app.until('a new tab', async () => await tabs() === 2);
+    await press('y', 'KeyT', 89);
+    await app.rest(300);
+    equal(await tabs(), 2, 'tabs after Y');
+    await press('е', 'KeyT', 0);  // Cyrillic.
+    await app.until('a third tab', async () => await tabs() === 3);
+    await press('w', 'Comma', 87);
+    await app.until('one closed', async () => await tabs() === 2);
     return app;
   },
   async cursor(name) {
@@ -451,6 +496,7 @@ const checks = {
         console.log('T laid out');
       });</script>` });
     await app.page.click('#settings-button');
+    await app.page.click('#tab-developer');
     await app.page.click('#timing-start');
     await app.hears('laid out');
     await app.page.click('text=Stop and show');

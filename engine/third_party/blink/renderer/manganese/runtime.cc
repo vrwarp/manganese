@@ -60,6 +60,13 @@ namespace {
 
 // Discardable memory that is never discarded: linear memory cannot be handed
 // back to anything, so a purge would achieve nothing.
+std::string& OwnUserAgent() {
+  static base::NoDestructor<std::string> user_agent(
+      "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like "
+      "Gecko) Chrome/155.0.0.0 Safari/537.36");
+  return *user_agent;
+}
+
 class HeapDiscardableMemory final : public base::DiscardableMemory {
  public:
   HeapDiscardableMemory(size_t size, size_t* allocated)
@@ -172,9 +179,7 @@ class EnginePlatform final : public blink::Platform {
   }
   blink::WebCrypto* Crypto() override { return &crypto_; }
   blink::WebString UserAgent() override {
-    return blink::WebString::FromUtf8(
-        "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like "
-        "Gecko) Chrome/155.0.0.0 Safari/537.36");
+    return blink::WebString::FromUtf8(OwnUserAgent());
   }
 
  private:
@@ -185,6 +190,16 @@ class EnginePlatform final : public blink::Platform {
 };
 
 }  // namespace
+
+void SetUserAgent(std::string_view user_agent) {
+  std::string& own = OwnUserAgent();
+  own.clear();
+  for (const char c : user_agent) {
+    if (c >= ' ' && c <= '~') {
+      own += c;
+    }
+  }
+}
 
 blink::scheduler::WebThreadScheduler* InitializeRuntime() {
   base::CommandLine::Init(0, nullptr);

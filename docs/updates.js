@@ -33,7 +33,8 @@ export async function keepUpdated({ version, button }) {
     try {
       const state = await ask(await serviceWorker(), 'check');
       version.textContent = state.ready
-          ? 'A new version is ready for the next launch' : `Up to date (${state.version})`;
+          ? 'A new version is ready for the next launch'
+          : `Up to date (${state.version}${crossOriginIsolated ? ', threads' : ''})`;
     } catch (error) {
       version.textContent = 'Could not look for updates';
       console.warn(`Updates: ${error.message}`);

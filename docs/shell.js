@@ -26,6 +26,7 @@ import { createTiming } from './timing.js';
 import { ask, askFor } from './dialog.js';
 import { createFullscreen } from './fullscreen.js';
 import { TOUCH, createTouch, isTouch, touchScreen } from './touch.js';
+import { letterOf } from './keys.js';
 import { createCursor } from './cursor.js';
 import { createFileChooser } from './file-chooser.js';
 import { createPageDrag } from './page-drag.js';
@@ -541,7 +542,14 @@ const COMPOSITOR = 'manganese:compositor';
 const compositor = parameters.has('compositor')
     ? parameters.get('compositor') === '1'
     : localStorage.getItem(COMPOSITOR) === 'on';
+const USER_AGENT = 'manganese:user-agent';
+const userAgent = localStorage.getItem(USER_AGENT) ?? '';
 const settings = createSettings({
+  userAgent,
+  setUserAgent(text) {
+    if (text) localStorage.setItem(USER_AGENT, text);
+    else localStorage.removeItem(USER_AGENT);
+  },
   isStatic, token: parameters.get('token'), scale, compositor,
   setScale(value) {
     scale = value;
@@ -595,7 +603,7 @@ $('devtools-open').onclick = () => {
 };
 // As in Chrome.
 addEventListener('keydown', (e) => {
-  if (e.key !== 'F12' && !(e.code === 'KeyI' &&
+  if (e.key !== 'F12' && !(letterOf(e) === 'i' &&
       (appleHost ? e.metaKey && e.altKey : e.ctrlKey && e.shiftKey))) return;
   e.preventDefault();
   e.stopImmediatePropagation();
@@ -1000,7 +1008,13 @@ worker.postMessage({
   relay, packed: isStatic, compositor, mediaTypes: media.playableTypes(),
   // For tests: how many of the engine's calls may nest. See calls.js.
   stack: Number(parameters.get('stack')) || undefined,
+<<<<<<< HEAD
+  // For tests: 0 is what browsers that cannot share memory get.
+  threads: parameters.get('threads') !== '0',
   touchScreen: touchScreen(),
+=======
+  touchScreen: touchScreen(), userAgent,
+>>>>>>> origin/main
   fonts: ['./dist/fonts/Arimo.ttf', './dist/fonts/Arimo-Italic.ttf',
           './dist/fonts/Tinos.ttf', './dist/fonts/Cousine.ttf',
           './dist/fonts/NotoSansSC.ttf', './dist/fonts/NotoColorEmoji.ttf'],

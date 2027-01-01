@@ -64,9 +64,35 @@ function segments(element, choices, onchange = () => {}) {
   };
 }
 
+// The parts of the settings, one of them shown. Returns what shows another.
+function createParts(list) {
+  const all = [...list.querySelectorAll('[role=tab]')];
+  const show = (tab) => {
+    for (const one of all) {
+      one.setAttribute('aria-selected', one === tab);
+      one.tabIndex = one === tab ? 0 : -1;
+      $(one.getAttribute('aria-controls')).hidden = one !== tab;
+    }
+    tab.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  };
+  for (const tab of all) tab.onclick = () => show(tab);
+  list.onkeydown = (e) => {
+    const by = { ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1 }[e.key];
+    if (!by) return;
+    e.preventDefault();
+    const at = all.indexOf(document.activeElement);
+    const next = all[(at + by + all.length) % all.length];
+    show(next);
+    next.focus();
+  };
+  show(all[0]);
+  return (name) => show($(`tab-${name}`));
+}
+
 // Nothing changes before Save. `restart` loads the app again.
 export function createSettings({ isStatic, token, scale, setScale, compositor,
-                                 setCompositor, clearCookies, restart }) {
+                                 setCompositor, userAgent, setUserAgent,
+                                 clearCookies, restart }) {
   const dialog = $('settings');
   // The relay that served this page is the one it uses. A static copy of the
   // page (tools/build_site.sh) has none, so its user picks one.
@@ -74,6 +100,7 @@ export function createSettings({ isStatic, token, scale, setScale, compositor,
       .replace(/^http/, 'ws');
   let relay = savedRelay();
   if (!isStatic && relay?.url !== own) relay = { url: own };
+  const showPart = createParts($('settings-tabs'));
   let waiting = null;  // Takes the relay, while the engine has yet to start.
 
   const full = devicePixelRatio;
@@ -95,6 +122,7 @@ export function createSettings({ isStatic, token, scale, setScale, compositor,
     const isPublic = relay?.url === PUBLIC.url;
     resolution.value = scale;
     $('compositor').checked = compositor;
+    $('user-agent').value = userAgent;
     $('relay-url').value = isPublic ? '' : relay?.url ?? '';
     $('relay-user').value = relay?.user ?? '';
     $('relay-password').value = relay?.password ?? '';
@@ -103,6 +131,8 @@ export function createSettings({ isStatic, token, scale, setScale, compositor,
     $('settings-save').disabled = false;
     resetClear();
     $('cookies-state').textContent = 'Keep you signed in to sites';
+    // Of the relay there is something to say, or to ask.
+    if (show || problem) showPart('connection');
     dialog.showModal();
   }
 
@@ -125,12 +155,14 @@ export function createSettings({ isStatic, token, scale, setScale, compositor,
     const problem = $('relay-problem');
     const chosen = $('relay-row').hidden ? relay : typedRelay();
     if (!chosen) {
+      showPart('connection');
       problem.textContent = 'Enter the address of your relay.';
       $('relay-url').focus();
       return;
     }
     const changed = !sameRelay(chosen, relay);
     if (changed || waiting) {
+      showPart('connection');
       problem.textContent = 'Checking the relay…';
       $('settings-save').disabled = true;
       const error = await relayProblem(chosen);
@@ -144,10 +176,17 @@ export function createSettings({ isStatic, token, scale, setScale, compositor,
       scale = resolution.value;
       setScale(scale);
     }
-    const switched = $('compositor').checked !== compositor;
+    let switched = $('compositor').checked !== compositor;
     if (switched) {
       compositor = !compositor;
       setCompositor(compositor);
+    }
+    // It becomes a header, so only what may be in one.
+    const agent = $('user-agent').value.replace(/[^ -~]/g, '').trim();
+    if (agent !== userAgent) {
+      switched = true;
+      userAgent = agent;
+      setUserAgent(userAgent);
     }
     const starting = waiting;
     dialog.close();

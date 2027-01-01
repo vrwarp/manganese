@@ -8,6 +8,7 @@
 import createEngine from './dist/manganese.mjs';
 import { after, orderCalls, prepareImports, timeCalls } from './calls.js';
 import createTls from './dist/tls.mjs';
+import { unshare } from './unshare.js';
 import { openDevice } from './gpu-device.js';
 import { createPace } from './pace.js';
 import { receive, remoteDevice } from './gpu-remote.js';
@@ -35,6 +36,7 @@ let popupDrawn = false;  // Since the page was last told of a frame.
 let remote = null;
 let gpuQueue;
 let http;  // HttpClient
+let threads = false;  // Whether the engine's memory is shared.
 let packed = false;  // The engine and fonts are stored as .gz files.
 const inFlight = new Map();  // By id: { controller, unread, wake }.
 // Bytes of a response the engine may have that no one has read yet.
@@ -426,8 +428,10 @@ async function tickOnce() {
       lastFrame = now;
       idleTicks = 0;
       const { width, height } = size;
+      // A copy, since an ImageData takes no shared memory.
       if (pixels > 1) context.putImageData(new ImageData(new Uint8ClampedArray(
-          engine.HEAPU8.buffer, pixels, width * height * 4), width, height), 0, 0);
+          engine.HEAPU8.slice(pixels, pixels + width * height * 4).buffer),
+          width, height), 0, 0);
       else {
         ++framesInFlight;
         const submitted = performance.now();
@@ -507,13 +511,19 @@ const commands = {
       context ??= canvas.getContext('2d', { alpha: false });
     }
     let instance;
+    threads = crossOriginIsolated && site.threads;
+    if (!threads) host.console(1, 'No memory to share between threads here');
     engine = await createEngine({
       host,
+      // As the engine was linked (BUILD.gn): 256 MB at first and 2 GB at most.
+      wasmMemory: new WebAssembly.Memory(
+          { initial: 4096, maximum: 32768, shared: threads }),
       preinitializedWebGPUDevice: device,
       instantiateWasm(imports, done) {
         prepareImports(imports, showDialog);
         load('./dist/manganese.wasm', 'application/wasm')
-            .then((reply) => WebAssembly.instantiateStreaming(reply, imports))
+            .then((reply) => WebAssembly.instantiateStreaming(
+                threads ? reply : unshare(reply, imports), imports))
             .then(({ instance: made, module }) => {
               instance = made;
               done(made, module);
@@ -534,6 +544,9 @@ const commands = {
     http = await opening;
     startMedia(engine, mediaTypes, gpuQueue);
     await touchCommands.configure(engine, touchScreen);
+    if (site.userAgent) {
+      withString(site.userAgent, (p) => engine._manganese_set_user_agent(p));
+    }
     await engine._manganese_start(width, height, scale,
                                   site.compositor ? 1 : 0);
     // Before anything is loaded.
@@ -729,7 +742,7 @@ function crash(error, doing) {
   try {
     memory = engine.HEAPU8.length >> 20;
   } catch {}
-  postMessage({ type: 'crash', dead, doing, memory,
+  postMessage({ type: 'crash', dead, doing, memory, threads,
                 stack: dead ? `${measureStack()}; calls nest ${nesting}` : '',
                 text: `${error?.name}: ${error?.message}\n${error?.stack}` });
 }

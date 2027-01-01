@@ -162,7 +162,7 @@ functions of the published file, and a build of the same commit has the names.
 
 ## Measuring
 
-Settings → Timing report says what the engine spends its time on, and for
+Settings → Developer → Timing report says what the engine spends its time on, and for
 Speedometer how each suite divides. Put `MANGANESE_TIMED`
 (`v8/include/manganese-timing.h`) where a kind of work begins. `compare.html` does
 the same small jobs in any browser, so Safari and manganese can be set side by
