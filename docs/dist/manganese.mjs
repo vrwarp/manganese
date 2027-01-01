@@ -5263,7 +5263,7 @@ var stringToUTF8Array = (str, heap, outIdx, maxBytesToWrite) => {
   
       // Only cache full string reads (when maxBytesToRead is omitted).
       // We use `== null` here since its shorter than `=== undefined`
-      var useCache = maxBytesToRead == null && ptr >= 1024 && ptr < 21564464;
+      var useCache = maxBytesToRead == null && ptr >= 1024 && ptr < 21564528;
       if (useCache) {
         var rtn = UTF8ToString_cache[ptr];
         if (rtn != null) {
@@ -10475,6 +10475,9 @@ var stringToUTF8Array = (str, heap, outIdx, maxBytesToWrite) => {
 
 
 
+
+
+
   var syscallGetVarargP = syscallGetVarargI;
   var _exit = exitJS;
   
@@ -10530,6 +10533,7 @@ function manganese_js_cookies_save(json) { const host = Module["host"]; if (host
 function manganese_js_devtools(json,length) { const host = Module["host"]; if (host && host["devtools"]) { host["devtools"](UTF8ToString(json, length)); } }
 function manganese_js_dialog(kind,origin,message,initial) { return 0; }
 function manganese_js_download(name,type,bytes,length,handle) { if (Module["host"]["download"]) { Module["host"]["download"](UTF8ToString(name), UTF8ToString(type), HEAPU8.slice(bytes, bytes + length), handle); } }
+function manganese_js_icon(page,bytes,size) { const host = Module["host"]; if (host && host["icon"]) { host["icon"](UTF8ToString(page), HEAPU8.slice(bytes >>> 0, (bytes >>> 0) + size)); } }
 function manganese_js_fetch(id,url,method,headers,body,body_length) { Module["host"]["fetch"](id, UTF8ToString(url), UTF8ToString(method), UTF8ToString(headers), HEAPU8.slice(body, body + body_length)); }
 function manganese_js_cancel(id) { Module["host"]["cancel"](id); }
 function manganese_js_consumed(id,bytes) { Module["host"]["fetchConsumed"]?.(id, bytes); }
@@ -10558,6 +10562,7 @@ function manganese_js_fresh_stack(run,data) { Module["_manganese_run_on_stack"](
 function manganese_js_history(tab,back,forward) { const host = Module["host"]; if (host["history"]) { host["history"](!!back, !!forward, tab); } }
 function manganese_js_ask_permission(id,origin,name) { const host = Module["host"]; if (!host || !host["askPermission"]) { return 0; } host["askPermission"](id, UTF8ToString(origin), UTF8ToString(name)); return 1; }
 function manganese_js_tab_message(json) { const host = Module["host"]; if (host && host["tabs"]) { host["tabs"](UTF8ToString(json)); } }
+function manganese_js_tab_shown(tab) { const host = Module["host"]; if (host && host["tabShown"]) { host["tabShown"](tab); } }
 function manganese_js_drag_started(pixels,width,height,x,y) { const host = Module["host"]; if (host && host["dragStarted"]) { const start = pixels >>> 0; host["dragStarted"](HEAPU8.slice(start, start + width * height * 4), width, height, x, y); } }
 function manganese_js_drag_effect(effect) { const host = Module["host"]; if (host && host["pageDragEffect"]) { host["pageDragEffect"](effect); } }
 function manganese_js_websocket_connect(id,url,headers,protocols,key,accept) { const host = Module["host"]; host["websocketConnect"](id, UTF8ToString(url), UTF8ToString(headers), UTF8ToString(protocols), UTF8ToString(key), UTF8ToString(accept)); }
@@ -10595,6 +10600,7 @@ var _free,
   _manganese_start,
   _manganese_resize,
   _manganese_activate_tab,
+  _manganese_place_tab,
   _manganese_exit_fullscreen,
   _manganese_set_visible,
   _manganese_navigate,
@@ -11272,6 +11278,7 @@ function assignWasmExports(wasmExports) {
   _manganese_start = Module['_manganese_start'] = wasmExports['manganese_start'];
   _manganese_resize = Module['_manganese_resize'] = wasmExports['manganese_resize'];
   _manganese_activate_tab = Module['_manganese_activate_tab'] = wasmExports['manganese_activate_tab'];
+  _manganese_place_tab = Module['_manganese_place_tab'] = wasmExports['manganese_place_tab'];
   _manganese_exit_fullscreen = Module['_manganese_exit_fullscreen'] = wasmExports['manganese_exit_fullscreen'];
   _manganese_set_visible = Module['_manganese_set_visible'] = wasmExports['manganese_set_visible'];
   _manganese_navigate = Module['_manganese_navigate'] = wasmExports['manganese_navigate'];
@@ -13247,6 +13254,8 @@ var wasmImports = {
   /** @export */
   manganese_js_history,
   /** @export */
+  manganese_js_icon,
+  /** @export */
   manganese_js_idb,
   /** @export */
   manganese_js_is_type_supported,
@@ -13278,6 +13287,8 @@ var wasmImports = {
   manganese_js_storage_save,
   /** @export */
   manganese_js_tab_message,
+  /** @export */
+  manganese_js_tab_shown,
   /** @export */
   manganese_js_title,
   /** @export */

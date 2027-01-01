@@ -81,6 +81,8 @@ and restoring a small photo with OpenCV takes up to half a minute.
 
 ## Building it
 
+[AGENTS.md](AGENTS.md) has this in detail, with how to change, check and publish it.
+
 Linux, 16 GB of memory, about 50 GB of disk and some hours:
 
     tools/setup.sh <work dir>

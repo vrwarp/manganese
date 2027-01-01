@@ -20,13 +20,17 @@ import { createPopupNotice } from './popup-notice.js';
 import { createLocation } from './location.js';
 import { createSiteSettings } from './site-settings.js';
 import { createDevTools } from './devtools.js';
+import { createPopups } from './popups.js';
+import { addIcon } from './favicons.js';
 import { ask, askFor } from './dialog.js';
 import { createFullscreen } from './fullscreen.js';
 import { TOUCH, createTouch, isTouch, touchScreen } from './touch.js';
 import { createPageDrag } from './page-drag.js';
 
 const $ = (id) => document.getElementById(id);
-const canvas = $('page');
+const canvas = $('page');  // What takes the page's input. It has no picture.
+const screen_ = $('screen');
+const popupScreen = $('popup-screen');
 const keys = $('keys');
 const parameters = new URLSearchParams(location.hash.slice(1));
 // Laid out in CSS pixels, drawn at this multiple of them. What was chosen in
@@ -73,10 +77,17 @@ const fullscreen = createFullscreen({
 const sendVisibility = () => send('visibility', { visible: !document.hidden });
 document.addEventListener('visibilitychange', sendVisibility);
 
-function viewSize() {
-  const box = $('view').getBoundingClientRect();
+// Of the place that `tab` is shown in.
+function viewSize(tab = tabs.active) {
+  const box = (tab.popup ? popupScreen : $('pane')).getBoundingClientRect();
   return { width: Math.max(1, Math.round(box.width * scale)),
            height: Math.max(1, Math.round(box.height * scale)), scale };
+}
+
+function sendSizes() {
+  send('resize', { ...viewSize(tabs.front), id: tabs.front.id });
+  const { open } = popups;
+  if (ready && open?.live) send('placeTab', { id: open.id, ...viewSize(open) });
 }
 
 // In the tab in front.
@@ -97,7 +108,9 @@ function navigate(url) {
 // The toolbar and the window's title, of the tab in front. The start page lies
 // over its page, which Back returns to.
 function showToolbar() {
-  const tab = tabs.active;
+  // A pop-up has its own bar, and the toolbar stays the page's below it.
+  const tab = tabs.front;
+  if (popups.open) popups.renamed(popups.open);
   const page = tab.pending ?? tab.url;
   // Not while someone types in it.
   if (document.activeElement !== $('address')) {
@@ -133,6 +146,7 @@ function step(by) {
 
 // Brings the engine, and what belongs to the page in view, to `tab`.
 function showTab(tab) {
+  popups.show(tab, tabs.all);
   menu.close();
   fullscreen.leave();
   clipboard.reset();
@@ -141,12 +155,15 @@ function showTab(tab) {
   endDrag();
   popupNotice.show(tab);
   devtools.switched();
-  if (tab.home) home.show();
+  if (tabs.front.home) home.show();
   else home.hide();
-  $('address').blur();
+  if (!tab.popup) $('address').blur();
   if (ready) {
     tab.live = true;
-    send('activateTab', { id: tab.id });
+    // A pop-up and the page below it are seen at once.
+    const beside = tab.popup ? tabs.front : popups.open;
+    send('activateTab', { id: tab.id, popup: !!tab.popup, ...viewSize(tab),
+      beside: beside?.live && { id: beside.id, ...viewSize(beside) } });
     if (tab.pending && !tab.sent && !tab.home) {
       status('Loading…');
       tab.sent = true;
@@ -311,7 +328,7 @@ const askCookies = (url, remove) => new Promise((resolve) => {
   send('cookies', { id: lastCookieAsk, url, remove });
 });
 const devtools = createDevTools({
-  view: $('view'), send, tab: () => tabs.active, navigate,
+  pane: $('pane'), send, tab: () => tabs.active, navigate,
   reload: () => $('reload').onclick(),
   cookies: (url) => askCookies(url),
   deleteCookies: askCookies,
@@ -327,7 +344,14 @@ const tabs = createTabs({
   element: $('strip'), header: document.querySelector('header'), appleHost,
   onActivate: showTab,
   onClose: (tab) => send('closeTab', { id: tab.id }),
+  onRemove: () => popups.show(tabs.active, tabs.all),
 });
+const popups = createPopups({
+  view: $('view'), surface: canvas, pane: $('pane'), panel: $('popup-window'),
+  screen: popupScreen, front: () => tabs.front, activate: tabs.activate,
+  promote: tabs.promote, close: tabs.close,
+});
+let hasGpu = false;
 
 // The tab an engine's message is about. One that names none is about the front.
 const tabOf = (data) =>
@@ -361,8 +385,9 @@ const handlers = {
     focusPage();  // Escape ends it.
   },
   pageDragEffect: pageDrag.effect,
-  ready() {
+  ready({ gpu }) {
     ready = true;
+    hasGpu = gpu;
     // Before anything is loaded, so that a page finds what it is allowed.
     permissions.sync();
     status('Ready');
@@ -405,8 +430,10 @@ const handlers = {
     tab.forward = data.forward;
     if (tab === tabs.active) showToolbar();
   },
-  tabOpened({ tab, opener, foreground }) {
-    tabs.adopt({ id: tab, opener, foreground });
+  tabOpened({ tab, opener, foreground, popup, width, height }) {
+    // A window needs a canvas of its own, which only WebGPU draws to.
+    tabs.adopt({ id: tab, opener, foreground,
+                 popup: popup && hasGpu ? { width, height } : null });
   },
   // Stopped, or answered with a file or nothing: the page stays.
   navigationDropped({ tab }) {
@@ -457,6 +484,7 @@ const handlers = {
     send('dialogAnswer', { answer });
   },
   askPermission: (data) => permissions.ask(data),
+  icon: addIcon,
   devtools: ({ message }) => devtools.message(message),
   cookies({ id, cookies }) {
     cookieAsks.get(id)(cookies);
@@ -514,7 +542,10 @@ const handlers = {
   dragEffect({ id, effect }) {
     if (drag?.id === id) drag.effect = DROP_EFFECTS[effect] ?? 'none';
   },
-  frame: countFrame,
+  frame(data) {
+    if (data.popupDrawn) popups.drawn();
+    countFrame(data);
+  },
   fullscreen({ on }) { fullscreen.set(on); },
   console({ level, text }) {
     crashReport.note(level, text);
@@ -545,7 +576,7 @@ const settings = createSettings({
   setScale(value) {
     scale = value;
     localStorage.setItem(SCALE, scale);
-    send('resize', viewSize());
+    sendSizes();
   },
   setCompositor(on) { localStorage.setItem(COMPOSITOR, on ? 'on' : 'off'); },
   clearCookies() {
@@ -952,7 +983,9 @@ addEventListener('drop', (e) => {
   keyboard.focus();
 });
 
-new ResizeObserver(() => send('resize', viewSize())).observe($('view'));
+const resized = new ResizeObserver(sendSizes);
+resized.observe($('pane'));
+resized.observe(popupScreen);
 
 tabs.start(parameters.get('url'), watchForBadEnd());
 
@@ -965,8 +998,7 @@ navigator.storage?.persist?.().catch(() => {});
 
 const relay = await settings.findRelay();
 const { width, height } = viewSize();
-canvas.width = width;
-canvas.height = height;
+Object.assign(screen_, { width, height });
 // Who draws: the Worker, except where its frames would be copied. See
 // gpu-remote.js. #gpu=page and #gpu=worker choose for tests.
 const drawsHere = (parameters.get('gpu') ??
@@ -976,11 +1008,12 @@ const device = drawsHere && await openDevice(
     report, (text) => handlers.crash({ text })).catch(
     ({ message }) => void report(`WebGPU: ${message}`));
 const served = device && servePage(
-    device, canvas, (...message) => worker.postMessage(...message), report);
+    device, [screen_, popupScreen], (...message) => worker.postMessage(...message), report);
 if (served) handlers.gpu = served.receive;
-const offscreen = served ? null : canvas.transferControlToOffscreen();
+const offscreen = served ? [] : [screen_, popupScreen].map(
+    (one) => one.transferControlToOffscreen());
 worker.postMessage({
-  type: 'start', canvas: offscreen, gpu: served?.description, siteStorage, width, height, scale,
+  type: 'start', canvas: offscreen[0], popupCanvas: offscreen[1], gpu: served?.description, siteStorage, width, height, scale,
   relay, packed: isStatic, compositor, mediaTypes: media.playableTypes(),
   // For tests: how many of the engine's calls may nest. See calls.js.
   stack: Number(parameters.get('stack')) || undefined,
@@ -988,4 +1021,4 @@ worker.postMessage({
   fonts: ['./dist/fonts/Arimo.ttf', './dist/fonts/Arimo-Italic.ttf',
           './dist/fonts/Tinos.ttf', './dist/fonts/Cousine.ttf',
           './dist/fonts/NotoSansSC.ttf', './dist/fonts/NotoColorEmoji.ttf'],
-}, offscreen ? [offscreen] : []);
+}, offscreen);

@@ -6,6 +6,8 @@
 // visited, newest first. They are kept in this page's own localStorage, which
 // sites cannot read: theirs is the engine's.
 
+import { iconOf, onIcons } from './favicons.js';
+
 const KEY = 'manganese:visits';
 const BOOKMARKS = 'manganese:bookmarks';
 const MOST = 1000;  // Pages remembered.
@@ -34,8 +36,16 @@ const shortened = (url) => {
   return host(url) + (path === '/' ? '' : path);
 };
 
-// A letter on a color of the site's own.
+// The site's icon, or else a letter on a color of its own.
 export function badge(url, letter) {
+  const picture = iconOf(url);
+  if (picture) {
+    const image = make('img', 'badge icon');
+    image.src = picture;
+    image.alt = '';
+    image.draggable = false;
+    return image;
+  }
   const name = host(url);
   let hue = 0;
   for (const one of name) hue = (hue * 31 + one.codePointAt(0)) % 360;
@@ -181,6 +191,8 @@ export function createHome({ element, open }) {
   function draw() {
     element.replaceChildren(tiles(), ...recent());
   }
+
+  onIcons(() => { if (!element.hidden) draw(); });
 
   return {
     get isOpen() { return !element.hidden; },

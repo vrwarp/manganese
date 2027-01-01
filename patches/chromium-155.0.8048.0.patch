@@ -3959,10 +3959,21 @@ index 885ef9a..3f34505 100644
    state_ = State::kExitingFullscreen;
  }
 diff --git a/third_party/blink/renderer/core/frame/local_frame.cc b/third_party/blink/renderer/core/frame/local_frame.cc
-index 2353698..d404d16 100644
+index 2353698..0709129 100644
 --- a/third_party/blink/renderer/core/frame/local_frame.cc
 +++ b/third_party/blink/renderer/core/frame/local_frame.cc
-@@ -153,6 +153,9 @@
+@@ -30,6 +30,10 @@
+ 
+ #include "third_party/blink/renderer/core/frame/local_frame.h"
+ 
++#if defined(__EMSCRIPTEN__)
++#include "third_party/blink/renderer/core/frame/manganese_window_hook.h"
++#endif
++
+ #include <algorithm>
+ #include <cstdint>
+ #include <limits>
+@@ -153,6 +157,9 @@
  #include "third_party/blink/renderer/core/frame/frame_serializer.h"
  #include "third_party/blink/renderer/core/frame/local_dom_window.h"
  #include "third_party/blink/renderer/core/frame/local_frame_client.h"
@@ -3972,7 +3983,7 @@ index 2353698..d404d16 100644
  #include "third_party/blink/renderer/core/frame/local_frame_mojo_handler.h"
  #include "third_party/blink/renderer/core/frame/local_frame_view.h"
  #include "third_party/blink/renderer/core/frame/page_scale_constraints_set.h"
-@@ -272,6 +275,16 @@
+@@ -272,6 +279,16 @@
  
  namespace blink {
  
@@ -3989,7 +4000,21 @@ index 2353698..d404d16 100644
  namespace {
  
  // Max size in bytes of the Vector used in ForceSynchronousDocumentInstall to
-@@ -4072,6 +4085,13 @@ void LocalFrame::DownloadURL(
+@@ -3606,6 +3623,13 @@ void LocalFrame::UpdateFaviconURL(mojom::blink::FaviconUpdateReason reason) {
+     return;
+   }
+ 
++#if defined(__EMSCRIPTEN__)
++  if (GetManganeseWindowHooks().icons) {
++    GetManganeseWindowHooks().icons(this, icon_urls);
++    return;
++  }
++#endif
++
+   Vector<mojom::blink::FaviconURLPtr> urls;
+   urls.reserve(icon_urls.size());
+   for (const auto& icon_url : icon_urls) {
+@@ -4072,6 +4096,13 @@ void LocalFrame::DownloadURL(
      return;
    }
  
@@ -4198,10 +4223,10 @@ index 0000000..dd426a0
 +#endif  // THIRD_PARTY_BLINK_RENDERER_CORE_FRAME_MANGANESE_HISTORY_HOOK_H_
 diff --git b/third_party/blink/renderer/core/frame/manganese_window_hook.h b/third_party/blink/renderer/core/frame/manganese_window_hook.h
 new file mode 100644
-index 0000000..735fcf4
+index 0000000..ed9ee72
 --- /dev/null
 +++ b/third_party/blink/renderer/core/frame/manganese_window_hook.h
-@@ -0,0 +1,39 @@
+@@ -0,0 +1,43 @@
 +// Copyright 2027 The Manganese Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -4210,7 +4235,9 @@ index 0000000..735fcf4
 +#define THIRD_PARTY_BLINK_RENDERER_CORE_FRAME_MANGANESE_WINDOW_HOOK_H_
 +
 +#include "third_party/blink/renderer/core/core_export.h"
++#include "third_party/blink/renderer/core/dom/icon_url.h"
 +#include "third_party/blink/renderer/platform/wtf/text/wtf_string.h"
++#include "third_party/blink/renderer/platform/wtf/vector.h"
 +
 +namespace blink {
 +
@@ -4233,6 +4260,8 @@ index 0000000..735fcf4
 +                   const char* kind,
 +                   const String& message,
 +                   const String& initial) = nullptr;
++  // The icons of a page that has loaded, or changed them.
++  void (*icons)(LocalFrame*, const Vector<IconURL>&) = nullptr;
 +};
 +
 +CORE_EXPORT void SetManganeseWindowHooks(const ManganeseWindowHooks& hooks);
