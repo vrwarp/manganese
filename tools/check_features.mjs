@@ -337,6 +337,74 @@ const checks = {
     return app;
   },
 
+  // A long script whose layouts would fill the memory: what they leave has to go
+  // while it runs, and nothing else. See v8/include/manganese-heap.h.
+  async garbage(name) {
+    const app = await App.open(name, { '/': `<div id=r></div>${READY}<script>
+      r.innerHTML = Array.from({ length: 2000 }, (_, i) =>
+          '<p class=a>row ' + i + ' of <b>some</b> text</p>').join('');
+      let width = 300;
+      const fill = (count) => {
+        for (let i = 0; i < count; ++i) {
+          r.style.width = (width = width % 400 + 101) + 'px';
+          r.offsetHeight;
+        }
+      };
+      const need = (ok, what) => { if (!ok) throw new Error('lost ' + what); };
+      const make = (text) => {
+        const element = document.createElement('i');
+        element.append(text, document.createElement('u'));
+        element.addEventListener('ask', (event) => event.detail.push(text));
+        return element;
+      };
+      const whole = (element, text) => {
+        const detail = [];
+        element.dispatchEvent(new CustomEvent('ask', { detail }));
+        return detail[0] === text && element.firstChild.data === text &&
+            element.lastChild.localName === 'u';
+      };
+      setTimeout(() => {
+        try {
+          // Made before the script's collections, and between them.
+          const old = make('old'), kept = [];
+          for (let i = 0; i < 25; ++i) {
+            kept.push(make('new ' + i));
+            fill(4);
+            need(whole(old, 'old'), 'an old element');
+            kept.forEach((one, k) => need(whole(one, 'new ' + k), 'element ' + k));
+          }
+          console.log('T kept what it holds');
+          // With Blink's own frames below the script that collects.
+          for (let i = 0; i < 6; ++i) {
+            const target = make('target');
+            target.addEventListener('deep', (event) => {
+              fill(8);
+              event.preventDefault();
+              need(event.target === target && event.detail.n === i, 'an event');
+            });
+            need(!target.dispatchEvent(new CustomEvent('deep',
+                { cancelable: true, detail: { n: i } })), 'a canceled event');
+            need(whole(target, 'target'), 'a target');
+          }
+          let seen = 0;
+          document.querySelectorAll('p:nth-child(-n+12)').forEach((row, i) => {
+            fill(6);
+            need(row.textContent === 'row ' + i + ' of some text', 'a row');
+            ++seen;
+          });
+          need(seen === 12 && r.querySelectorAll('p.a b').length === 2000, 'rows');
+          console.log('T kept what Blink holds');
+        } catch (error) {
+          console.log('T ' + error.message);
+        }
+      }, 500);</script>` });
+    await app.until('a minute of layouts', () =>
+        app.said.some((line) => /kept what Blink|lost/.test(line)), 100000);
+    equal(app.said.filter((line) => /kept|lost/.test(line)),
+          ['kept what it holds', 'kept what Blink holds'], 'said');
+    return app;
+  },
+
   // img.decode(), which the compositor does apart from drawing.
   // A second window has tabs of its own, and leaves those of the first alone.
   // By Control, which is what Apple's systems let through too.

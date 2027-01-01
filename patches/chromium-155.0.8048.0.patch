@@ -6836,6 +6836,46 @@ index e8e93da..bf7961d 100644
 +#endif  // defined(__EMSCRIPTEN__)
 +
  }  // namespace blink
+diff --git a/third_party/blink/renderer/platform/wtf/atomic_operations.h b/third_party/blink/renderer/platform/wtf/atomic_operations.h
+index cb0553d..bdff6ac 100644
+--- a/third_party/blink/renderer/platform/wtf/atomic_operations.h
++++ b/third_party/blink/renderer/platform/wtf/atomic_operations.h
+@@ -16,6 +16,27 @@
+ 
+ namespace blink {
+ 
++#if defined(__EMSCRIPTEN__)
++// These are for a garbage collector that marks on other threads meanwhile. Here
++// it does not (see ThreadState). WebAssembly has only sequentially consistent
++// atomics, which made layout a tenth slower.
++template <typename T>
++struct NotAtomic {
++  T value;
++  ALWAYS_INLINE T load(std::memory_order) const { return value; }
++  ALWAYS_INLINE void store(T other, std::memory_order) { value = other; }
++};
++
++template <typename T>
++ALWAYS_INLINE NotAtomic<T>* AsAtomicPtr(T* t) {
++  return reinterpret_cast<NotAtomic<T>*>(t);
++}
++
++template <typename T>
++ALWAYS_INLINE const NotAtomic<T>* AsAtomicPtr(const T* t) {
++  return reinterpret_cast<const NotAtomic<T>*>(t);
++}
++#else
+ // TOOD(omerkatz): Replace these casts with std::atomic_ref (C++20) once it
+ // becomes available.
+ template <typename T>
+@@ -27,6 +48,7 @@ template <typename T>
+ ALWAYS_INLINE const std::atomic<T>* AsAtomicPtr(const T* t) {
+   return reinterpret_cast<const std::atomic<T>*>(t);
+ }
++#endif
+ 
+ // Copies |bytes| bytes from |from| to |to| using atomic reads. Assumes |to|
+ // and |from| are size_t-aligned (or halfword-aligned for 64-bit platforms) and
 diff --git a/third_party/blink/renderer/platform/wtf/stack_util.cc b/third_party/blink/renderer/platform/wtf/stack_util.cc
 index 9dcb122..7e339cf 100644
 --- a/third_party/blink/renderer/platform/wtf/stack_util.cc
@@ -12318,6 +12358,167 @@ index dd60682..71706a2 100644
  
  # Protobuf targets, used only when building outside of chromium.
  
+diff --git a/v8/include/cppgc/allocation.h b/v8/include/cppgc/allocation.h
+index 6381980..d6cafe8 100644
+--- a/v8/include/cppgc/allocation.h
++++ b/v8/include/cppgc/allocation.h
+@@ -54,6 +54,12 @@ class MakeGarbageCollectedTraitInternal {
+ 
+   static inline void MarkObjectAsFullyConstructed(const void* payload) {
+     // See api_constants for an explanation of the constants.
++#if defined(__EMSCRIPTEN__)
++    *const_cast<uint16_t*>(reinterpret_cast<const uint16_t*>(
++        reinterpret_cast<const uint8_t*>(payload) -
++        api_constants::kFullyConstructedBitFieldOffsetFromPayload)) |=
++        api_constants::kFullyConstructedBitMask;
++#else
+     std::atomic_ref<uint16_t> atomic_mutable_bitfield(
+         *const_cast<uint16_t*>(reinterpret_cast<const uint16_t*>(
+             reinterpret_cast<const uint8_t*>(payload) -
+@@ -65,6 +71,7 @@ class MakeGarbageCollectedTraitInternal {
+     uint16_t value = atomic_mutable_bitfield.load(std::memory_order_relaxed);
+     value |= api_constants::kFullyConstructedBitMask;
+     atomic_mutable_bitfield.store(value, std::memory_order_release);
++#endif
+   }
+ 
+   // Dispatch based on compile-time information.
+diff --git a/v8/include/cppgc/internal/atomic-entry-flag.h b/v8/include/cppgc/internal/atomic-entry-flag.h
+index 5a7d3b8..bc5de9f 100644
+--- a/v8/include/cppgc/internal/atomic-entry-flag.h
++++ b/v8/include/cppgc/internal/atomic-entry-flag.h
+@@ -28,6 +28,15 @@ namespace internal {
+ // number of exits as entries.
+ class AtomicEntryFlag final {
+  public:
++#if defined(__EMSCRIPTEN__)
++  // Asked with each write barrier, and only by the one thread with such a heap.
++  void Enter() { ++entries_; }
++  void Exit() { --entries_; }
++  bool MightBeEntered() const { return entries_ != 0; }
++
++ private:
++  int entries_ = 0;
++#else
+   void Enter() { entries_.fetch_add(1, std::memory_order_relaxed); }
+   void Exit() { entries_.fetch_sub(1, std::memory_order_relaxed); }
+ 
+@@ -40,6 +49,7 @@ class AtomicEntryFlag final {
+ 
+  private:
+   std::atomic_int entries_{0};
++#endif
+ };
+ 
+ }  // namespace internal
+diff --git a/v8/include/cppgc/internal/member-storage.h b/v8/include/cppgc/internal/member-storage.h
+index f862740..129198a 100644
+--- a/v8/include/cppgc/internal/member-storage.h
++++ b/v8/include/cppgc/internal/member-storage.h
+@@ -241,14 +241,22 @@ class V8_TRIVIAL_ABI RawPointer final {
+ 
+   V8_INLINE const void* Load() const { return ptr_; }
+   V8_INLINE const void* LoadAtomic() const {
++#if defined(__EMSCRIPTEN__)
++    return ptr_;  // See AsAtomicPtr() in Blink's atomic_operations.h.
++#else
+     return reinterpret_cast<const std::atomic<const void*>&>(ptr_).load(
+         std::memory_order_relaxed);
++#endif
+   }
+ 
+   V8_INLINE void Store(const void* ptr) { ptr_ = ptr; }
+   V8_INLINE void StoreAtomic(const void* ptr) {
++#if defined(__EMSCRIPTEN__)
++    ptr_ = ptr;
++#else
+     reinterpret_cast<std::atomic<const void*>&>(ptr_).store(
+         ptr, std::memory_order_relaxed);
++#endif
+   }
+ 
+   V8_INLINE void Clear() { ptr_ = nullptr; }
+diff --git a/v8/include/cppgc/member.h b/v8/include/cppgc/member.h
+index c028bcd..ce7b641 100644
+--- a/v8/include/cppgc/member.h
++++ b/v8/include/cppgc/member.h
+@@ -58,8 +58,12 @@ class V8_TRIVIAL_ABI MemberBase {
+ 
+   V8_INLINE RawStorage GetRawStorage() const { return raw_; }
+   V8_INLINE void SetRawStorageAtomic(RawStorage other) {
++#if defined(__EMSCRIPTEN__)
++    raw_ = other;
++#else
+     reinterpret_cast<std::atomic<RawStorage>&>(raw_).store(
+         other, std::memory_order_relaxed);
++#endif
+   }
+ 
+   V8_INLINE bool IsCleared() const { return raw_.IsCleared(); }
+diff --git b/v8/include/manganese-heap.h b/v8/include/manganese-heap.h
+new file mode 100644
+index 0000000..19f7f2d
+--- /dev/null
++++ b/v8/include/manganese-heap.h
+@@ -0,0 +1,58 @@
++// Copyright 2027 The Manganese Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++// When the C++ heap, which has Blink's objects, is collected. V8 does that
++// wherever an allocation finds the heap grown, and looks for pointers on the
++// stack. WebAssembly keeps them where no scan finds them, so there are only two
++// places here:
++//
++// - Between tasks, where the stack is empty: the embedder asks for it if
++//   manganese_collect_wanted.
++// - Where a script calls into Blink, since a long one may fill the memory on its
++//   own. The frames below that script may hold any object there was when it was
++//   entered, but none that is newer. So the first such call after the heap has
++//   grown remembers all objects, and later ones collect, with those as roots.
++//   Frames above it belong to V8, which knows its own references.
++
++#ifndef INCLUDE_MANGANESE_HEAP_H_
++#define INCLUDE_MANGANESE_HEAP_H_
++
++#if defined(__EMSCRIPTEN__)
++
++#include <stdint.h>
++
++// The heap has grown enough to be worth it.
++extern bool manganese_collect_wanted;
++// Called by a script's call into the embedder, if so.
++void manganese_collect_from_call();
++
++namespace manganese {
++
++// For as long as a script runs that C++ has entered.
++class ScriptEntry {
++ public:
++  ScriptEntry() : outer_(innermost) {
++    innermost = ++count;
++    if (!outer_) outermost = innermost;
++  }
++  ScriptEntry(const ScriptEntry&) = delete;
++  ScriptEntry& operator=(const ScriptEntry&) = delete;
++  ~ScriptEntry() { innermost = outer_; }
++
++  static inline uint64_t count = 0;
++  static inline uint64_t innermost = 0;  // Zero if none runs.
++  static inline uint64_t outermost = 0;
++
++ private:
++  const uint64_t outer_;
++};
++
++// Whether the collection that runs takes remembered objects for roots.
++inline bool keep_remembered_objects = false;
++
++}  // namespace manganese
++
++#endif
++
++#endif  // INCLUDE_MANGANESE_HEAP_H_
 diff --git b/v8/include/manganese-stack.h b/v8/include/manganese-stack.h
 new file mode 100644
 index 0000000..80eda3e
@@ -13114,15 +13315,16 @@ index 67cfca8..5a4c265 100644
                                          compilation_details);
  
 diff --git a/v8/src/execution/arm/simulator-arm.cc b/v8/src/execution/arm/simulator-arm.cc
-index 2ca9199..27fe32b 100644
+index 2ca9199..3052b77 100644
 --- a/v8/src/execution/arm/simulator-arm.cc
 +++ b/v8/src/execution/arm/simulator-arm.cc
-@@ -4,10 +4,16 @@
+@@ -4,10 +4,17 @@
  
  #include "src/execution/arm/simulator-arm.h"
  
 +#include <optional>
 +
++#include "include/manganese-heap.h"
 +#include "include/manganese-timing.h"
 +
  #include "src/base/logging.h"
@@ -13134,7 +13336,7 @@ index 2ca9199..27fe32b 100644
  #include <stdarg.h>
  #include <stdlib.h>
  
-@@ -1714,6 +1720,172 @@ using SimulatorRuntimeDirectGetterCall = int32_t (*)(int32_t arg0,
+@@ -1714,6 +1721,172 @@ using SimulatorRuntimeDirectGetterCall = int32_t (*)(int32_t arg0,
  using SimulatorRuntimeDirectSetterCall = int32_t (*)(int32_t arg0, int32_t arg1,
                                                       int32_t arg2);
  
@@ -13307,7 +13509,7 @@ index 2ca9199..27fe32b 100644
  // Separate for fine-grained UBSan blocklisting. Casting any given C++
  // function to {SimulatorRuntimeCall} is undefined behavior; but since
  // the target function can indeed be any function that's exposed via
-@@ -1725,11 +1897,18 @@ int64_t UnsafeGenericFunctionCall(intptr_t function, int32_t arg0, int32_t arg1,
+@@ -1725,11 +1898,18 @@ int64_t UnsafeGenericFunctionCall(intptr_t function, int32_t arg0, int32_t arg1,
                                    int32_t arg11, int32_t arg12, int32_t arg13,
                                    int32_t arg14, int32_t arg15, int32_t arg16,
                                    int32_t arg17, int32_t arg18, int32_t arg19) {
@@ -13326,7 +13528,7 @@ index 2ca9199..27fe32b 100644
  }
  
  // Software interrupt instructions are used by the simulator to call into the
-@@ -1738,6 +1917,14 @@ void Simulator::SoftwareInterrupt(Instruction* instr) {
+@@ -1738,6 +1918,14 @@ void Simulator::SoftwareInterrupt(Instruction* instr) {
    int svc = instr->SvcValue();
    switch (svc) {
      case kCallRtRedirected: {
@@ -13341,7 +13543,7 @@ index 2ca9199..27fe32b 100644
        // Check if stack is aligned. Error if not aligned is reported below to
        // include information on the function called.
        bool stack_aligned =
-@@ -1819,9 +2006,15 @@ void Simulator::SoftwareInterrupt(Instruction* instr) {
+@@ -1819,9 +2007,15 @@ void Simulator::SoftwareInterrupt(Instruction* instr) {
          CHECK(stack_aligned);
          switch (redirection->type()) {
            case ExternalReference::BUILTIN_COMPARE_CALL: {
@@ -13357,11 +13559,24 @@ index 2ca9199..27fe32b 100644
  #ifdef DEBUG
              TrashCallerSaveRegisters();
  #endif
-@@ -1937,9 +2130,14 @@ void Simulator::SoftwareInterrupt(Instruction* instr) {
+@@ -1919,6 +2113,9 @@ void Simulator::SoftwareInterrupt(Instruction* instr) {
+           PrintF("\n");
+         }
+         CHECK(stack_aligned);
++        if (manganese_collect_wanted) [[unlikely]] {
++          manganese_collect_from_call();
++        }
+         SimulatorRuntimeDirectApiCall target =
+             reinterpret_cast<SimulatorRuntimeDirectApiCall>(external);
+         target(arg0);
+@@ -1937,9 +2134,17 @@ void Simulator::SoftwareInterrupt(Instruction* instr) {
            PrintF("\n");
          }
          CHECK(stack_aligned);
 +#if V8_HOST_ARCH_WASM32
++        if (manganese_collect_wanted) [[unlikely]] {
++          manganese_collect_from_call();
++        }
 +        const int32_t args[20] = {arg0, arg1};
 +        int32_t iresult = static_cast<int32_t>(CallHostFunction(external, args));
 +#else
@@ -13372,7 +13587,7 @@ index 2ca9199..27fe32b 100644
  #ifdef DEBUG
          TrashCallerSaveRegisters();
  #endif
-@@ -1961,9 +2159,14 @@ void Simulator::SoftwareInterrupt(Instruction* instr) {
+@@ -1961,9 +2166,14 @@ void Simulator::SoftwareInterrupt(Instruction* instr) {
            PrintF("\n");
          }
          CHECK(stack_aligned);
@@ -13387,7 +13602,7 @@ index 2ca9199..27fe32b 100644
  #ifdef DEBUG
          TrashCallerSaveRegisters();
  #endif
-@@ -6245,9 +6448,11 @@ void Simulator::DecodeSpecialCondition(Instruction* instr) {
+@@ -6245,9 +6455,11 @@ void Simulator::DecodeSpecialCondition(Instruction* instr) {
  
  // Executes the current instruction.
  void Simulator::InstructionDecode(Instruction* instr) {
@@ -13399,7 +13614,7 @@ index 2ca9199..27fe32b 100644
    pc_modified_ = false;
    if (InstructionTracingEnabled()) {
      disasm::NameConverter converter;
-@@ -6301,7 +6506,333 @@ void Simulator::InstructionDecode(Instruction* instr) {
+@@ -6301,7 +6513,333 @@ void Simulator::InstructionDecode(Instruction* instr) {
    }
  }
  
@@ -13733,6 +13948,14 @@ index 2ca9199..27fe32b 100644
    // Get the PC to simulate. Cannot use the accessor here as we need the
    // raw PC value and not the one used as input to arithmetic instructions.
    int program_counter = get_pc();
+@@ -6333,6 +6871,7 @@ void Simulator::Execute() {
+ }
+ 
+ void Simulator::CallInternal(Address entry) {
++  ::manganese::ScriptEntry script_entry;
+   // Adjust JS-based stack limit to C-based stack limit.
+   isolate_->stack_guard()->AdjustStackLimitForSimulator();
+ 
 diff --git a/v8/src/execution/arm/simulator-arm.h b/v8/src/execution/arm/simulator-arm.h
 index 553f302..ff71a95 100644
 --- a/v8/src/execution/arm/simulator-arm.h
@@ -13851,14 +14074,122 @@ index 0000000..9a2d633
 +}
 +
 +}  // namespace heap::base
+diff --git a/v8/src/heap/cppgc-internal/heap-object-header.h b/v8/src/heap/cppgc-internal/heap-object-header.h
+index 33e26d1..87d4fc6 100644
+--- a/v8/src/heap/cppgc-internal/heap-object-header.h
++++ b/v8/src/heap/cppgc-internal/heap-object-header.h
+@@ -104,6 +104,12 @@ class HeapObjectHeader {
+   bool IsFree() const;
+ 
+   inline bool IsFinalizable() const;
++#if defined(__EMSCRIPTEN__)
++  // See include/manganese-heap.h. An object that is made later in the same place
++  // is not remembered.
++  void Remember() { encoded_high_ |= RememberedField::encode(true); }
++  bool IsRemembered() const { return RememberedField::decode(encoded_high_); }
++#endif
+   void Finalize();
+ 
+ #if defined(CPPGC_CAGED_HEAP)
+@@ -129,6 +135,9 @@ class HeapObjectHeader {
+   using GCInfoIndexField = v8::base::BitField16<GCInfoIndex, 0, 14>;
+   using UnusedField1 = GCInfoIndexField::Next<bool, 1>;
+   using FullyConstructedField = UnusedField1::Next<bool, 1>;
++#if defined(__EMSCRIPTEN__)
++  using RememberedField = UnusedField1;
++#endif
+   // Used in |encoded_low_|.
+   using MarkBitField = v8::base::BitField16<bool, 0, 1>;
+   using SizeField =
+diff --git a/v8/src/heap/cppgc-internal/marker.cc b/v8/src/heap/cppgc-internal/marker.cc
+index 827a2e4..e446d4e 100644
+--- a/v8/src/heap/cppgc-internal/marker.cc
++++ b/v8/src/heap/cppgc-internal/marker.cc
+@@ -4,6 +4,7 @@
+ 
+ #include "src/heap/cppgc-internal/marker.h"
+ 
++#include "include/manganese-heap.h"
+ #include <cstddef>
+ #include <cstdint>
+ #include <memory>
+@@ -488,6 +489,27 @@ void MarkerBase::ProcessWeakness() {
+   DCHECK(marking_worklists_.marking_worklist()->IsEmpty());
+ }
+ 
++#if defined(__EMSCRIPTEN__)
++namespace {
++class RememberedObjectsVisitor final
++    : public HeapVisitor<RememberedObjectsVisitor> {
++  friend class HeapVisitor<RememberedObjectsVisitor>;
++
++ public:
++  explicit RememberedObjectsVisitor(MutatorMarkingState& state)
++      : state_(state) {}
++
++ private:
++  bool VisitHeapObjectHeader(HeapObjectHeader& header) {
++    if (!header.IsFree() && header.IsRemembered()) state_.MarkAndPush(header);
++    return true;
++  }
++
++  MutatorMarkingState& state_;
++};
++}  // namespace
++#endif
++
+ void MarkerBase::VisitLocalRoots(StackState stack_state) {
+   StatsCollector::EnabledScope stats_scope(heap().stats_collector(),
+                                            StatsCollector::kMarkVisitRoots);
+@@ -503,6 +525,12 @@ void MarkerBase::VisitLocalRoots(StackState stack_state) {
+     heap().GetStrongPersistentRegion().Iterate(root_marking_visitor);
+   }
+ 
++#if defined(__EMSCRIPTEN__)
++  if (::manganese::keep_remembered_objects) {
++    RememberedObjectsVisitor(mutator_marking_state_).Traverse(heap().raw_heap());
++  }
++#endif
++
+   if (stack_state != StackState::kNoHeapPointers) {
+     StatsCollector::DisabledScope stack_stats_scope(
+         heap().stats_collector(), StatsCollector::kMarkVisitStack);
 diff --git a/v8/src/heap/cppgc-js/cpp-heap.cc b/v8/src/heap/cppgc-js/cpp-heap.cc
-index 120bcce..859873d 100644
+index 120bcce..1a8a6c1 100644
 --- a/v8/src/heap/cppgc-js/cpp-heap.cc
 +++ b/v8/src/heap/cppgc-js/cpp-heap.cc
-@@ -56,6 +56,15 @@
+@@ -4,6 +4,7 @@
+ 
+ #include "src/heap/cppgc-js/cpp-heap.h"
+ 
++#include "include/manganese-heap.h"
+ #include <cstdint>
+ #include <memory>
+ #include <numeric>
+@@ -31,6 +32,7 @@
+ #include "src/heap/cppgc-internal/marking-state.h"
+ #include "src/heap/cppgc-internal/marking-visitor.h"
+ #include "src/heap/cppgc-internal/metric-recorder.h"
++#include "src/heap/cppgc-internal/heap-visitor.h"
+ #include "src/heap/cppgc-internal/object-allocator.h"
+ #include "src/heap/cppgc-internal/page-memory.h"
+ #include "src/heap/cppgc-internal/platform.h"
+@@ -56,6 +58,27 @@
  #include "src/init/v8.h"
  #include "src/profiler/heap-profiler.h"
  
++#if defined(__EMSCRIPTEN__)
++// See include/manganese-heap.h.
++bool manganese_collect_wanted = false;
++
++namespace {
++// Of the one heap there is: what had been allocated at the last collection, and
++// the last script that had been entered when all objects were remembered.
++uint64_t allocated_at_collection = 0;
++uint64_t remembered_at = 0;
++
++}  // namespace
++#endif
 +#if V8_HOST_ARCH_WASM32
 +// For the embedder, which collects this heap between tasks: bytes allocated
 +// since it last was, and what was in use then.
@@ -13871,10 +14202,14 @@ index 120bcce..859873d 100644
  namespace v8 {
  
  namespace internal {
-@@ -1004,6 +1013,10 @@ void CppHeap::FinishMarkingAndProcessWeakness() {
+@@ -1004,6 +1027,14 @@ void CppHeap::FinishMarkingAndProcessWeakness() {
      // Force a check next time increased memory is reported. This allows for
      // setting limits close to actual heap sizes.
      allocated_size_limit_for_check_ = 0;
++#if defined(__EMSCRIPTEN__)
++    allocated_at_collection = allocated_size_;
++    manganese_collect_wanted = false;
++#endif
 +#if V8_HOST_ARCH_WASM32
 +    manganese_cpp_heap_allocated = 0;
 +    manganese_cpp_heap_marked = used_size_;
@@ -13882,7 +14217,63 @@ index 120bcce..859873d 100644
  
      RecordEmbedderMarkingSpeed(isolate_->heap()->tracer(),
                                 stats_collector_->marking_time(), used_size_);
-@@ -1095,6 +1108,9 @@ void CppHeap::ReportBufferedAllocationSizeIfPossible() {
+@@ -1072,6 +1103,55 @@ void CppHeap::AllocatedObjectSizeDecreased(size_t bytes) {
+   ReportBufferedAllocationSizeIfPossible();
+ }
+ 
++#if defined(__EMSCRIPTEN__)
++namespace {
++
++uint64_t Growth(const CppHeap& heap) {
++  return heap.allocated_size() - allocated_at_collection;
++}
++uint64_t EnoughGrowth(const CppHeap& heap) {
++  constexpr uint64_t kLeast = 64 * 1024 * 1024;
++  return std::max<uint64_t>(kLeast, heap.used_size() / 2);
++}
++
++class Remember final : public cppgc::internal::HeapVisitor<Remember> {
++  friend class cppgc::internal::HeapVisitor<Remember>;
++
++ private:
++  bool VisitHeapObjectHeader(cppgc::internal::HeapObjectHeader& header) {
++    if (!header.IsFree()) header.Remember();
++    return true;
++  }
++};
++
++}  // namespace
++
++void CppHeap::CollectFromCall() {
++  using ::manganese::ScriptEntry;
++  if (!IsGCAllowed() || IsGCForbidden() || in_atomic_pause_) return;
++  if (remembered_at && ScriptEntry::innermost <= remembered_at) {
++    ::manganese::keep_remembered_objects = true;
++    isolate_->heap()->CollectAllGarbage(
++        GCFlag::kNoFlags, GarbageCollectionReason::kGlobalAllocationLimit);
++    ::manganese::keep_remembered_objects = false;
++    return;
++  }
++  // Frames between here and the script that ran back then may hold newer
++  // objects. A call from that script itself may follow.
++  if (remembered_at && ScriptEntry::outermost <= remembered_at &&
++      Growth(*this) < 2 * EnoughGrowth(*this)) {
++    return;
++  }
++  FinishSweepingIfRunning();
++  object_allocator().ResetLinearAllocationBuffers();
++  Remember().Traverse(raw_heap());
++  remembered_at = ScriptEntry::count;
++  // Newer ones have yet to be made.
++  allocated_at_collection = allocated_size_;
++  manganese_collect_wanted = false;
++}
++#endif
++
+ void CppHeap::ReportBufferedAllocationSizeIfPossible() {
+   // Reporting memory to V8 may trigger GC.
+   if (!IsGCAllowed()) {
+@@ -1095,6 +1175,9 @@ void CppHeap::ReportBufferedAllocationSizeIfPossible() {
      used_size_.fetch_add(static_cast<size_t>(bytes_to_report),
                           std::memory_order_relaxed);
      allocated_size_ += bytes_to_report;
@@ -13892,19 +14283,68 @@ index 120bcce..859873d 100644
  
      Heap* heap = isolate_->heap();
      if (allocated_size_ > allocated_size_limit_for_check_) {
+@@ -1111,6 +1194,12 @@ void CppHeap::ReportBufferedAllocationSizeIfPossible() {
+             heap->incremental_marking()->AdvanceOnAllocation();
+           }
+         }
++#if defined(__EMSCRIPTEN__)
++      } else {
++        // A collection from here would leave this heap out.
++        manganese_collect_wanted |= Growth(*this) > EnoughGrowth(*this);
++      }
++#else
+       } else if (heap->deserialization_complete()) {
+         if (heap->GlobalSpaceAvailable() == 0 ||
+             heap->OldGenerationSpaceAvailable() == 0) {
+@@ -1120,6 +1209,7 @@ void CppHeap::ReportBufferedAllocationSizeIfPossible() {
+                              : GarbageCollectionReason::kGlobalAllocationLimit);
+         }
+       }
++#endif
+       allocated_size_limit_for_check_ =
+           allocated_size_ + kIncrementalMarkingCheckInterval;
+     }
+@@ -1418,3 +1508,12 @@ bool CppHeap::CurrentThreadIsHeapThread() const {
+ 
+ }  // namespace internal
+ }  // namespace v8
++
++#if defined(__EMSCRIPTEN__)
++void manganese_collect_from_call() {
++  v8::internal::Isolate* isolate = v8::internal::Isolate::Current();
++  if (auto* heap = v8::internal::CppHeap::From(isolate->heap()->cpp_heap())) {
++    heap->CollectFromCall();
++  }
++}
++#endif
+diff --git a/v8/src/heap/cppgc-js/cpp-heap.h b/v8/src/heap/cppgc-js/cpp-heap.h
+index 106894d..3a9ed4e 100644
+--- a/v8/src/heap/cppgc-js/cpp-heap.h
++++ b/v8/src/heap/cppgc-js/cpp-heap.h
+@@ -179,6 +179,9 @@ class V8_EXPORT_PRIVATE CppHeap final
+     return used_size_.load(std::memory_order_relaxed);
+   }
+   uint64_t allocated_size() const { return allocated_size_; }
++#if defined(__EMSCRIPTEN__)
++  void CollectFromCall();  // See include/manganese-heap.h.
++#endif
+ 
+   ::heap::base::Stack* stack() final;
+ 
 diff --git a/v8/src/heap/heap.cc b/v8/src/heap/heap.cc
-index d67b693..139bfaa 100644
+index d67b693..4aecdb2 100644
 --- a/v8/src/heap/heap.cc
 +++ b/v8/src/heap/heap.cc
-@@ -3,6 +3,7 @@
+@@ -3,6 +3,8 @@
  // found in the LICENSE file.
  
  #include "src/heap/heap.h"
++#include "include/manganese-heap.h"
 +#include "include/manganese-timing.h"
  
  #include <algorithm>
  #include <atomic>
-@@ -1436,6 +1437,7 @@ void Heap::CollectGarbage(
+@@ -1436,6 +1438,7 @@ void Heap::CollectGarbage(
      const v8::GCCallbackFlags gc_callback_flags,
      PerformHeapLimitCheck perform_heap_limit_check,
      PerformIneffectiveMarkCompactCheck check_ineffective_mark_compact) {
@@ -13912,7 +14352,7 @@ index d67b693..139bfaa 100644
    CHECK(isolate_->IsOnCentralStack());
    // Any handles that are created during GC (eg during API callbacks)
    // should be in a fresh handle scope that is torn down before the GC
-@@ -1515,6 +1517,19 @@ void Heap::CollectGarbage(
+@@ -1515,6 +1518,19 @@ void Heap::CollectGarbage(
    //
    // TODO(chromium:1056170): Consider adding a component that keeps track
    // of relevant GC stack regions where interesting pointers can be found.
@@ -13921,10 +14361,10 @@ index d67b693..139bfaa 100644
 +  // C++ heap can only be collected when no frame holds a pointer into it. A
 +  // full collection that starts anywhere else leaves it out: with no C++ heap
 +  // attached, everything C++ refers to is a root and nothing on that side is
-+  // swept. The embedder collects both heaps between tasks.
++  // swept. See include/manganese-heap.h for when both are.
 +  v8::CppHeap* detached_cpp_heap = nullptr;
 +  if (collector == GarbageCollector::MARK_COMPACTOR && cpp_heap_ &&
-+      IsGCWithMainThreadStack()) {
++      IsGCWithMainThreadStack() && !::manganese::keep_remembered_objects) {
 +    CppHeap::From(cpp_heap_)->FinishSweepingIfRunning();
 +    detached_cpp_heap = std::exchange(cpp_heap_, nullptr);
 +  }
@@ -13932,7 +14372,7 @@ index d67b693..139bfaa 100644
    stack().SetMarkerIfNeededAndCallback([this, collector, gc_reason,
                                          collector_reason, gc_callback_flags]() {
      DisallowGarbageCollection no_gc_during_gc;
-@@ -1596,6 +1611,9 @@ void Heap::CollectGarbage(
+@@ -1596,6 +1612,9 @@ void Heap::CollectGarbage(
      }
      RecomputeLimits(collector);
    });
@@ -13942,7 +14382,7 @@ index d67b693..139bfaa 100644
  
    if (IsLoadingInitialized() && !IsLoading()) {
      NotifyLoadingEnded(LeaveHeapState::kReachedTimeout);
-@@ -5343,6 +5361,13 @@ size_t Heap::YoungGenerationConsumedBytes() const {
+@@ -5343,6 +5362,13 @@ size_t Heap::YoungGenerationConsumedBytes() const {
  }
  
  size_t Heap::EmbedderSizeOfObjects() const {
