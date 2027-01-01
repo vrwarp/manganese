@@ -166,12 +166,24 @@ class Engine final {
   // to the canvas through WebGPU, or else the address of its pixels.
   static constexpr uintptr_t kNoFrame = 0;
   static constexpr uintptr_t kPresented = 1;
-  uintptr_t Frame() {
+  // Through the compositor, one was begun and will be presented later, if it
+  // changes anything. Then call this with `begin` only when it is time for the
+  // next: a page may ask for frames in which nothing is drawn.
+  static constexpr uintptr_t kBegun = 2;
+  uintptr_t Frame(bool begin) {
     if (composited_) {
-      // One may have been finished by a timer since the last call.
-      BeginCompositorFrame();
-      Tick();
-      return TakeCompositorFrameDrawn() ? kPresented : kNoFrame;
+      bool begun = false;
+      if (begin) {
+        begun = BeginCompositorFrame();
+        Tick();
+      }
+      // It may be one that a timer finished since the last call.
+      return TakeCompositorFrameDrawn() ? kPresented
+             : begun                    ? kBegun
+                                        : kNoFrame;
+    }
+    if (!begin) {
+      return kNoFrame;
     }
     uintptr_t result = kNoFrame;
     for (Tab* tab : {Active(), Tab::Find(beside_)}) {
@@ -653,8 +665,8 @@ EMSCRIPTEN_KEEPALIVE void manganese_tick() {
   Engine::Get().Tick();
 }
 
-EMSCRIPTEN_KEEPALIVE uintptr_t manganese_frame() {
-  return Engine::Get().Frame();
+EMSCRIPTEN_KEEPALIVE uintptr_t manganese_frame(int begin) {
+  return Engine::Get().Frame(begin);
 }
 
 // For between tasks, as manganese_collect_garbage.

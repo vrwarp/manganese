@@ -284,6 +284,8 @@ let framesInFlight = 0;
 let gpuTime = null;  // What the last finished one took.
 let timer = 0;
 let lastFrame = 0;  // When it was due.
+let begun = false;  // One is on its way through the compositor.
+const BEGUN = 2;    // See Engine::Frame().
 // Animations run at 60 frames a second.
 // Input is answered sooner, so on a 120 Hz display, where it comes at that rate
 // (see display-rate.js), so do frames. Not requestAnimationFrame: in WebKit, a
@@ -424,21 +426,27 @@ async function tickOnce() {
   await engine._manganese_tick();
   const now = performance.now();
   // A move still waiting came too early for this frame, or the GPU is behind.
-  if (!move && now >= frameDue() && framesInFlight < 2) {
+  const begin = !move && now >= frameDue() && framesInFlight < 2;
+  if (begin || begun) {
     // Through the compositor a frame is finished some ticks after it was begun,
     // and the next is not to wait for so much longer: count from when this one
     // was due, in step with those before. Long ago, nothing moved.
     const late = now - frameDue() - SLACK;
     const start = late < 100 ? now - late % (ANIMATING * REFRESH) : now;
-    answering = false;
-    const pixels = await engine._manganese_frame() >>> 0;
-    if (pixels) {
+    if (begin) answering = false;
+    const pixels = await engine._manganese_frame(begin ? 1 : 0) >>> 0;
+    if (begin) {
+      begun = pixels > 0;
+      if (begun) lastFrame = start;
+    }
+    if (pixels === BEGUN) {
+      idleTicks = 0;
+    } else if (pixels) {
       await reportKeyboard(false);
-      lastFrame = start;
       idleTicks = 0;
       const { width, height } = size;
       // A copy, since an ImageData takes no shared memory.
-      if (pixels > 1) context.putImageData(new ImageData(new Uint8ClampedArray(
+      if (pixels > BEGUN) context.putImageData(new ImageData(new Uint8ClampedArray(
           engine.HEAPU8.slice(pixels, pixels + width * height * 4).buffer),
           width, height), 0, 0);
       else {
@@ -457,7 +465,7 @@ async function tickOnce() {
       addCosts(end - began, gpuTime ?? 0);
       postMessage({ type: 'frame', time: end - now, gpu: gpuTime, popupDrawn });
       popupDrawn = false;
-    } else {
+    } else if (begin) {
       ++idleTicks;
     }
   }

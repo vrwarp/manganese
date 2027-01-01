@@ -22,7 +22,7 @@ void UseCompositor();
 cc::LayerTreeSettings CompositorSettings(const gfx::Size& size, float scale);
 
 // Starts a frame if the compositor wants one. Its parts run as tasks.
-void BeginCompositorFrame();
+bool BeginCompositorFrame();
 
 // Whether a frame was drawn since this was last asked.
 bool TakeCompositorFrameDrawn();
