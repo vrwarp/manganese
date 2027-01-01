@@ -6,7 +6,7 @@
 // event loop drives it and presents its frames.
 
 import createEngine from './dist/manganese.mjs';
-import { after, orderCalls, prepareImports } from './calls.js';
+import { after, orderCalls, prepareImports, timeCalls } from './calls.js';
 import createTls from './dist/tls.mjs';
 import { openDevice } from './gpu-device.js';
 import { receive, remoteDevice } from './gpu-remote.js';
@@ -546,6 +546,12 @@ const commands = {
             engine._manganese_cookies_for(u, r)));
     postMessage({ type: 'cookies', id,
                   cookies: JSON.parse(engine.UTF8ToString(json >>> 0)) });
+  },
+  // Starts the timing report, or ends it.
+  timing({ on }) {
+    timeCalls(on);
+    const json = engine.UTF8ToString(engine._manganese_timing(on ? 1 : 0) >>> 0);
+    if (!on) postMessage({ type: 'timing', json });
   },
   // For finding out what holds memory: in the console of this browser,
   // send('memory').

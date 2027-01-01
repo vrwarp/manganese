@@ -58,6 +58,7 @@
 #include "third_party/blink/renderer/platform/heap/process_heap.h"
 #include "third_party/blink/renderer/platform/heap/thread_state.h"
 #include "third_party/blink/renderer/platform/wtf/allocator/partitions.h"
+#include "v8/include/manganese-timing.h"
 #include "v8/include/v8-isolate.h"
 #include "v8/include/v8-statistics.h"
 #include "third_party/blink/renderer/platform/scheduler/main_thread/main_thread_scheduler_impl.h"
@@ -202,6 +203,7 @@ class Engine final {
     cc::PaintRecorder recorder;
     Paint(tab, *recorder.beginRecording());
     cc::PaintRecord record = recorder.finishRecordingAsPicture();
+    MANGANESE_TIMED(kDraw);
     const StayOnStack stay_on_stack;
     const gfx::Size size = tab.size();
     manganese_js_tab_shown(tab.id());
@@ -444,6 +446,7 @@ class Engine final {
   }
 
   void CollectGarbage() {
+    MANGANESE_TIMED(kCollect);
     Tab::ReleaseLeftDocuments();
     blink::ThreadState::Current()->CollectAllGarbageForTesting(
         blink::ThreadState::StackState::kNoHeapPointers);
