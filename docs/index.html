@@ -21,8 +21,11 @@
   <textarea id="keys" aria-label="Page input" autocapitalize="off" autocorrect="off" spellcheck="false"></textarea>
   <form id="relay" hidden>
     <h1>Connect your relay</h1>
-    <p>Web pages cannot open connections to other sites, so manganese needs a <a href="https://github.com/MercuryWorkshop/wisp-protocol">Wisp</a> server that you run. It can see which sites you visit, but not what you do on HTTPS ones. Any Wisp server works, or start manganese's own with <code>ALLOW_ORIGIN=<span id="relay-origin"></span></code>, as the <a href="https://github.com/vrwarp/manganese#using-a-hosted-page">README</a> says.</p>
+    <p>Web pages cannot open connections to other sites, so manganese needs a <a href="https://github.com/MercuryWorkshop/wisp-protocol">Wisp</a> server that you run. It can see which sites you visit, but not what you do on HTTPS ones. Any Wisp server works, and manganese has <a href="https://github.com/vrwarp/manganese#using-a-hosted-page">one of its own</a>, which needs a password or <code>ALLOW_ORIGIN=<span id="relay-origin"></span></code>.</p>
     <label>Address <input id="relay-url" type="text" inputmode="url" autocapitalize="off" autocorrect="off" spellcheck="false" required></label>
+    <label>User name, if it has one <input id="relay-user" type="text" autocomplete="username" autocapitalize="off" autocorrect="off" spellcheck="false"></label>
+    <label>Password, if it has one <input id="relay-password" type="password" autocomplete="current-password"></label>
+    <p>This browser will remember them.</p>
     <button>Connect</button>
     <p id="relay-problem" role="status"></p>
   </form>

@@ -2,7 +2,7 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-import { Wisp } from './wisp.js';
+import { Refused, Wisp } from './wisp.js';
 
 const $ = (id) => document.getElementById(id);
 const canvas = $('page');
@@ -18,22 +18,35 @@ const scale = Number(parameters.get('scale') ?? devicePixelRatio);
 const isStatic = document.documentElement.dataset.site === 'static';
 const RELAY = 'manganese:relay';
 
-async function relayProblem(url) {
-  const wisp = new Wisp(url);
+// The error that a relay, { url, user, password }, gives, or null.
+async function relayProblem(relay) {
+  const wisp = new Wisp(relay);
   try {
     await wisp.ready();
-    return '';
-  } catch {
-    return 'No Wisp relay answered at that address.';
+    return null;
+  } catch (error) {
+    return error instanceof Refused ? error
+        : new Error('No Wisp relay answered at that address.');
   } finally {
     wisp.close();
   }
 }
 
-function askForRelay(known) {
+function savedRelay() {
+  try {
+    return JSON.parse(localStorage.getItem(RELAY));
+  } catch {
+    return null;
+  }
+}
+
+function askForRelay(known, problem) {
   const form = $('relay');
   $('relay-origin').textContent = location.origin;
-  $('relay-url').value = known ?? 'ws://localhost:8080/wisp/';
+  $('relay-url').value = known?.url ?? 'ws://localhost:8080/wisp/';
+  $('relay-user').value = known?.user ?? '';
+  $('relay-password').value = known?.password ?? '';
+  $('relay-problem').textContent = problem?.message ?? '';
   form.hidden = false;
   return new Promise((resolve) => {
     form.onsubmit = async (event) => {
@@ -42,12 +55,14 @@ function askForRelay(known) {
       let url = $('relay-url').value.trim().replace(/^http/i, 'ws');
       if (!/^wss?:/i.test(url)) url = `wss://${url}`;
       url = url.replace(/\/?$/, '/');  // Wisp addresses end in one.
-      const problem = await relayProblem(url);
-      $('relay-problem').textContent = problem;
+      const relay = { url, user: $('relay-user').value,
+                      password: $('relay-password').value };
+      const problem = await relayProblem(relay);
+      $('relay-problem').textContent = problem?.message ?? '';
       if (problem) return;
-      localStorage.setItem(RELAY, url);
+      localStorage.setItem(RELAY, JSON.stringify(relay));
       form.hidden = true;
-      resolve(url);
+      resolve(relay);
     };
   });
 }
@@ -55,18 +70,22 @@ function askForRelay(known) {
 async function findRelay() {
   if (!isStatic) {
     const token = parameters.get('token');
-    return new URL(token ? `wisp/${token}/` : 'wisp/', location.href).href
+    const url = new URL(token ? `wisp/${token}/` : 'wisp/', location.href).href
         .replace(/^http/, 'ws');
+    const saved = savedRelay();
+    const relay = saved?.url === url ? saved : { url };
+    const problem = await relayProblem(relay);
+    return problem?.login ? askForRelay(relay, problem) : relay;
   }
-  const known = localStorage.getItem(RELAY);
+  const known = savedRelay();
   $('relay-change').hidden = false;
   $('relay-change').onclick = async () => {
     if (!$('relay').hidden) return;
     await askForRelay(known);
     location.reload();  // The engine keeps the relay it started with.
   };
-  if (known && !await relayProblem(known)) return known;
-  return askForRelay(known);
+  const problem = known && await relayProblem(known);
+  return known && !problem ? known : askForRelay(known, problem);
 }
 
 // Sites' localStorage is kept in this page's own, under this prefix.

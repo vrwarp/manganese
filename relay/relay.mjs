@@ -3,7 +3,7 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-// A relay for one person to run: a server for version 1 of the Wisp protocol
+// A relay for one person to run: a server for the Wisp protocol, versions 1 and 2
 // (https://github.com/MercuryWorkshop/wisp-protocol), which opens the TCP
 // connections a web page cannot, and a file server for the page itself. Any
 // other Wisp server does as well. No dependencies: `node relay.mjs`.
@@ -14,10 +14,13 @@
 //   PORT           8080
 //   HOST           127.0.0.1; set 0.0.0.0 to reach it from a tablet
 //   TOKEN          a secret that goes in the address, ws://host:port/wisp/TOKEN/.
-//                  Made up if absent, unless HOST is a loopback address
+//                  Made up if absent, unless HOST is a loopback address or
+//                  there is a WISP_PASSWORD
+//   WISP_USER      the name and
+//   WISP_PASSWORD  password to ask for, which takes version 2 of the protocol
 //   TLS_CERT       certificate file, and TLS_KEY its key, to serve HTTPS. Away
 //   TLS_KEY        from localhost browsers offer WebGPU only over HTTPS
-//   ALLOW_ORIGIN   without a TOKEN, a page served elsewhere that may use this,
+//   ALLOW_ORIGIN   without either, a page served elsewhere that may use this,
 //                  such as https://someone.github.io; several with commas
 //   ALLOW_PRIVATE  1 to let pages reach private and loopback addresses
 //   NODE_USE_ENV_PROXY  1 to connect through the proxy in HTTPS_PROXY
@@ -38,7 +41,9 @@ const PORT = Number(process.env.PORT ?? 8080);
 const HOST = process.env.HOST ?? '127.0.0.1';
 const ALLOW_PRIVATE = process.env.ALLOW_PRIVATE === '1';
 const LOOPBACK = ['127.0.0.1', '::1', 'localhost'].includes(HOST);
-const TOKEN = process.env.TOKEN ?? (LOOPBACK ? '' : randomBytes(12).toString('hex'));
+const USER = process.env.WISP_USER ?? '';
+const PASSWORD = process.env.WISP_PASSWORD ?? '';
+const TOKEN = process.env.TOKEN ?? (LOOPBACK || PASSWORD ? '' : randomBytes(12).toString('hex'));
 const ALLOW_ORIGIN = new Set((process.env.ALLOW_ORIGIN ?? '').split(',')
     .map((origin) => origin.trim()).filter(Boolean));
 const PROXY = process.env.NODE_USE_ENV_PROXY === '1' && process.env.HTTPS_PROXY
@@ -49,6 +54,12 @@ const MAX_STREAMS = 512;
 const MAX_MESSAGE = 1024 * 1024;
 const MAX_WAITING = 4 * 1024 * 1024;  // Bytes a slow page may leave unread.
 const CONNECT_MS = 30000;
+const LOGIN_MS = 15000;
+
+function same(given, wanted) {
+  const digest = (value) => createHash('sha256').update(value).digest();
+  return timingSafeEqual(digest(given), digest(wanted));
+}
 
 const blocked = new net.BlockList();
 for (const [range, bits] of [
@@ -120,7 +131,9 @@ function connect(host, port, signal) {
   });
 }
 
-const CONNECT = 1, DATA = 2, CONTINUE = 3, CLOSE = 4;
+const CONNECT = 1, DATA = 2, CONTINUE = 3, CLOSE = 4, INFO = 5;
+const PASSWORD_AUTH = 2;
+const BAD_PASSWORD = 0xc0;
 function closeReason(error) {
   switch (error?.code) {
     case 'EBLOCKED': return 0x48;
@@ -136,10 +149,53 @@ function closeReason(error) {
 class Wisp {
   #streams = new Map();
   #send;
+  #hangUp;
+  #open = false;  // The client may use it.
+  #greeted = false;
+  #timer = null;
 
-  constructor(send) {
+  constructor(send, hangUp, version) {
     this.#send = send;
+    this.#hangUp = hangUp;
+    if (version === 1) return this.#accept();
+    const extensions = PASSWORD
+        ? Buffer.from([PASSWORD_AUTH, 1, 0, 0, 0, 1]) : Buffer.alloc(0);
+    this.#packet(INFO, 0, Buffer.concat([Buffer.from([2, 1]), extensions]));
+    this.#timer = setTimeout(() => this.#refuse(0x43), LOGIN_MS);
+  }
+
+  #accept() {
+    clearTimeout(this.#timer);
+    this.#open = true;
     this.#packet(CONTINUE, 0, Wisp.#uint32(CREDIT));
+  }
+
+  #refuse(reason) {
+    clearTimeout(this.#timer);
+    this.#packet(CLOSE, 0, Buffer.from([reason]));
+    this.#hangUp();
+  }
+
+  // The client's INFO, with its login if it has one.
+  #greet(info) {
+    if (!PASSWORD) return this.#accept();
+    clearTimeout(this.#timer);
+    let given = null;
+    for (let at = 2; at + 5 <= info.length;) {
+      const end = at + 5 + info.readUInt32LE(at + 1);
+      if (end > info.length) break;
+      if (info[at] === PASSWORD_AUTH && end > at + 5) {
+        const name = at + 6 + info[at + 5];
+        if (name <= end) {
+          given = [info.subarray(at + 6, name), info.subarray(name, end)];
+        }
+      }
+      at = end;
+    }
+    // Both are always compared, and a wrong answer is slow, against guessing.
+    const right = given && [same(given[0], USER), same(given[1], PASSWORD)];
+    if (right?.[0] && right[1]) return this.#accept();
+    this.#timer = setTimeout(() => this.#refuse(BAD_PASSWORD), 1000);
   }
 
   static #uint32(value) {
@@ -159,6 +215,13 @@ class Wisp {
     if (message.length < 5) return;
     const id = message.readUInt32LE(1);
     const payload = message.subarray(5);
+    if (!this.#open) {
+      if (message[0] === INFO && id === 0 && !this.#greeted) {
+        this.#greeted = true;
+        this.#greet(payload);
+      }
+      return;
+    }
     const stream = this.#streams.get(id);
     if (message[0] === CONNECT && !stream && id) this.#connect(id, payload);
     if (message[0] === DATA && stream) this.#data(id, stream, payload);
@@ -226,12 +289,13 @@ class Wisp {
   }
 
   close() {
+    clearTimeout(this.#timer);
     for (const [id, stream] of this.#streams) this.#end(id, stream);
   }
 }
 
 // WebSocket (RFC 6455), as much as Wisp needs: messages of bytes.
-function serveWebSocket(socket, head) {
+function serveWebSocket(socket, head, version) {
   const frame = (opcode, payload) => {
     const length = payload.length;
     const size = length < 126 ? 2 : length < 65536 ? 4 : 10;
@@ -248,7 +312,10 @@ function serveWebSocket(socket, head) {
     if (!socket.writable) return false;
     frame(2, message);
     return socket.writableLength < MAX_WAITING;
-  });
+  }, () => {
+    frame(8, Buffer.alloc(0));
+    socket.end();
+  }, version);
   let waiting = [head];
   let size = head.length;
   let message = [];
@@ -307,10 +374,9 @@ function serveWebSocket(socket, head) {
 
 function authorized(request) {
   if (TOKEN) {
-    const given = Buffer.from(/^\/wisp\/([^/]*)/.exec(request.url)?.[1] ?? '');
-    const wanted = Buffer.from(TOKEN);
-    return given.length === wanted.length && timingSafeEqual(given, wanted);
+    return same(/^\/wisp\/([^/]*)/.exec(request.url)?.[1] ?? '', TOKEN);
   }
+  if (PASSWORD) return true;  // Asked for next.
   // Any page can open a WebSocket to this machine, so without a token it must
   // be one this relay served or was told of. The host is checked because a
   // site can point its own name at this machine.
@@ -330,11 +396,17 @@ function onUpgrade(request, socket, head) {
     return refuse('404 Not Found');
   }
   if (!authorized(request)) return refuse('403 Forbidden');
+  // Naming a subprotocol is how a client asks for version 2.
+  const offered = request.headers['sec-websocket-protocol'];
+  const protocol = offered?.split(',')[0].trim();
+  if (protocol && !/^[\w.+-]+$/.test(protocol)) return refuse('400 Bad Request');
+  if (!protocol && PASSWORD) return refuse('401 Unauthorized');
   const accept = createHash('sha1')
       .update(`${key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`).digest('base64');
   socket.write('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n' +
-               `Connection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
-  serveWebSocket(socket, head);
+               `Connection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n` +
+               (protocol ? `Sec-WebSocket-Protocol: ${protocol}\r\n` : '') + '\r\n');
+  serveWebSocket(socket, head, protocol ? 2 : 1);
 }
 
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript',

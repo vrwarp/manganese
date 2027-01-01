@@ -34,21 +34,25 @@ The page is static files, so any host can serve it, GitHub Pages included.
 Whoever opens it brings their own relay and types its address in once.
 
 The relay can be any [Wisp](https://github.com/MercuryWorkshop/wisp-protocol)
-server that speaks version 1. wisp-server-python and wisp-js are tested. A page
-served over HTTPS needs a `wss://` address, so put one behind the reverse proxy
-you already use; `ws://localhost` works only on the same computer, and not in
-every browser. Most Wisp servers let anybody in, so keep the address private.
+server, of version 1 or 2, with or without a version 2 password. Version 2's
+other login, with a key, is not supported. wisp-server-python and wisp-js are
+tested; the first has no passwords, and the second leaves checking them to you.
+A page served over HTTPS needs a `wss://` address, so put the relay behind the
+reverse proxy you already use; `ws://localhost` works only on the same computer,
+and not in every browser. Without a password most Wisp servers let anybody in.
 
 Or run manganese's own, a single file, in Docker's stock Node image:
 
     docker run -d --init --name manganese-relay -p 8080:8080 \
       -v "$PWD/relay/relay.mjs:/app/relay/relay.mjs:ro" \
-      -e HOST=0.0.0.0 -e TOKEN=choose-a-long-secret \
+      -e HOST=0.0.0.0 -e WISP_USER=me -e WISP_PASSWORD=choose-a-long-one \
       node:22-alpine node /app/relay/relay.mjs
 
-Its address is then `wss://your.host/wisp/choose-a-long-secret/`. Without Docker
-or a token, `ALLOW_ORIGIN=https://someone.github.io node relay/relay.mjs` lets a
-page at that origin use `ws://localhost:8080/wisp/`.
+Its address is then `wss://your.host/wisp/`. For clients that know only version 1,
+set `TOKEN` in place of the password and put it in the address:
+`wss://your.host/wisp/the-token/`. With neither,
+`ALLOW_ORIGIN=https://someone.github.io node relay/relay.mjs` lets a page at that
+origin use `ws://localhost:8080/wisp/`.
 
 `tools/build_site.sh <emsdk dir>` makes the static site in `docs/` from `dist/`.
 To publish it, open the repository's Settings → Pages, choose "Deploy from a

@@ -262,7 +262,7 @@ export class HttpClient {
   #tls;
   #origins = new Map();  // To { idle, count, waiting }.
 
-  // `tls` is the module that tools/build_tls.sh makes.
+  // `relay` is as Wisp takes it; `tls` is the module that tools/build_tls.sh makes.
   constructor(relay, tls) {
     this.#wisp = new Wisp(relay);
     this.#tls = tls;
