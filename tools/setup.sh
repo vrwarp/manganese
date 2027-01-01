@@ -103,6 +103,9 @@ if [ ! -e "$DONE/emsdk-$EMSCRIPTEN_VERSION" ]; then
   git -C "$W/emsdk" checkout -q $EMSDK_COMMIT
   "$W/emsdk/emsdk" install $EMSCRIPTEN_VERSION
   "$W/emsdk/emsdk" activate $EMSCRIPTEN_VERSION
+  # The first link would do this otherwise, and give headers that precompiled
+  # ones were made from a new date.
+  "$W/emsdk/upstream/emscripten/embuilder" build sysroot
   touch "$DONE/emsdk-$EMSCRIPTEN_VERSION"
 fi
 ln -sfn ../../emsdk third_party/emsdk
