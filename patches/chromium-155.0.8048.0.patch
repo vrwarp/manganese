@@ -4313,10 +4313,10 @@ index 0000000..dd426a0
 +#endif  // THIRD_PARTY_BLINK_RENDERER_CORE_FRAME_MANGANESE_HISTORY_HOOK_H_
 diff --git b/third_party/blink/renderer/core/frame/manganese_window_hook.h b/third_party/blink/renderer/core/frame/manganese_window_hook.h
 new file mode 100644
-index 0000000..ed9ee72
+index 0000000..6fa6548
 --- /dev/null
 +++ b/third_party/blink/renderer/core/frame/manganese_window_hook.h
-@@ -0,0 +1,43 @@
+@@ -0,0 +1,50 @@
 +// Copyright 2027 The Manganese Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -4329,9 +4329,14 @@ index 0000000..ed9ee72
 +#include "third_party/blink/renderer/platform/wtf/text/wtf_string.h"
 +#include "third_party/blink/renderer/platform/wtf/vector.h"
 +
++namespace ui {
++class Cursor;
++}
++
 +namespace blink {
 +
 +class LocalFrame;
++class WebView;
 +class WebViewImpl;
 +
 +// What a browser process would be asked about a window. There is none, so the
@@ -4352,6 +4357,8 @@ index 0000000..ed9ee72
 +                   const String& initial) = nullptr;
 +  // The icons of a page that has loaded, or changed them.
 +  void (*icons)(LocalFrame*, const Vector<IconURL>&) = nullptr;
++  // What the mouse is to look like over the page.
++  void (*cursor)(const WebView*, const ui::Cursor&) = nullptr;
 +};
 +
 +CORE_EXPORT void SetManganeseWindowHooks(const ManganeseWindowHooks& hooks);
@@ -5327,7 +5334,7 @@ index 0000000..2979427
 +
 +#endif  // THIRD_PARTY_BLINK_RENDERER_CORE_LOADER_MANGANESE_COOKIE_HOOK_H_
 diff --git a/third_party/blink/renderer/core/page/chrome_client_impl.cc b/third_party/blink/renderer/core/page/chrome_client_impl.cc
-index 8a9acc6..7f96866 100644
+index 8a9acc6..1c98069 100644
 --- a/third_party/blink/renderer/core/page/chrome_client_impl.cc
 +++ b/third_party/blink/renderer/core/page/chrome_client_impl.cc
 @@ -30,6 +30,9 @@
@@ -5396,6 +5403,19 @@ index 8a9acc6..7f96866 100644
    // Synchronous mojo call.
    frame->GetLocalFrameHostRemote().RunModalPromptDialog(
        TruncateDialogMessage(message),
+@@ -918,6 +949,12 @@ void ChromeClientImpl::SetCursorInternal(const ui::Cursor& cursor,
+     return;
+ #endif
+ 
++#if defined(__EMSCRIPTEN__)
++  if (auto* show = GetManganeseWindowHooks().cursor) {
++    show(web_view_, cursor);
++  }
++#endif
++
+   // TODO(dcheng): Why is this null check necessary?
+   if (FrameWidget* widget = local_frame->GetWidgetForLocalRoot())
+     widget->DidChangeCursor(cursor);
 diff --git a/third_party/blink/renderer/core/page/drag_controller.cc b/third_party/blink/renderer/core/page/drag_controller.cc
 index cdeab8c..5c9ae24 100644
 --- a/third_party/blink/renderer/core/page/drag_controller.cc
@@ -12300,10 +12320,10 @@ index dd60682..71706a2 100644
  
 diff --git b/v8/include/manganese-stack.h b/v8/include/manganese-stack.h
 new file mode 100644
-index 0000000..fc326d1
+index 0000000..80eda3e
 --- /dev/null
 +++ b/v8/include/manganese-stack.h
-@@ -0,0 +1,88 @@
+@@ -0,0 +1,97 @@
 +// Copyright 2027 The Manganese Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -12387,8 +12407,17 @@ index 0000000..fc326d1
 +    return ::manganese::OnFreshStack([&]() { return __VA_ARGS__; });       \
 +  }
 +
++// At the start of work that often goes deep, before what it does many times over:
++// goes to an empty stack at once, unless nearly all of this one is free. Else each
++// of the many would run out of it, and go there by itself.
++#define MANGANESE_STACK_AFRESH(...)                                        \
++  if (manganese_stack_level > manganese_stack_limit / 5) {                 \
++    return ::manganese::OnFreshStack([&]() { return __VA_ARGS__; });       \
++  }
++
 +#else
 +#define MANGANESE_STACK_LEVEL(calls, ...)
++#define MANGANESE_STACK_AFRESH(...)
 +#endif
 +
 +#endif  // INCLUDE_MANGANESE_STACK_H_
@@ -13015,26 +13044,29 @@ index eefb5ea..51a3620 100644
  #else
      return false;
 diff --git a/v8/src/codegen/compiler.cc b/v8/src/codegen/compiler.cc
-index 67cfca8..88d518c 100644
+index 67cfca8..5a4c265 100644
 --- a/v8/src/codegen/compiler.cc
 +++ b/v8/src/codegen/compiler.cc
-@@ -3,6 +3,7 @@
+@@ -3,6 +3,8 @@
  // found in the LICENSE file.
  
  #include "src/codegen/compiler.h"
++#include "include/manganese-stack.h"
 +#include "include/manganese-timing.h"
  
  #include <memory>
  #include <optional>
-@@ -3013,6 +3014,7 @@ bool Compiler::Compile(Isolate* isolate, Handle<SharedFunctionInfo> shared_info,
+@@ -3013,6 +3015,9 @@ bool Compiler::Compile(Isolate* isolate, Handle<SharedFunctionInfo> shared_info,
                         ClearExceptionFlag flag,
                         IsCompiledScope* is_compiled_scope,
                         CreateSourcePositions create_source_positions_flag) {
++  MANGANESE_STACK_AFRESH(Compile(
++      isolate, shared_info, flag, is_compiled_scope, create_source_positions_flag))
 +  MANGANESE_TIMED(kCompile);
    // We should never reach here if the function is already compiled.
    DCHECK(!shared_info->is_compiled());
    DCHECK(!is_compiled_scope->is_compiled());
-@@ -3107,6 +3109,7 @@ bool Compiler::Compile(Isolate* isolate, Handle<SharedFunctionInfo> shared_info,
+@@ -3107,6 +3112,7 @@ bool Compiler::Compile(Isolate* isolate, Handle<SharedFunctionInfo> shared_info,
  bool Compiler::Compile(Isolate* isolate, DirectHandle<JSFunction> function,
                         ClearExceptionFlag flag,
                         IsCompiledScope* is_compiled_scope) {
@@ -13042,7 +13074,7 @@ index 67cfca8..88d518c 100644
    // We should never reach here if the function is already compiled or
    // optimized.
    DCHECK(!function->is_compiled(isolate));
-@@ -3161,6 +3164,7 @@ bool Compiler::CompileSharedWithBaseline(Isolate* isolate,
+@@ -3161,6 +3167,7 @@ bool Compiler::CompileSharedWithBaseline(Isolate* isolate,
                                           Handle<SharedFunctionInfo> shared,
                                           Compiler::ClearExceptionFlag flag,
                                           IsCompiledScope* is_compiled_scope) {
@@ -13050,7 +13082,7 @@ index 67cfca8..88d518c 100644
    // We shouldn't be passing uncompiled functions into this function.
    DCHECK(is_compiled_scope->is_compiled());
  
-@@ -3255,6 +3259,7 @@ bool Compiler::FinalizeBackgroundCompileTask(BackgroundCompileTask* task,
+@@ -3255,6 +3262,7 @@ bool Compiler::FinalizeBackgroundCompileTask(BackgroundCompileTask* task,
  void Compiler::CompileOptimized(Isolate* isolate,
                                  DirectHandle<JSFunction> function,
                                  ConcurrencyMode mode, CodeKind code_kind) {
@@ -13058,18 +13090,25 @@ index 67cfca8..88d518c 100644
    function->TraceOptimizationStatus("^%s", CodeKindToString(code_kind));
    DCHECK(CodeKindIsOptimizedJSFunction(code_kind));
    DCHECK(AllowCompilation::IsAllowed(isolate));
-@@ -3315,6 +3320,7 @@ MaybeDirectHandle<JSFunction> Compiler::GetFunctionFromEval(
+@@ -3315,6 +3323,10 @@ MaybeDirectHandle<JSFunction> Compiler::GetFunctionFromEval(
      LanguageMode language_mode, ParseRestriction restriction,
      int parameters_end_pos, int eval_position,
      ParsingWhileDebugging parsing_while_debugging) {
++  MANGANESE_STACK_AFRESH(GetFunctionFromEval(
++      isolate, source, outer_info, context, language_mode, restriction,
++      parameters_end_pos, eval_position, parsing_while_debugging))
 +  MANGANESE_TIMED(kCompile);
    // The cache lookup key needs to be aware of the separation between the
    // parameters and the body to prevent this valid invocation:
    //   Function("", "function anonymous(\n/**/) {\n}");
-@@ -3964,6 +3970,7 @@ MaybeDirectHandle<SharedFunctionInfo> GetSharedFunctionInfoForScriptImpl(
+@@ -3964,6 +3976,11 @@ MaybeDirectHandle<SharedFunctionInfo> GetSharedFunctionInfoForScriptImpl(
      ScriptCompiler::CompileOptions compile_options,
      ScriptCompiler::NoCacheReason no_cache_reason, NativesFlag natives,
      ScriptCompiler::CompilationDetails* compilation_details) {
++  MANGANESE_STACK_AFRESH(GetSharedFunctionInfoForScriptImpl(
++      isolate, source, script_details, extension, cached_data, deserialize_task,
++      compile_hint_callback, compile_hint_callback_data, compile_options,
++      no_cache_reason, natives, compilation_details))
 +  MANGANESE_TIMED(kCompile);
    ScriptCompileTimerScope compile_timer(isolate, no_cache_reason,
                                          compilation_details);

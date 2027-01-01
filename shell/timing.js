@@ -29,11 +29,25 @@ const length = (parts) => Object.values(parts).reduce((a, b) => a + b, 0);
 const cell = (value, width) => String(value).padStart(width);
 const ms = (time, width = 8) => cell(Math.round(time ?? 0), width);
 
-export function describeTiming(report, about) {
+const PARTS = {
+  between: 'from one to the next', engine: 'engine', gpu: 'GPU done after',
+  shown: 'shown after', timer: 'timer late by',
+};
+function describeFrames({ frames, ticks, held, parts }) {
+  return [`Frames: ${frames}, in ${ticks} ticks, ${held} of which had to wait`,
+    ...Object.entries(parts).filter(([, times]) => times).map(([name, times]) =>
+        PARTS[name].padEnd(22) + times.map((time) => cell(time.toFixed(1), 7)).join('')),
+    '(ms: the middle one, and what a tenth is above)'];
+}
+
+export function describeTiming(report, about, frames, move) {
   const lines = [
     about,
     `Recorded ${(report.length / 1000).toFixed(1)} s. Clock: every ` +
         `${report.grain.toFixed(3)} ms, a look ${(report.look * 1000).toFixed(2)} us`,
+    `Moves to an empty stack: ${report.moves}, in steps ${report.movesInSteps}. ` +
+        `One takes ${(move * 1000).toFixed(1)} us`,
+    ...frames ? describeFrames(frames) : [],
     '',
   ];
   const { steps } = report;
@@ -122,9 +136,9 @@ export function createTiming({ send, prompts, about, focusPage }) {
       notice.hidden = false;
       focusPage();
     },
-    show({ json }) {
+    show({ json, frames, move }) {
       if (!json) return;
-      area.value = describeTiming(JSON.parse(json), about());
+      area.value = describeTiming(JSON.parse(json), about(), frames, move);
       copy.textContent = 'Copy report';
       dialog.showModal();
     },

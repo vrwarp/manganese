@@ -26,12 +26,15 @@ import { createTiming } from './timing.js';
 import { ask, askFor } from './dialog.js';
 import { createFullscreen } from './fullscreen.js';
 import { TOUCH, createTouch, isTouch, touchScreen } from './touch.js';
+import { createCursor } from './cursor.js';
+import { createFileChooser } from './file-chooser.js';
 import { createPageDrag } from './page-drag.js';
 
 const $ = (id) => document.getElementById(id);
 const canvas = $('page');  // What takes the page's input. It has no picture.
 const screen_ = $('screen');
 const popupScreen = $('popup-screen');
+const cursor = createCursor(canvas);
 const keys = $('keys');
 const parameters = new URLSearchParams(location.hash.slice(1));
 // Laid out in CSS pixels, drawn at this multiple of them. What was chosen in
@@ -152,10 +155,11 @@ function showTab(tab) {
   fullscreen.leave();
   clipboard.reset();
   keyboard.reset();
-  endChoice?.();
+  chooser.cancel();
   endDrag();
   popupNotice.show(tab);
   devtools.switched();
+  cursor.switched(tabs.active);
   if (tabs.front.home) home.show();
   else home.hide();
   if (!tab.popup) $('address').blur();
@@ -246,52 +250,11 @@ function download({ name, mime, bytes, handle }) {
   }
 }
 
-// The engine's file chooser, as one of this page's. The click that asked for it
-// reached the engine in a message, so its user activation may have expired, and
-// WebKit does not carry it that far at all: then a button here opens it.
-let endChoice = null;  // Cancels the choice in progress.
-
-function chooseFiles({ id, accept, multiple }) {
-  endChoice?.();
-  const input = document.createElement('input');
-  input.type = 'file';
-  input.accept = accept;
-  input.multiple = multiple;
-  input.hidden = true;
-  document.body.append(input);
-  let done = false;
-  const finish = async (chosen) => {
-    if (done) return;
-    done = true;
-    endChoice = null;
-    input.remove();
-    $('chooser').hidden = true;
-    const files = [];
-    for (const file of chosen) {
-      try {
-        files.push({ name: file.name, type: file.type,
-                     lastModified: file.lastModified,
-                     bytes: await file.arrayBuffer() });
-      } catch (error) {
-        console.warn(`${file.name} was not read: ${error.message}`);
-      }
-    }
-    worker.postMessage({ type: 'filesChosen', id, files },
-                       files.map((file) => file.bytes));
-  };
-  endChoice = () => finish([]);
-  input.addEventListener('change', () => finish([...input.files]));
-  input.addEventListener('cancel', () => finish([]));
-  $('choose').textContent = multiple ? 'Choose files…' : 'Choose file…';
-  $('choose').onclick = () => {
-    $('chooser').hidden = true;
-    input.click();
-  };
-  $('choose-cancel').onclick = () => finish([]);
-  const webKit = navigator.vendor === 'Apple Computer, Inc.';
-  if (!webKit && navigator.userActivation?.isActive) input.click();
-  else $('chooser').hidden = false;
-}
+const chooser = createFileChooser({
+  target: canvas, panel: $('chooser'), button: $('choose'),
+  chosen: (id, files) => worker.postMessage(
+      { type: 'filesChosen', id, files }, files.map((file) => file.bytes)),
+});
 
 // Shows how fast frames come, and the time that drawing one takes the engine and
 // then the GPU. Twice a second, as each change makes this page draw as well.
@@ -343,6 +306,7 @@ const popupNotice = createPopupNotice({
 });
 const tabs = createTabs({
   element: $('strip'), header: document.querySelector('header'), appleHost,
+  another: parameters.get('window') === 'another',
   onActivate: showTab,
   onClose: (tab) => send('closeTab', { id: tab.id }),
   onRemove: () => popups.show(tabs.active, tabs.all),
@@ -486,6 +450,10 @@ const handlers = {
   },
   askPermission: (data) => permissions.ask(data),
   icon: addIcon,
+  cursor({ tab, ...data }) {
+    const over = tabs.byId(tab);
+    if (over) cursor.set(over, data);
+  },
   timing: (data) => timing.show(data),
   devtools: ({ message }) => devtools.message(message),
   cookies({ id, cookies }) {
@@ -536,7 +504,7 @@ const handlers = {
     tabs.changed();
   },
   keyboard: keyboard.change,
-  chooseFiles,
+  chooseFiles: chooser.choose,
   download,
   clipboardWrite: clipboard.write,
   clipboardAsk: clipboard.ask,

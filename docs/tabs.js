@@ -29,8 +29,12 @@ const hostOf = (url) => {
 // onClose(tab) to close one that the engine holds, which answers with
 // removed() unless the page objects.
 // onRemove(tab) says that one not in front is gone.
-export function createTabs({ element, header, appleHost, onActivate, onClose,
-                             onRemove }) {
+// `another`: this is a window that the user opened from one that was there. It
+// starts with a new tab, and keeps its tabs for as long as it is open, apart from
+// those that the first window keeps for next time.
+export function createTabs({ element, header, appleHost, another, onActivate,
+                             onClose, onRemove }) {
+  const storage = another ? sessionStorage : localStorage;
   const list = element.querySelector('[role=tablist]');
   const tabs = [];
   const closed = [];  // {url, title, index}, the latest last.
@@ -189,7 +193,7 @@ export function createTabs({ element, header, appleHost, onActivate, onClose,
       return !tab.home && isWeb(url) ? { url, title: tab.title } : {};
     });
     try {
-      localStorage.setItem(KEY, JSON.stringify(
+      storage.setItem(KEY, JSON.stringify(
           { tabs: kept, active: ordinary.indexOf(ground) }));
     } catch (error) {
       console.warn(`The tabs were not saved: ${error.message}`);
@@ -302,7 +306,7 @@ export function createTabs({ element, header, appleHost, onActivate, onClose,
   function start(url, endedBadly) {
     let saved = null;
     try {
-      saved = JSON.parse(localStorage.getItem(KEY));
+      saved = JSON.parse(storage.getItem(KEY));
     } catch {}
     for (const one of Array.isArray(saved?.tabs) ? saved.tabs : []) {
       if (tabs.length >= MOST) break;
@@ -332,7 +336,16 @@ export function createTabs({ element, header, appleHost, onActivate, onClose,
     } else if (e.code === 'KeyT') {
       act = e.shiftKey ? reopen : () => open();
     } else if (e.code === 'KeyW' && !e.shiftKey) {
-      act = () => requestClose(active);
+      act = () => {
+        // The window goes with its last tab, if it is one that may be closed.
+        if (another && tabs.length === 1) close();
+        else requestClose(active);
+      };
+    } else if (e.code === 'KeyN' && !e.shiftKey) {
+      const address = new URL(location.href);
+      address.hash = 'window=another';
+      // Without `noopener` it would begin with a copy of sessionStorage.
+      act = () => window.open(address, '_blank', 'noopener');
     } else if (/^Digit[1-9]$/.test(e.code) && !e.shiftKey) {
       const digit = Number(e.code[5]);
       const ordinary = tabs.filter((tab) => !tab.popup);

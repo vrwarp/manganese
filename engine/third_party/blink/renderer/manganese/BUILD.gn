@@ -88,6 +88,8 @@ executable("engine") {
     "cookies.cc",
     "cookies.h",
     "devtools.cc",
+    "cursor.cc",
+    "cursor.h",
     "dialogs.cc",
     "dialogs.h",
     "document_fetch.cc",
