@@ -18,7 +18,8 @@ const element = (name, values = {}, ...children) => {
 export function createSiteSettings({ permissions, current, clear }) {
   const list = element('div');
   const close = element('button', { value: '', textContent: 'Done' });
-  const dialog = element('dialog', { id: 'site-settings' },
+  // Itself, and not the first of its lists: iPadOS opens one that gets the focus.
+  const dialog = element('dialog', { id: 'site-settings', autofocus: true, tabIndex: -1 },
       element('h1', { textContent: 'Sites' }), list,
       element('form', { method: 'dialog' }, close));
   document.body.append(dialog);
