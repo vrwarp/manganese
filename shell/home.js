@@ -2,17 +2,19 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-// The start page: a row of sites, and below it every page visited, newest first. They are kept in this page's own localStorage, which sites cannot
-// read: theirs is the engine's.
+// The start page: a row of sites, bookmarks among them, and below it every page
+// visited, newest first. They are kept in this page's own localStorage, which
+// sites cannot read: theirs is the engine's.
 
 const KEY = 'manganese:visits';
+const BOOKMARKS = 'manganese:bookmarks';
 const MOST = 1000;  // Pages remembered.
-const SITES = [  // Always in the row, before the pages visited most.
+const SITES = [  // Always in the row, before bookmarks and the pages visited most.
   { url: 'https://vibe-grimoire.vrwarp.com/', title: 'Vibe Grimoire', letter: 'V' },
   { url: 'https://duckduckgo.com/', title: 'DuckDuckGo', letter: 'D' },
   { url: 'https://news.ycombinator.com/', title: 'Hacker News', letter: 'H' },
 ];
-const TILES = 9;
+const TILES = 9;  // More only for bookmarks, which are all shown.
 const ROWS = 50;  // Shown at first, and added by each "Show more".
 
 const make = (tag, className, ...children) => {
@@ -59,6 +61,16 @@ export function createHome({ element, open }) {
   let visits = [];  // {url, title, time, count}, newest first.
   let rows = ROWS;
 
+  // [{url, title}], in the order they were added.
+  function bookmarks() {
+    try {
+      const saved = JSON.parse(localStorage.getItem(BOOKMARKS));
+      return Array.isArray(saved) ? saved : [];
+    } catch {
+      return [];
+    }
+  }
+
   // Again before each change: another window may have added to it.
   function load() {
     try {
@@ -91,10 +103,15 @@ export function createHome({ element, open }) {
   }
 
   function tiles() {
+    const fixed = [...SITES];
+    for (const one of bookmarks()) {
+      if (!fixed.some(({ url }) => url === one.url)) fixed.push(one);
+    }
     const often = visits.filter(({ url, count }) => count > 1 &&
-                                !SITES.some((site) => site.url === url))
-        .sort((a, b) => b.count - a.count || b.time - a.time);
-    return make('div', 'tiles', ...[...SITES, ...often].slice(0, TILES).map(
+                                !fixed.some((site) => site.url === url))
+        .sort((a, b) => b.count - a.count || b.time - a.time)
+        .slice(0, Math.max(0, TILES - fixed.length));
+    return make('div', 'tiles', ...[...fixed, ...often].map(
         ({ url, title, letter }) => link('tile', url, badge(url, letter),
                                  make('span', 'name', title || shortened(url)))));
   }
@@ -175,6 +192,21 @@ export function createHome({ element, open }) {
       element.scrollTop = 0;
     },
     hide() { element.hidden = true; },
+    bookmarked: (url) => bookmarks().some((one) => one.url === url),
+    // Returns whether it is one now.
+    toggleBookmark(url, title) {
+      const all = bookmarks();
+      const rest = all.filter((one) => one.url !== url);
+      const added = rest.length === all.length;
+      if (added) rest.push({ url, title: title.slice(0, 200) });
+      try {
+        localStorage.setItem(BOOKMARKS, JSON.stringify(rest));
+      } catch (error) {
+        console.warn(`The bookmark was not saved: ${error.message}`);
+        return !added;
+      }
+      return added;
+    },
     // `again`: reached by going back, forward or reloading.
     visited(url, again) {
       if (!/^https?:/i.test(url)) return;

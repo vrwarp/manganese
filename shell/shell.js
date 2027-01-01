@@ -63,7 +63,7 @@ const permissions = createPermissions((type, values) => {
   if (ready) send(type, values);
 });
 media.attach(worker, $('view'));
-const location_ = createLocation(send);
+const whereabouts = createLocation(send);
 const fullscreen = createFullscreen({
   view: $('view'), send,
   site: () => URL.parse(tabs.active.url ?? '')?.host || 'This page',
@@ -104,6 +104,9 @@ function showToolbar() {
   }
   $('back').disabled = tab.home ? !tab.url : !tab.back;
   $('forward').disabled = tab.home || !tab.forward;
+  const site = !tab.home && /^https?:/i.test(tab.url ?? '');
+  $('bookmark').disabled = !site;
+  $('bookmark').setAttribute('aria-pressed', !!site && home.bookmarked(tab.url));
   document.title = tab.home ? 'manganese' : tab.title || 'manganese';
 }
 function openHome() {
@@ -438,7 +441,7 @@ const handlers = {
     send('dialogAnswer', { answer });
   },
   askPermission: (data) => permissions.ask(data),
-  location: location_.handle,
+  location: whereabouts.handle,
   siteCleared({ id, error }) {
     const { resolve, reject } = clearing.get(id);
     clearing.delete(id);
@@ -556,6 +559,11 @@ if (isStatic) {
   keepUpdated({ version: $('version'), button: $('update') });
 }
 
+$('bookmark').onclick = () => {
+  const { url, title } = tabs.active;
+  home.toggleBookmark(url, title || '');
+  showToolbar();
+};
 $('home-button').onclick = () =>
     (tabs.active.home && tabs.active.url ? closeHome : openHome)();
 $('back').onclick = () => (tabs.active.home ? closeHome() : step(-1));
