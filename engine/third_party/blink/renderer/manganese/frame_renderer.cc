@@ -93,7 +93,9 @@ bool FrameRenderer::Draw(const viz::CompositorFrame& frame) {
       DrawPass(*pass, surface->getCanvas());
     }
   }
-  SkCanvas* canvas = BeginGpuFrame();
+  // Not the page's newest size, which may have changed after this was laid out.
+  const gfx::Size size = root->output_rect.size();
+  SkCanvas* canvas = BeginGpuFrame(size.width(), size.height());
   if (canvas) {
     canvas->clear(SK_ColorWHITE);
     DrawPass(*root, canvas);

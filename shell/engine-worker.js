@@ -196,9 +196,14 @@ const host = {
     saveCookies(json).catch((error) =>
         host.console(2, `Cookies were not saved: ${error.message}`));
   },
-  canvasTexture() {
-    return remote ? remote.canvasTexture(size.width, size.height)
-        : context?.getCurrentTexture();
+  // Of the frame's own size: a resized canvas would be blank until the next.
+  canvasTexture(width, height) {
+    if (remote) return remote.canvasTexture(width, height);
+    const canvas = context?.canvas;
+    if (!canvas) return undefined;
+    if (canvas.width !== width) canvas.width = width;
+    if (canvas.height !== height) canvas.height = height;
+    return context.getCurrentTexture();
   },
   download(name, mime, bytes) {
     postMessage({ type: 'download', name, mime, bytes: bytes.buffer },
@@ -499,7 +504,7 @@ const commands = {
     }
     if (width === size.width && height === size.height) return;
     size = { width, height };
-    if (context) {
+    if (context?.putImageData) {  // See canvasTexture() for WebGPU.
       context.canvas.width = width;
       context.canvas.height = height;
     }

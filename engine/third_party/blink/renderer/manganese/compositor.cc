@@ -169,16 +169,16 @@ class Tiles final : public cc::RasterBufferProvider {
 
   std::unique_ptr<cc::RasterBuffer> AcquireBufferForRaster(
       const cc::ResourcePool::InUsePoolResource& resource,
-      uint64_t resource_content_id,
-      uint64_t previous_content_id) override {
+      uint64_t,
+      uint64_t) override {
     if (!resource.backing()) {
       resource.InstallSoftwareBacking(images_, "ManganeseTile");
     }
-    return std::make_unique<Tile>(
-        images_, resource.backing()->shared_image(),
-        resource_content_id && resource_content_id == previous_content_id);
+    return std::make_unique<Tile>(images_, resource.backing()->shared_image());
   }
-  bool CanPartialRasterIntoProvidedResource() const override { return true; }
+  // Redraws whole tiles, which keeps mistakes from adding up, and costs little
+  // at this size of them.
+  bool CanPartialRasterIntoProvidedResource() const override { return false; }
   bool IsResourceReadyToDraw(
       const cc::ResourcePool::InUsePoolResource&) override {
     return true;  // The GPU does its work in order.
@@ -198,25 +198,18 @@ class Tiles final : public cc::RasterBufferProvider {
   class Tile final : public cc::RasterBuffer {
    public:
     Tile(scoped_refptr<Images> images,
-         scoped_refptr<gpu::ClientSharedImage> image,
-         bool has_previous_content)
-        : images_(std::move(images)),
-          image_(std::move(image)),
-          has_previous_content_(has_previous_content) {}
+         scoped_refptr<gpu::ClientSharedImage> image)
+        : images_(std::move(images)), image_(std::move(image)) {}
 
     void Playback(const cc::RasterSource* source,
                   const gfx::Rect& full_rect,
-                  const gfx::Rect& dirty_rect,
+                  const gfx::Rect& /*dirty_rect*/,
                   uint64_t new_content_id,
                   const gfx::AxisTransform2d& transform,
                   const cc::RasterSource::PlaybackSettings& settings,
                   const GURL& url) override {
       const gfx::Size size = image_->size();
       sk_sp<SkSurface> surface = images_->SurfaceOf(image_->mailbox());
-      gfx::Rect playback_rect = full_rect;
-      if (surface && has_previous_content_) {
-        playback_rect.Intersect(dirty_rect);
-      }
       if (!surface) {
         surface = MakeGpuSurface(size.width(), size.height());
         if (!surface) {
@@ -226,7 +219,7 @@ class Tiles final : public cc::RasterBufferProvider {
       }
       SkCanvas* canvas = surface->getCanvas();
       SkAutoCanvasRestore restore(canvas, /*doSave=*/true);
-      source->PlaybackToCanvas(canvas, size, full_rect, playback_rect,
+      source->PlaybackToCanvas(canvas, size, full_rect, full_rect,
                                transform, settings);
     }
     bool SupportsBackgroundThreadPriority() const override { return false; }
@@ -234,7 +227,6 @@ class Tiles final : public cc::RasterBufferProvider {
    private:
     const scoped_refptr<Images> images_;
     const scoped_refptr<gpu::ClientSharedImage> image_;
-    const bool has_previous_content_;
   };
 
   const scoped_refptr<Images> images_;

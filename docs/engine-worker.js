@@ -6,6 +6,7 @@
 // event loop drives it and presents its frames.
 
 import createEngine from './dist/manganese.mjs';
+import { after, orderCalls, prepareImports } from './calls.js';
 import createTls from './dist/tls.mjs';
 import { openDevice } from './gpu-device.js';
 import { receive, remoteDevice } from './gpu-remote.js';
@@ -31,6 +32,7 @@ const inFlight = new Map();  // By id: { controller, unread, wake }.
 // Bytes of a response the engine may have that no one has read yet.
 const MAX_UNREAD = 4 * 1024 * 1024;
 let size = { width: 0, height: 0 };
+let nesting = '';  // How deep the engine's calls may nest, for reports.
 let started = false;  // The engine takes no calls before manganese_start.
 let earlyResize;
 let storage = {};  // Each site's localStorage, in the engine's own encoding.
@@ -39,21 +41,13 @@ function withString(value, use) {
   const length = engine.lengthBytesUTF8(value) + 1;
   const pointer = engine._malloc(length);
   engine.stringToUTF8(value, pointer, length);
-  try {
-    return use(pointer);
-  } finally {
-    engine._free(pointer);
-  }
+  return after(use(pointer), () => engine._free(pointer));
 }
 
 function withBytes(bytes, use) {
   const pointer = engine._malloc(bytes.length || 1);
   engine.HEAPU8.set(bytes, pointer >>> 0);
-  try {
-    return use(pointer);
-  } finally {
-    engine._free(pointer);
-  }
+  return after(use(pointer), () => engine._free(pointer));
 }
 
 // One of this page's own large files.
@@ -92,8 +86,8 @@ const fromBytes = (value) =>
 
 // What the engine, which holds the cookies, says about each hop of a request.
 const hops = (id) => ({
-  send(url, method) {
-    const pointer = withString(url, (u) => withString(method, (m) =>
+  async send(url, method) {
+    const pointer = await withString(url, (u) => withString(method, (m) =>
         engine._manganese_hop_request(id, u, m)));
     if (!pointer) return [];
     const lines = engine.UTF8ToString(pointer >>> 0);
@@ -202,9 +196,14 @@ const host = {
     saveCookies(json).catch((error) =>
         host.console(2, `Cookies were not saved: ${error.message}`));
   },
-  canvasTexture() {
-    return remote ? remote.canvasTexture(size.width, size.height)
-        : context?.getCurrentTexture();
+  // Of the frame's own size: a resized canvas would be blank until the next.
+  canvasTexture(width, height) {
+    if (remote) return remote.canvasTexture(width, height);
+    const canvas = context?.canvas;
+    if (!canvas) return undefined;
+    if (canvas.width !== width) canvas.width = width;
+    if (canvas.height !== height) canvas.height = height;
+    return context.getCurrentTexture();
   },
   download(name, mime, bytes) {
     postMessage({ type: 'download', name, mime, bytes: bytes.buffer },
@@ -299,9 +298,10 @@ function addCosts(engineCost, gpuCost) {
 // Which on-screen keyboard the engine wants, and what its focused field is for
 // (an autocomplete token). See keyboard.js and autofill.js.
 let keyboard = 'none ';
-function reportKeyboard(tapped) {
-  const mode = engine.UTF8ToString(engine._manganese_keyboard() >>> 0);
-  const kind = engine.UTF8ToString(engine._manganese_autofill_kind() >>> 0);
+async function reportKeyboard(tapped) {
+  const mode = engine.UTF8ToString(await engine._manganese_keyboard() >>> 0);
+  const kind = engine.UTF8ToString(
+      await engine._manganese_autofill_kind() >>> 0);
   if (`${mode} ${kind}` === keyboard && !tapped) return;
   keyboard = `${mode} ${kind}`;
   postMessage({ type: 'keyboard', mode, kind, tapped });
@@ -345,8 +345,21 @@ function sendMove() {
 const frameDue = () =>
     lastFrame + (answering ? refreshes * REFRESH - 1.5 : FRAME_INTERVAL);
 
-function tick() {
+let ticking = false;
+async function tick() {
   timer = 0;
+  if (ticking) return;  // It schedules the next one itself.
+  ticking = true;
+  try {
+    await tickOnce();
+  } finally {
+    ticking = false;
+  }
+  const wait = frameDue() - performance.now();
+  schedule(idleTicks > 200 ? 30 : wait > 0 ? Math.min(wait, 4) : 4);
+}
+
+async function tickOnce() {
   const began = performance.now();
   // Drawn as they come, not when this timer finds them: they come in step with
   // the display, and one that has waited shows where the finger was.
@@ -356,14 +369,14 @@ function tick() {
   }
   if (moveIsNew && began >= frameDue() && framesInFlight >= 2) ++late;
   moveIsNew = false;
-  engine._manganese_tick();
+  await engine._manganese_tick();
   const now = performance.now();
   // A move still waiting came too early for this frame, or the GPU is behind.
   if (!move && now >= frameDue() && framesInFlight < 2) {
     answering = false;
-    const pixels = engine._manganese_frame() >>> 0;
+    const pixels = await engine._manganese_frame() >>> 0;
     if (pixels) {
-      reportKeyboard(false);
+      await reportKeyboard(false);
       lastFrame = now;
       idleTicks = 0;
       const { width, height } = size;
@@ -386,10 +399,8 @@ function tick() {
     }
   }
   // Between tasks no frame holds a pointer into Blink's heap.
-  if (idleTicks === 200) engine._manganese_collect_garbage();
-  else engine._manganese_collect_dropped_frames();
-  const wait = frameDue() - performance.now();
-  schedule(idleTicks > 200 ? 30 : wait > 0 ? Math.min(wait, 4) : 4);
+  if (idleTicks === 200) await engine._manganese_collect_garbage();
+  else await engine._manganese_collect_dropped_frames();
 }
 
 // Hands one of the host's files to the engine, which copies what it keeps.
@@ -401,12 +412,9 @@ function withFile(name, type, bytes, use) {
     return;
   }
   engine.HEAPU8.set(data, pointer >>> 0);
-  try {
-    withString(name, (n) => withString(type, (t) =>
-        use(n, t, pointer, data.length)));
-  } finally {
-    engine._free(pointer);
-  }
+  after(withString(name, (n) => withString(type, (t) =>
+            use(n, t, pointer, data.length))),
+        () => engine._free(pointer));
 }
 
 const commands = {
@@ -430,13 +438,18 @@ const commands = {
       device = await openGpu(canvas);
       context ??= canvas.getContext('2d', { alpha: false });
     }
+    let instance;
     engine = await createEngine({
       host,
       preinitializedWebGPUDevice: device,
       instantiateWasm(imports, done) {
+        prepareImports(imports);
         load('./dist/manganese.wasm', 'application/wasm')
             .then((reply) => WebAssembly.instantiateStreaming(reply, imports))
-            .then(({ instance, module }) => done(instance, module))
+            .then(({ instance: made, module }) => {
+              instance = made;
+              done(made, module);
+            })
             .catch((error) => postMessage({
               type: 'crash', text: `The engine did not load: ${error.message}` }));
         return {};
@@ -444,13 +457,16 @@ const commands = {
       print: (text) => host.console(1, text),
       printErr: (text) => host.console(2, text),
     });
+    nesting = orderCalls(engine, instance, site.stack);
+    if (site.stack) host.console(1, `Calls nest ${nesting}`);
     for (const url of fonts) {
       const bytes = new Uint8Array(await (await load(url, 'font/ttf')).arrayBuffer());
       withBytes(bytes, (p) => engine._manganese_add_font(p, bytes.length));
     }
     http = await opening;
     startMedia(engine, mediaTypes, gpuQueue);
-    engine._manganese_start(width, height, scale, site.compositor ? 1 : 0);
+    await engine._manganese_start(width, height, scale,
+                                  site.compositor ? 1 : 0);
     // Before anything is loaded.
     const jar = await cookies;
     if (jar) withString(jar, (p) => engine._manganese_cookies_load(p));
@@ -488,7 +504,7 @@ const commands = {
     }
     if (width === size.width && height === size.height) return;
     size = { width, height };
-    if (context) {
+    if (context?.putImageData) {  // See canvasTexture() for WebGPU.
       context.canvas.width = width;
       context.canvas.height = height;
     }
@@ -513,7 +529,7 @@ const commands = {
     engine._manganese_files_done(id);
   },
   // One step of a drag from outside. Entering and dropping describe the data.
-  drag({ phase, id, x, y, modifiers, allowed, items, effectAllowed }) {
+  async drag({ phase, id, x, y, modifiers, allowed, items, effectAllowed }) {
     if (items) {
       withString(effectAllowed, (e) => engine._manganese_drag_begin(e));
       for (const { kind, type, text, name, lastModified, bytes } of items) {
@@ -528,7 +544,7 @@ const commands = {
       }
     }
     const operation =
-        engine._manganese_drag(phase, x, y, modifiers, allowed);
+        await engine._manganese_drag(phase, x, y, modifiers, allowed);
     // Only dragover's: dragenter alone does not say whether a drop is taken.
     if (phase === 1) postMessage({ type: 'dragEffect', id, effect: operation });
   },
@@ -559,13 +575,15 @@ Object.assign(commands, clipboard.commands);
 // engine cannot go on: its own code stopped in the middle of something.
 function crash(error, doing) {
   const dead = error instanceof WebAssembly.RuntimeError ||
-      error instanceof RangeError || !started;
+      error instanceof RangeError ||
+      (WebAssembly.SuspendError && error instanceof WebAssembly.SuspendError) ||
+      !started;
   let memory = null;
   try {
     memory = engine.HEAPU8.length >> 20;
   } catch {}
   postMessage({ type: 'crash', dead, doing, memory,
-                stack: dead ? measureStack() : '',
+                stack: dead ? `${measureStack()}; calls nest ${nesting}` : '',
                 text: `${error?.name}: ${error?.message}\n${error?.stack}` });
 }
 
@@ -587,7 +605,7 @@ self.onmessage = async ({ data }) => {
       answering ||= data.type === 'mouse' || data.type === 'key' ||
           data.type === 'autofill';
       await commands[data.type](data);
-      if (data.type === 'mouse' && data.kind === 1) reportKeyboard(true);
+      if (data.type === 'mouse' && data.kind === 1) await reportKeyboard(true);
     }
     if (started) {
       idleTicks = 0;

@@ -441,20 +441,25 @@ $('go').addEventListener('submit', (event) => {
   keyboard.focus();
   navigate(url);
 });
+const COMPOSITOR = 'manganese:compositor';
+const compositor = parameters.has('compositor')
+    ? parameters.get('compositor') === '1'
+    : localStorage.getItem(COMPOSITOR) === 'on';
 const settings = createSettings({
-  isStatic, token: parameters.get('token'), scale,
+  isStatic, token: parameters.get('token'), scale, compositor,
   setScale(value) {
     scale = value;
     localStorage.setItem(SCALE, scale);
     send('resize', viewSize());
   },
+  setCompositor(on) { localStorage.setItem(COMPOSITOR, on ? 'on' : 'off'); },
   clearCookies() {
     if (ready) send('clearCookies');
     return ready;
   },
   restart() {
     tabs.save();  // They come back.
-    location.reload();  // The engine keeps the relay it started with.
+    location.reload();  // The engine keeps what it started with.
   },
 });
 $('settings-button').onclick = () => settings.open();
@@ -837,7 +842,9 @@ if (served) handlers.gpu = served.receive;
 const offscreen = served ? null : canvas.transferControlToOffscreen();
 worker.postMessage({
   type: 'start', canvas: offscreen, gpu: served?.description, siteStorage, width, height, scale,
-  relay, packed: isStatic, mediaTypes: media.playableTypes(),
+  relay, packed: isStatic, compositor, mediaTypes: media.playableTypes(),
+  // For tests: how many of the engine's calls may nest. See calls.js.
+  stack: Number(parameters.get('stack')) || undefined,
   fonts: ['./dist/fonts/Arimo.ttf', './dist/fonts/Arimo-Italic.ttf',
           './dist/fonts/Tinos.ttf', './dist/fonts/Cousine.ttf',
           './dist/fonts/NotoSansSC.ttf', './dist/fonts/NotoColorEmoji.ttf'],

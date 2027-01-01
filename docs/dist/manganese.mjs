@@ -5263,7 +5263,7 @@ var stringToUTF8Array = (str, heap, outIdx, maxBytesToWrite) => {
   
       // Only cache full string reads (when maxBytesToRead is omitted).
       // We use `== null` here since its shorter than `=== undefined`
-      var useCache = maxBytesToRead == null && ptr >= 1024 && ptr < 21558000;
+      var useCache = maxBytesToRead == null && ptr >= 1024 && ptr < 21558544;
       if (useCache) {
         var rtn = UTF8ToString_cache[ptr];
         if (rtn != null) {
@@ -10534,6 +10534,7 @@ function manganese_js_media_data(id,request,status,total,type,data,length) { Mod
 function manganese_js_media_pixels(id,out,width,height) { const pixels = Module["host"]["mediaPixels"](id, width, height); if (pixels) HEAPU8.set(pixels, out >>> 0); return pixels ? 1 : 0; }
 function manganese_js_media_taken(id) { Module["host"]["mediaTaken"](id); }
 function manganese_js_can_play(type,codecs) { return Module["host"]["canPlayType"](UTF8ToString(type), UTF8ToString(codecs)); }
+function manganese_js_fresh_stack(run,data) { Module["_manganese_run_on_stack"](run, data); }
 function manganese_js_history(tab,back,forward) { const host = Module["host"]; if (host["history"]) { host["history"](!!back, !!forward, tab); } }
 function manganese_js_tab_message(json) { const host = Module["host"]; if (host && host["tabs"]) { host["tabs"](UTF8ToString(json)); } }
 function manganese_js_websocket_connect(id,url,headers,protocols,key,accept) { const host = Module["host"]; host["websocketConnect"](id, UTF8ToString(url), UTF8ToString(headers), UTF8ToString(protocols), UTF8ToString(key), UTF8ToString(accept)); }
@@ -10542,7 +10543,7 @@ function manganese_js_websocket_close(id,code,reason) { Module["host"]["websocke
 function manganese_js_websocket_abort(id) { Module["host"]["websocketAbort"](id); }
 function manganese_js_websocket_consumed(id,bytes) { Module["host"]["websocketConsumed"](id, bytes); }
 function manganese_js_has_gpu() { return Module["preinitializedWebGPUDevice"] ? 1 : 0; }
-function manganese_js_canvas_texture() { const texture = Module["host"]["canvasTexture"](); return texture ? WebGPU.importJsTexture(texture) : 0; }
+function manganese_js_canvas_texture(width,height) { const texture = Module["host"]["canvasTexture"](width, height); return texture ? WebGPU.importJsTexture(texture) : 0; }
 function manganese_js_media_upload(player,texture) { const host = Module["host"]; return host["mediaUpload"](player, WebGPU.getJsObject(texture)) ? 1 : 0; }
 
 // Imports from the Wasm binary.
@@ -10596,6 +10597,8 @@ var _free,
   _manganese_media_paused,
   _manganese_media_read,
   _manganese_open_blocked,
+  _manganese_run_on_stack,
+  _manganese_set_stack_limit,
   _manganese_set_permission,
   _manganese_close_tab,
   _manganese_leave,
@@ -11252,6 +11255,8 @@ function assignWasmExports(wasmExports) {
   _manganese_media_paused = Module['_manganese_media_paused'] = wasmExports['manganese_media_paused'];
   _manganese_media_read = Module['_manganese_media_read'] = wasmExports['manganese_media_read'];
   _manganese_open_blocked = Module['_manganese_open_blocked'] = wasmExports['manganese_open_blocked'];
+  _manganese_run_on_stack = Module['_manganese_run_on_stack'] = wasmExports['manganese_run_on_stack'];
+  _manganese_set_stack_limit = Module['_manganese_set_stack_limit'] = wasmExports['manganese_set_stack_limit'];
   _manganese_set_permission = Module['_manganese_set_permission'] = wasmExports['manganese_set_permission'];
   _manganese_close_tab = Module['_manganese_close_tab'] = wasmExports['manganese_close_tab'];
   _manganese_leave = Module['_manganese_leave'] = wasmExports['manganese_leave'];
@@ -13160,6 +13165,8 @@ var wasmImports = {
   manganese_js_download,
   /** @export */
   manganese_js_fetch,
+  /** @export */
+  manganese_js_fresh_stack,
   /** @export */
   manganese_js_has_gpu,
   /** @export */

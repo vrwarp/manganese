@@ -6,6 +6,8 @@
 // and what passes between it and the engine's half in websocket.cc. No
 // extensions are offered, permessage-deflate included.
 
+import { after } from './calls.js';
+
 const CONTINUATION = 0, TEXT = 1, BINARY = 2, CLOSE = 8, PING = 9, PONG = 10;
 const MAX_MESSAGE = 128 * 1024 * 1024;
 const MAX_HEAD = 256 * 1024;
@@ -471,8 +473,9 @@ export function webSocketHost({ engine, connect, wake }) {
       }
       return [value];
     });
-    module[`_manganese_websocket_${name}`](...args);
-    for (const pointer of pointers) module._free(pointer);
+    after(module[`_manganese_websocket_${name}`](...args), () => {
+      for (const pointer of pointers) module._free(pointer);
+    });
     wake();
   }
 

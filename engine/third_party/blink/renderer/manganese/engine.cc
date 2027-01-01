@@ -165,7 +165,8 @@ class Engine final {
     Paint(*recorder.beginRecording());
     cc::PaintRecord record = recorder.finishRecordingAsPicture();
     const StayOnStack stay_on_stack;
-    if (SkCanvas* gpu_canvas = has_gpu_ ? BeginGpuFrame() : nullptr) {
+    if (SkCanvas* gpu_canvas =
+            has_gpu_ ? BeginGpuFrame(size_.width(), size_.height()) : nullptr) {
       gpu_canvas->clear(SK_ColorWHITE);
       cc::SkiaPaintCanvas canvas(gpu_canvas);
       canvas.drawPicture(std::move(record));
