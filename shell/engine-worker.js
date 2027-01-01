@@ -167,18 +167,41 @@ let answering = false;  // There was input since the last frame.
 const REFRESH = 1000 / 120;
 let refreshes = 1;  // From one frame to the next.
 let fewest = 1;  // 2 where the page shows them, 60 times a second.
-const costs = [];  // What the latest frames took.
+let engineCosts = [];  // What the latest frames took the engine...
+let gpuCosts = [];  // ...and the GPU, with the time for its answer to get here.
+let late = 0;  // How many of them had to wait for the GPU.
+let calm = 0;  // For how many times 8 frames a faster rate has looked possible.
+let patience = 2;  // How many it takes to try one: more each time that fails.
+let trying = 0;  // For how many more it may yet fail.
 
-function addCost(cost) {
-  costs.push(cost);
-  if (costs.length < 8) return;
-  const typical = costs.sort((a, b) => a - b)[5];  // Not led by one slow frame.
-  costs.length = 0;
-  const fits = (count, part) => typical < count * REFRESH * part;
-  if (!fits(refreshes, 0.9)) {
-    while (refreshes < 4 && !fits(refreshes, 0.9)) ++refreshes;
-  } else if (refreshes > fewest && fits(refreshes - 1, 0.7)) {
+// What most of the latest frames took, not led by one slow one.
+const typical = (costs) => costs.sort((a, b) => a - b)[costs.length * 5 >> 3];
+
+function addCosts(engineCost, gpuCost) {
+  engineCosts.push(engineCost);
+  gpuCosts.push(gpuCost);
+  if (engineCosts.length < 8) return;
+  const engineCost8 = typical(engineCosts);
+  const gpuCost8 = typical(gpuCosts);
+  // The GPU works while the engine draws the next frame, and takes its time when
+  // it has little to do, so go by whether frames wait for it.
+  const tooFast = late > 2 || engineCost8 > refreshes * REFRESH * 0.9;
+  const faster = (refreshes - 1) * REFRESH;
+  engineCosts = [];
+  gpuCosts = [];
+  late = 0;
+  if (tooFast) {
+    calm = 0;
+    if (trying) patience = Math.min(patience * 2, 32);
+    trying = 0;
+    if (refreshes < 4) ++refreshes;
+  } else if (refreshes > fewest && engineCost8 < faster * 0.8 &&
+             gpuCost8 < faster && ++calm >= patience) {
+    calm = 0;
+    trying = 4;
     --refreshes;
+  } else if (trying && !--trying) {
+    patience = 2;
   }
 }
 // Which on-screen keyboard the engine wants. See keyboard.js.
@@ -236,6 +259,7 @@ function tick() {
       (moveIsNew || began - moveTime > MOVES_END)) {
     sendMove();
   }
+  if (moveIsNew && began >= frameDue() && framesInFlight >= 2) ++late;
   moveIsNew = false;
   engine._manganese_tick();
   const now = performance.now();
@@ -260,7 +284,7 @@ function tick() {
             .then(() => { --framesInFlight; });
       }
       const end = performance.now();
-      addCost(Math.max(end - began, gpuTime ?? 0));
+      addCosts(end - began, gpuTime ?? 0);
       postMessage({ type: 'frame', time: end - now, gpu: gpuTime });
     } else {
       ++idleTicks;
