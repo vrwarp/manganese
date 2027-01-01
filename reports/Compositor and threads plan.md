@@ -27,6 +27,8 @@ Scrolling, CSS transforms and opacity animations should move pixels already draw
 
 ## Order
 
+Steps 1 and 2 are done: the setting is there, off by default. Input still goes through `ScrollAt()`.
+
 1. Build the engine unchanged, and check it against the published one.
 2. The compositor on the main thread, behind the flag. Compare all test pages with it on and off.
 3. Link with threads, still one thread in use. Serve the isolation headers from `sw.js`.

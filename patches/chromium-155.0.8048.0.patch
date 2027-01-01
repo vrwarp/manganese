@@ -1595,7 +1595,7 @@ index 99ae0e4..ff2d633 100644
  
    // viz::ContextLostObserver:
 diff --git a/cc/trees/layer_tree_host_impl.cc b/cc/trees/layer_tree_host_impl.cc
-index 7ca3816..e1700aa 100644
+index 7ca3816..4d177e9 100644
 --- a/cc/trees/layer_tree_host_impl.cc
 +++ b/cc/trees/layer_tree_host_impl.cc
 @@ -4326,6 +4326,11 @@ std::unique_ptr<RasterBufferProvider>
@@ -1610,6 +1610,56 @@ index 7ca3816..e1700aa 100644
    viz::RasterContextProvider* compositor_context_provider =
        layer_tree_frame_sink_->context_provider();
  
+@@ -5596,6 +5601,13 @@ void LayerTreeHostImpl::CreateUIResource(UIResourceId uid,
+     upload_size = gfx::ScaleToCeiledSize(source_size, scale, scale);
+   }
+ 
++#if defined(__EMSCRIPTEN__)
++  // There is no context provider and no memory to share, but
++  // ManganeseSharedImageInterface takes pixels.
++  const bool uploads_pixels = true;
++#else
++  const bool uploads_pixels = !!layer_tree_frame_sink_->context_provider();
++#endif
+   scoped_refptr<gpu::ClientSharedImage> client_shared_image;
+   gpu::SharedImageUsageSet shared_image_usage =
+       gpu::SHARED_IMAGE_USAGE_DISPLAY_READ;
+@@ -5603,7 +5615,7 @@ void LayerTreeHostImpl::CreateUIResource(UIResourceId uid,
+   // UIResource will be copied into it.
+   std::unique_ptr<gpu::ClientSharedImage::ScopedMapping> shared_mapping;
+ 
+-  if (layer_tree_frame_sink_->context_provider()) {
++  if (uploads_pixels) {
+     const auto& shared_image_caps =
+         layer_tree_frame_sink_->shared_image_interface()->GetCapabilities();
+     const bool overlay_candidate =
+@@ -5632,7 +5644,7 @@ void LayerTreeHostImpl::CreateUIResource(UIResourceId uid,
+   if (!scaled) {
+     // If not scaled, we can copy the pixels 1:1 from the source bitmap to our
+     // destination backing of a texture or shared bitmap.
+-    if (layer_tree_frame_sink_->context_provider()) {
++    if (uploads_pixels) {
+       auto sii = layer_tree_frame_sink_->shared_image_interface();
+       client_shared_image = sii->CreateSharedImage(
+           {format, upload_size, color_space, shared_image_usage,
+@@ -5675,7 +5687,7 @@ void LayerTreeHostImpl::CreateUIResource(UIResourceId uid,
+     // then upload from there into a texture. For software compositing, we scale
+     // directly into the shared memory backing.
+     sk_sp<SkSurface> scaled_surface;
+-    if (layer_tree_frame_sink_->context_provider()) {
++    if (uploads_pixels) {
+       scaled_surface = SkSurfaces::Raster(SkImageInfo::MakeN32Premul(
+           upload_size.width(), upload_size.height()));
+       CHECK(scaled_surface);  // This would fail in OOM situations.
+@@ -5696,7 +5708,7 @@ void LayerTreeHostImpl::CreateUIResource(UIResourceId uid,
+     scaled_canvas->clear(SK_ColorTRANSPARENT);
+     scaled_canvas->drawImage(source_bitmap.asImage(), 0, 0);
+ 
+-    if (layer_tree_frame_sink_->context_provider()) {
++    if (uploads_pixels) {
+       SkPixmap pixmap;
+       scaled_surface->peekPixels(&pixmap);
+       auto sii = layer_tree_frame_sink_->shared_image_interface();
 diff --git a/components/crash/core/common/BUILD.gn b/components/crash/core/common/BUILD.gn
 index 9f9da75..8d19d06 100644
 --- a/components/crash/core/common/BUILD.gn
