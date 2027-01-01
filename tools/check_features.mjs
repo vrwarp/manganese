@@ -229,6 +229,13 @@ const checks = {
     await app.page.mouse.wheel(0, 2 * Math.floor(height / 2));
     await app.rest(800);
     await inspects(20, 5 * 20 + 10, 'l5');
+    // The element pointed at in the tree is marked in the page.
+    const marked = { x: 200, y: 47 + 5 * 20, width: 300, height: 160 };
+    const before = await app.page.screenshot({ clip: marked });
+    await app.page.frameLocator('#devtools iframe')
+        .locator('.elements-tree-outline li', { hasText: '<body' }).first().hover();
+    await app.until('highlight', async () =>
+        !before.equals(await app.page.screenshot({ clip: marked })));
     await app.button('Close developer tools').click();
     await app.page.mouse.move(300, 400);
     await app.page.mouse.wheel(0, 9000);
