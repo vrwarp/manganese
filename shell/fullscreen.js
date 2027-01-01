@@ -26,6 +26,15 @@ export function createFullscreen({ view, send, site }) {
   const browserElement = () =>
       document.fullscreenElement ?? document.webkitFullscreenElement;
 
+  // They fade, from now on.
+  function restart(...elements) {
+    for (const element of elements) {
+      element.style.animation = 'none';
+      void element.offsetWidth;
+      element.style.animation = '';
+    }
+  }
+
   function set(value) {
     if (value === on) return;
     on = value;
@@ -34,12 +43,7 @@ export function createFullscreen({ view, send, site }) {
     notice.hidden = !on;
     if (on) {
       notice.textContent = `${site()} is full screen`;
-      // Fades, and comes back.
-      for (const element of [button, notice]) {
-        element.style.animation = 'none';
-        void element.offsetWidth;
-        element.style.animation = '';
-      }
+      restart(button, notice);
       // Needs a gesture recent enough; without one the view still fills the
       // window.
       (root.requestFullscreen ?? root.webkitRequestFullscreen)?.call(root)
@@ -77,5 +81,15 @@ export function createFullscreen({ view, send, site }) {
     leave();
   }, { capture: true });
   button.addEventListener('click', leave);
+  // As video controls do, the button comes back with each touch or move of the
+  // mouse. Not for each event, as they come in numbers.
+  let shownAt = 0;
+  for (const type of ['pointermove', 'pointerdown']) {
+    addEventListener(type, () => {
+      if (!on || performance.now() - shownAt < 500) return;
+      shownAt = performance.now();
+      restart(button);
+    }, { capture: true, passive: true });
+  }
   return { set, leave };
 }
