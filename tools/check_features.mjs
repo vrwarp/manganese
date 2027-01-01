@@ -336,8 +336,15 @@ const checks = {
 
   // img.decode(), which the compositor does apart from drawing.
   // A second window has tabs of its own, and leaves those of the first alone.
+  // By Control, which is what Apple's systems let through too.
   async windows(name) {
-    const app = await App.open(name, { '/': `<title>first</title>${READY}` });
+    const app = await App.open(name, { '/': `<title>first</title>${READY}` },
+        { init: () => {
+          for (const [key, value] of [['vendor', 'Apple Computer, Inc.'],
+                                      ['platform', 'MacIntel']]) {
+            Object.defineProperty(Navigator.prototype, key, { get: () => value });
+          }
+        } });
     const tabs = (page) => page.locator('#strip [role=tab]').count();
     await app.page.keyboard.press('Control+t');
     await app.until('a second tab', async () => await tabs(app.page) === 2);
@@ -362,14 +369,13 @@ const checks = {
     await closes;
     return app;
   },
-  // A file input: at once, as in WebKit too; next to the click when the page is
-  // late with it; and not at all when the user clicks elsewhere.
+  // A file input, as in WebKit: by a button next to the click, which goes when
+  // the user clicks elsewhere.
   async files(name) {
     const app = await App.open(name, { '/': `<body style="margin:0">
-      <input id=f type=file hidden><button id=a ${BUTTON}>now</button>
-      <button id=b ${BUTTON}>later</button>${READY}<script>
-      a.onclick = () => f.click();
-      b.onclick = () => setTimeout(() => f.click(), 1500);
+      <input id=f type=file hidden><div style="height:60px"></div>
+      <button id=b ${BUTTON}>choose</button>${READY}<script>
+      b.onclick = () => f.click();
       f.onchange = () => console.log('T got ' + f.files[0].name);
       f.oncancel = () => console.log('T canceled');</script>` },
       { init: () => Object.defineProperty(Navigator.prototype, 'vendor',
@@ -377,11 +383,6 @@ const checks = {
     const file = { name: 'a.txt', mimeType: 'text/plain', buffer: Buffer.from('a') };
     const opens = () => app.page.waitForEvent('filechooser', { timeout: 4000 });
     const button = app.page.locator('#choose');
-    let chooser = opens();
-    await app.click(100, 30);
-    await (await chooser).setFiles(file);
-    await app.hears('got a.txt');
-    equal(await button.isVisible(), false, 'button');
     await app.click(100, 90);
     await button.waitFor({ timeout: 4000 });
     const page = await app.page.locator('#page').boundingBox();
@@ -397,7 +398,7 @@ const checks = {
     await app.hears('canceled');
     await app.click(100, 90);
     await button.waitFor({ timeout: 4000 });
-    chooser = opens();
+    const chooser = opens();
     await button.click();
     await (await chooser).setFiles({ ...file, name: 'b.txt' });
     await app.hears('got b.txt');

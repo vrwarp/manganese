@@ -323,9 +323,10 @@ export function createTabs({ element, header, appleHost, another, onActivate,
     else open();
   }
 
-  // Where this browser lets them through; it keeps some for itself.
+  // Where this browser lets them through. On Apple's systems, an installed app
+  // never sees Command with T, N or W, so Control does as well.
   function keydown(e) {
-    const mod = appleHost ? e.metaKey : e.ctrlKey;
+    const mod = e.ctrlKey !== e.metaKey && (e.ctrlKey || appleHost);
     let act = null;
     if (e.ctrlKey && e.key === 'Tab') {
       const ordinary = tabs.filter((tab) => !tab.popup);
