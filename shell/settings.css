@@ -1,0 +1,41 @@
+#settings { width: min(460px, calc(100% - 32px)); max-height: calc(100% - 48px); padding: 0; overflow: auto; border: 1px solid #c8c8cc; border-radius: 16px; background: #f2f2f4; color: inherit; box-shadow: 0 8px 32px #0003; outline: none; }
+#settings::backdrop { background: #0004; }
+#settings form { padding: 20px; }
+#settings h1 { margin: 0 0 8px; font-size: 20px; }
+#settings a { color: #0a62d0; }
+.setting { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; padding: 12px 0; border-top: 1px solid #dcdce0; font-size: 16px; }
+.setting[hidden] { display: none; }
+.setting small { display: block; margin-top: 2px; font-size: 13px; color: #6c6c70; }
+.setting > button { flex: none; height: 36px; padding: 0 12px; border: 1px solid #c8c8cc; border-radius: 9px; background: #fff; font: inherit; }
+/* As in iOS: equal parts, and a raised one that slides to the choice. */
+.segments { --at: 0; flex: none; position: relative; display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; padding: 2px; border-radius: 9px; background: #7676801f; font-size: 14px; }
+.segments[hidden] { display: none; }
+.segments::before { content: ''; position: absolute; inset: 2px auto 2px 2px; width: calc((100% - 4px) / var(--count)); border-radius: 7px; background: #fff; box-shadow: 0 1px 4px #0003; transform: translateX(calc(100% * var(--at))); transition: transform .2s ease-out; }
+.segments.none::before { visibility: hidden; }
+.segments label { position: relative; display: grid; place-items: center; min-width: 76px; height: 32px; padding: 0 10px; border-radius: 7px; white-space: nowrap; -webkit-user-select: none; user-select: none; cursor: default; }
+.segments input { position: absolute; inset: 0; margin: 0; opacity: 0; }
+.segments label:has(:checked) { font-weight: 600; }
+.segments label:has(:focus-visible) { outline: 2px solid #0a62d0; }
+@media (prefers-reduced-motion: reduce) { .segments::before { transition: none; } }
+#relay-own, #relay-public, #relay-problem { flex-basis: 100%; min-width: 0; margin: 0; padding: 0; border: 0; font-size: 14px; line-height: 1.4; }
+#relay-own[hidden], #relay-public[hidden], #relay-problem:empty { display: none; }
+#relay-public { color: #6c6c70; }
+#relay-own label { display: block; margin: 8px 0 12px; font-weight: 600; }
+#relay-own input { display: block; width: 100%; height: 40px; margin-top: 4px; padding: 0 12px; border: 1px solid #c8c8cc; border-radius: 9px; background: #fff; color: inherit; font: inherit; font-size: 16px; font-weight: 400; }
+#relay-own p { margin: 0; color: #6c6c70; overflow-wrap: anywhere; }
+#relay-problem, #welcome-problem { color: #b3261e; overflow-wrap: anywhere; }
+.ends { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
+.ends button { padding: 0 20px; font-size: 16px; }
+.ends button:last-child, #welcome button { background: #0a62d0; color: #fff; }
+.ends button:first-child { color: #0a62d0; }
+#welcome { position: absolute; inset: 0; overflow: auto; padding: 6vh max(20px, calc(50% - 380px)) 32px; background: #fff; line-height: 1.45; }
+#welcome[hidden] { display: none; }
+#welcome h1 { margin: 0; font-size: 26px; }
+#welcome h2 { margin: 0; font-size: 18px; }
+#welcome a { color: #0a62d0; }
+.choices { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 16px; margin: 24px 0 12px; }
+.choice { display: flex; flex-direction: column; padding: 18px; border: 1px solid #c8c8cc; border-radius: 14px; }
+.choice p { margin: 6px 0 0; }
+.choice ul { flex: 1; margin: 12px 0 18px; padding-left: 18px; }
+.choice li { margin: 6px 0; }
+#welcome button { height: 42px; padding: 0 16px; border-radius: 10px; font-size: 16px; }

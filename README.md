@@ -35,8 +35,8 @@ works too. Without WebGPU the page falls back to drawing on the CPU.
 ## Using a hosted page
 
 The page is static files, so any host can serve it, GitHub Pages included.
-Whoever opens it names a relay once. The form suggests Mercury Workshop's public
-one, which sees the names of the sites visited; their own can replace it.
+Whoever opens it names a relay once. The first screen offers Mercury Workshop's
+public one, which sees the names of the sites visited, or their own.
 
 The relay can be any [Wisp](https://github.com/MercuryWorkshop/wisp-protocol)
 server, of version 1 or 2, with or without a version 2 password. Version 2's

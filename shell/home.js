@@ -2,13 +2,17 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-// The start page: the sites visited most, and every page visited, newest
-// first. They are kept in this page's own localStorage, which sites cannot
+// The start page: a row of sites, and below it every page visited, newest first. They are kept in this page's own localStorage, which sites cannot
 // read: theirs is the engine's.
 
 const KEY = 'manganese:visits';
 const MOST = 1000;  // Pages remembered.
-const TILES = 8;
+const SITES = [  // Always in the row, before the pages visited most.
+  { url: 'https://vibe-grimoire.vrwarp.com/', title: 'Vibe Grimoire', letter: 'V' },
+  { url: 'https://duckduckgo.com/', title: 'DuckDuckGo', letter: 'D' },
+  { url: 'https://news.ycombinator.com/', title: 'Hacker News', letter: 'H' },
+];
+const TILES = 9;
 const ROWS = 50;  // Shown at first, and added by each "Show more".
 
 const make = (tag, className, ...children) => {
@@ -29,11 +33,11 @@ const shortened = (url) => {
 };
 
 // A letter on a color of the site's own.
-function badge(url) {
+function badge(url, letter) {
   const name = host(url);
   let hue = 0;
-  for (const letter of name) hue = (hue * 31 + letter.codePointAt(0)) % 360;
-  const element = make('span', 'badge', [...name][0].toUpperCase());
+  for (const one of name) hue = (hue * 31 + one.codePointAt(0)) % 360;
+  const element = make('span', 'badge', letter ?? [...name][0].toUpperCase());
   element.style.background = `hsl(${hue} 45% 42%)`;
   element.setAttribute('aria-hidden', 'true');
   return element;
@@ -50,8 +54,8 @@ function day(time) {
 }
 
 // `element` is filled with the start page. `open` is called with the address of
-// a page that the user picks, and `example` is offered when there are none.
-export function createHome({ element, open, example }) {
+// a page that the user picks.
+export function createHome({ element, open }) {
   let visits = [];  // {url, title, time, count}, newest first.
   let rows = ROWS;
 
@@ -87,15 +91,12 @@ export function createHome({ element, open, example }) {
   }
 
   function tiles() {
-    const often = visits.filter(({ count }) => count > 1)
-        .sort((a, b) => b.count - a.count || b.time - a.time).slice(0, TILES);
-    if (!often.length) return [];
-    return [
-      make('h2', '', 'Most visited'),
-      make('div', 'tiles', ...often.map(({ url, title }) =>
-          link('tile', url, badge(url),
-               make('span', 'name', title || shortened(url))))),
-    ];
+    const often = visits.filter(({ url, count }) => count > 1 &&
+                                !SITES.some((site) => site.url === url))
+        .sort((a, b) => b.count - a.count || b.time - a.time);
+    return make('div', 'tiles', ...[...SITES, ...often].slice(0, TILES).map(
+        ({ url, title, letter }) => link('tile', url, badge(url, letter),
+                                 make('span', 'name', title || shortened(url)))));
   }
 
   function row({ url, title, time }) {
@@ -116,6 +117,10 @@ export function createHome({ element, open, example }) {
   }
 
   function recent() {
+    if (!visits.length) {
+      return [make('h2', '', 'History'),
+              make('p', 'empty', 'Pages you visit will be listed here.')];
+    }
     const clear = make('button', 'clear', 'Clear history');
     clear.type = 'button';
     // The second tap does it. confirm() would stop frames, too.
@@ -157,12 +162,7 @@ export function createHome({ element, open, example }) {
   }
 
   function draw() {
-    element.replaceChildren(...visits.length ? [...tiles(), ...recent()] : [
-      make('p', 'empty', 'Pages you visit will be listed here. Type an address ' +
-           'above, or try this one:'),
-      make('div', 'tiles', link('tile', example, badge(example),
-                                make('span', 'name', shortened(example)))),
-    ]);
+    element.replaceChildren(tiles(), ...recent());
   }
 
   return {

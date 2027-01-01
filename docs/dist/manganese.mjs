@@ -10522,6 +10522,7 @@ var _free,
   _manganese_execute,
   _manganese_mouse,
   _manganese_wheel,
+  _manganese_pinch,
   _manganese_drag,
   _manganese_key,
   _manganese_response,
@@ -11141,6 +11142,7 @@ function assignWasmExports(wasmExports) {
   _manganese_execute = Module['_manganese_execute'] = wasmExports['manganese_execute'];
   _manganese_mouse = Module['_manganese_mouse'] = wasmExports['manganese_mouse'];
   _manganese_wheel = Module['_manganese_wheel'] = wasmExports['manganese_wheel'];
+  _manganese_pinch = Module['_manganese_pinch'] = wasmExports['manganese_pinch'];
   _manganese_drag = Module['_manganese_drag'] = wasmExports['manganese_drag'];
   _manganese_key = Module['_manganese_key'] = wasmExports['manganese_key'];
   _manganese_response = Module['_manganese_response'] = wasmExports['manganese_response'];

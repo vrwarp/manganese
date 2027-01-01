@@ -5,7 +5,7 @@
 #home a { color: inherit; text-decoration: none; -webkit-touch-callout: none; }
 #home .name { overflow: hidden; text-overflow: ellipsis; }
 #home .badge { flex: none; display: grid; place-items: center; color: #fff; font-weight: 600; }
-#home .tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(108px, 1fr)); gap: 8px; margin: 14px -8px 32px; }
+#home .tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(108px, 1fr)); gap: 8px; margin: -8px -8px 28px; }
 #home .tile { display: flex; flex-direction: column; align-items: center; gap: 8px; min-width: 0; padding: 12px 8px; border-radius: 12px; text-align: center; font-size: 13px; line-height: 1.3; }
 #home .tile .badge { width: 52px; height: 52px; border-radius: 13px; font-size: 24px; }
 #home .tile .name { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; max-width: 100%; overflow-wrap: anywhere; }
@@ -23,5 +23,5 @@
 #home .remove { flex: none; width: 44px; height: 44px; color: #6c6c70; }
 #home .tile:active, #home .visit:active { background: #ececef; }
 @media (hover: hover) { #home .tile:hover, #home .visit:hover { background: #f2f2f4; } }
-#home .empty { max-width: 46ch; line-height: 1.45; }
+#home .empty { margin: 12px 0; color: #6c6c70; }
 #home-button { display: grid; place-items: center; padding: 0; }

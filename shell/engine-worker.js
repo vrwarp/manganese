@@ -234,9 +234,10 @@ function merge(next) {
       move.button !== next.button) {
     return false;
   }
-  if (next.type === 'wheel') {
+  if (next.type !== 'mouse') {
     next = { ...next, dx: move.dx + next.dx, dy: move.dy + next.dy };
   }
+  if (next.type === 'pinch') next.factor *= move.factor;
   move = next;
   return true;
 }
@@ -409,6 +410,9 @@ const commands = {
     // Only dragover's: dragenter alone does not say whether a drop is taken.
     if (phase === 1) postMessage({ type: 'dragEffect', id, effect: operation });
   },
+  pinch({ x, y, dx, dy, factor }) {
+    engine._manganese_pinch(x, y, dx, dy, factor);
+  },
   showFocus() { engine._manganese_show_focus(); },
   execute({ script }) {
     withString(script, (p) => engine._manganese_execute(p));
@@ -420,7 +424,7 @@ self.onmessage = async ({ data }) => {
   // Input during startup is dropped.
   if (!started && data.type !== 'start' && data.type !== 'resize') return;
   try {
-    if (data.type === 'wheel' || (data.type === 'mouse' && data.kind === 2)) {
+    if (data.type === 'wheel' || data.type === 'pinch' || (data.type === 'mouse' && data.kind === 2)) {
       if (!merge(data)) {
         sendMove();
         move = data;

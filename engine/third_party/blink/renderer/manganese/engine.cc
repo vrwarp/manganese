@@ -8,6 +8,7 @@
 // either: each frame is recorded by Blink and drawn with WebGPU, or into a
 // bitmap if the host has no GPU.
 
+#include <algorithm>
 #include <emscripten/emscripten.h>
 #include <stdint.h>
 
@@ -55,6 +56,7 @@
 #include "third_party/blink/renderer/core/frame/local_dom_window.h"
 #include "third_party/blink/renderer/core/frame/local_frame.h"
 #include "third_party/blink/renderer/core/frame/local_frame_view.h"
+#include "third_party/blink/renderer/core/frame/visual_viewport.h"
 #include "third_party/blink/renderer/core/frame/web_frame_widget_impl.h"
 #include "third_party/blink/renderer/core/frame/web_local_frame_impl.h"
 #include "third_party/blink/renderer/core/input/event_handler.h"
@@ -270,6 +272,9 @@ class FrameClient final : public blink::WebLocalFrameClient {
   base::WeakPtrFactory<FrameClient> weak_factory_{this};
 };
 
+// As in desktop Chrome.
+constexpr float kMaxPageScale = 4;
+
 class Engine final : public blink::WebViewClient,
                      public blink::WebNonCompositedWidgetClient {
  public:
@@ -304,7 +309,7 @@ class Engine final : public blink::WebViewClient,
     web_view_->SetRendererPreferences(renderer_preferences);
     web_view_->UpdateColorProviders(
         blink::ColorProviderColorMaps::CreateDefault());
-    web_view_->SetDefaultPageScaleLimits(1, 1);
+    web_view_->SetDefaultPageScaleLimits(1, kMaxPageScale);
 
     blink::WebLocalFrame* frame = blink::WebLocalFrame::CreateMainFrame(
         web_view_, &main_client_, nullptr, mojo::NullRemote(),
@@ -356,7 +361,7 @@ class Engine final : public blink::WebViewClient,
     if (SkCanvas* gpu_canvas = has_gpu_ ? BeginGpuFrame() : nullptr) {
       gpu_canvas->clear(SK_ColorWHITE);
       cc::SkiaPaintCanvas canvas(gpu_canvas);
-      web_view_->PaintContent(&canvas, gfx::Rect(size_));
+      Paint(canvas);
       EndGpuFrame();
       return kPresented;
     }
@@ -368,7 +373,7 @@ class Engine final : public blink::WebViewClient,
     SkCanvas sk_canvas(bitmap_);
     sk_canvas.clear(SK_ColorWHITE);
     cc::SkiaPaintCanvas canvas(&sk_canvas);
-    web_view_->PaintContent(&canvas, gfx::Rect(size_));
+    Paint(canvas);
     return reinterpret_cast<uintptr_t>(bitmap_.getPixels());
   }
 
@@ -449,6 +454,27 @@ class Engine final : public blink::WebViewClient,
       return;
     }
     ScrollAt(gfx::PointF(x, y), gfx::Vector2dF(dx, dy));
+  }
+
+  // Two fingers that are now around (`x`, `y`), after they moved by (`dx`, `dy`)
+  // and their distance grew by `factor`. What is between them stays there.
+  void Pinch(float x, float y, float dx, float dy, float factor) {
+    blink::LocalFrame* frame = MainFrame() ? MainFrame()->GetFrame() : nullptr;
+    if (!frame || !frame->View()) {
+      return;
+    }
+    blink::VisualViewport& viewport =
+        web_view_->GetPage()->GetVisualViewport();
+    const float before = viewport.Scale();
+    const float after = std::clamp(before * factor, 1.f, kMaxPageScale);
+    gfx::PointF location = gfx::PointAtOffsetFromOrigin(
+        viewport.GetScrollOffset());
+    location += gfx::ScaleVector2d(gfx::Vector2dF(x - dx, y - dy),
+                                   1 / before - 1 / after);
+    viewport.SetScaleAndLocation(after, /*is_pinch_gesture_active=*/false,
+                                 location);
+    Scroll(frame->View()->GetScrollableArea(),
+           gfx::ScaleVector2d(gfx::Vector2dF(-dx, -dy), 1 / after));
   }
 
   void Key(blink::WebInputEvent::Type type,
@@ -603,14 +629,30 @@ class Engine final : public blink::WebViewClient,
                               base::DoNothing());
   }
 
-  // Scrolls the nearest box under `point` that can move that way.
-  void ScrollAt(const gfx::PointF& point, const gfx::Vector2dF& delta) {
+  // PaintContent draws the page as it is before pinch zoom, which a compositor
+  // would apply.
+  void Paint(cc::PaintCanvas& canvas) {
+    const blink::VisualViewport& viewport =
+        web_view_->GetPage()->GetVisualViewport();
+    canvas.scale(viewport.Scale(), viewport.Scale());
+    const blink::ScrollOffset offset = viewport.GetScrollOffset();
+    canvas.translate(-offset.x(), -offset.y());
+    web_view_->PaintContent(&canvas, gfx::Rect(size_));
+  }
+
+  // Scrolls the nearest box under `point` that can move that way, and then what
+  // pinch zoom shows of the page.
+  void ScrollAt(const gfx::PointF& point, const gfx::Vector2dF& distance) {
     blink::LocalFrame* frame = MainFrame() ? MainFrame()->GetFrame() : nullptr;
     if (!frame || !frame->View()) {
       return;
     }
-    const blink::HitTestLocation location(
-        frame->View()->ConvertFromRootFrame(gfx::ToFlooredPoint(point)));
+    const blink::VisualViewport& viewport =
+        web_view_->GetPage()->GetVisualViewport();
+    const gfx::Vector2dF delta =
+        gfx::ScaleVector2d(distance, 1 / viewport.Scale());
+    const blink::HitTestLocation location(frame->View()->ConvertFromRootFrame(
+        gfx::ToFlooredPoint(viewport.ViewportToRootFrame(point))));
     const blink::HitTestResult result =
         frame->GetEventHandler().HitTestResultAtLocation(location);
     blink::LayoutObject* object =
@@ -622,7 +664,7 @@ class Engine final : public blink::WebViewClient,
         return;
       }
     }
-    Scroll(frame->View()->LayoutViewport(), delta);
+    Scroll(frame->View()->GetScrollableArea(), delta);
   }
 
   bool Scroll(blink::ScrollableArea* area, const gfx::Vector2dF& delta) {
@@ -735,6 +777,14 @@ EMSCRIPTEN_KEEPALIVE void manganese_wheel(float x,
                                           float dy,
                                           int modifiers) {
   Engine::Get().Wheel(x, y, dx, dy, modifiers);
+}
+
+EMSCRIPTEN_KEEPALIVE void manganese_pinch(float x,
+                                          float y,
+                                          float dx,
+                                          float dy,
+                                          float factor) {
+  Engine::Get().Pinch(x, y, dx, dy, factor);
 }
 
 // `phase`: 0 enter, 1 over, 2 leave, 3 drop. The data is the one last
