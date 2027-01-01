@@ -538,6 +538,19 @@ const clipboard = clipboardWorker(
 Object.assign(host, clipboard.host);
 Object.assign(commands, clipboard.commands);
 
+// Tells the page what went wrong, with what there is to go by. `dead` if the
+// engine cannot go on: its own code stopped in the middle of something.
+function crash(error, doing) {
+  const dead = error instanceof WebAssembly.RuntimeError ||
+      error instanceof RangeError || !started;
+  let memory = null;
+  try {
+    memory = engine.HEAPU8.length >> 20;
+  } catch {}
+  postMessage({ type: 'crash', dead, doing, memory,
+                text: `${error?.name}: ${error?.message}\n${error?.stack}` });
+}
+
 self.onmessage = async ({ data }) => {
   if (data.type === 'gpu') return receive(data);
   // Input during startup is dropped.
@@ -563,12 +576,12 @@ self.onmessage = async ({ data }) => {
       schedule(0);
     }
   } catch (error) {
-    postMessage({ type: 'crash', text: `${error.message}\n${error.stack}` });
+    crash(error, data.type);
   }
 };
 self.addEventListener('error', (event) => {
-  postMessage({ type: 'crash', text: `${event.message}\n${event.error?.stack}` });
+  crash(event.error ?? new Error(event.message), 'script');
 });
 self.addEventListener('unhandledrejection', ({ reason }) => {
-  postMessage({ type: 'crash', text: `${reason?.message}\n${reason?.stack}` });
+  crash(reason, 'promise');
 });

@@ -10,6 +10,7 @@ import { keepUpdated } from './updates.js';
 import { createFields } from './autofill.js';
 import { createKeyboard } from './keyboard.js';
 import { createSettings } from './settings.js';
+import { createCrashReport } from './crash.js';
 import { appleHost, createClipboard } from './clipboard.js';
 import { createMenu } from './menu.js';
 import * as media from './media.js';
@@ -243,6 +244,16 @@ const menu = createMenu({
   canGo: (by) => (by < 0 ? going.back : going.forward),
 });
 
+const crashReport = createCrashReport({
+  view: $('view'),
+  about: () => ({ page: shown, scale, size: viewSize(),
+                  version: $('version').textContent }),
+  reload() {
+    if (shown) sessionStorage.setItem(RESUME, shown);
+    location.reload();
+  },
+});
+
 const handlers = {
   media: media.handle,
   ready() {
@@ -293,9 +304,13 @@ const handlers = {
   },
   frame: countFrame,
   console({ level, text }) {
+    crashReport.note(level, text);
     (level >= 3 ? console.error : level === 2 ? console.warn : console.log)(text);
   },
-  crash({ text }) { status('Crashed'); console.error(text); },
+  crash(data) {
+    if (data.dead !== false) status('Crashed');
+    crashReport.show(data);
+  },
 };
 worker.onmessage = ({ data }) => handlers[data.type]?.(data);
 worker.onerror = (event) =>
