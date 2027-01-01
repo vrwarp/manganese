@@ -14,7 +14,7 @@ T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 M=$T/manganese; mkdir -p "$M/dist"
 cp -r "$REPO/relay" "$REPO/shell" "$REPO/LICENSE" \
   "$REPO/THIRD_PARTY_LICENSE.chromium" "$REPO/README.md" "$M/"
-cp -r "$REPO/dist/fonts" "$REPO/dist/manganese.mjs" "$M/dist/"
+cp -r "$REPO/dist/fonts" "$REPO"/dist/{manganese.mjs,tls.mjs,tls.wasm,roots.pem,NOTICES.txt} "$M/dist/"
 "$1/upstream/bin/llvm-strip" --strip-all -o "$M/dist/manganese.wasm" \
   "$REPO/dist/manganese.wasm"
 node -e '

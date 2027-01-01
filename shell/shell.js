@@ -2,6 +2,8 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+import { Wisp } from './wisp.js';
+
 const $ = (id) => document.getElementById(id);
 const canvas = $('page');
 const keys = $('keys');
@@ -9,6 +11,63 @@ const parameters = new URLSearchParams(location.hash.slice(1));
 const START = parameters.get('url') ?? 'https://vibe-grimoire.vrwarp.com/';
 // Laid out in CSS pixels, drawn at this multiple of them.
 const scale = Number(parameters.get('scale') ?? devicePixelRatio);
+
+// The address of the Wisp relay that opens connections for the engine. The one
+// that served this page is it, except for a static copy of the page, which
+// tools/build_site.sh makes: then each user names their own.
+const isStatic = document.documentElement.dataset.site === 'static';
+const RELAY = 'manganese:relay';
+
+async function relayProblem(url) {
+  const wisp = new Wisp(url);
+  try {
+    await wisp.ready();
+    return '';
+  } catch {
+    return 'No Wisp relay answered at that address.';
+  } finally {
+    wisp.close();
+  }
+}
+
+function askForRelay(known) {
+  const form = $('relay');
+  $('relay-origin').textContent = location.origin;
+  $('relay-url').value = known ?? 'ws://localhost:8080/wisp/';
+  form.hidden = false;
+  return new Promise((resolve) => {
+    form.onsubmit = async (event) => {
+      event.preventDefault();
+      $('relay-problem').textContent = 'Connecting…';
+      let url = $('relay-url').value.trim().replace(/^http/i, 'ws');
+      if (!/^wss?:/i.test(url)) url = `wss://${url}`;
+      url = url.replace(/\/?$/, '/');  // Wisp addresses end in one.
+      const problem = await relayProblem(url);
+      $('relay-problem').textContent = problem;
+      if (problem) return;
+      localStorage.setItem(RELAY, url);
+      form.hidden = true;
+      resolve(url);
+    };
+  });
+}
+
+async function findRelay() {
+  if (!isStatic) {
+    const token = parameters.get('token');
+    return new URL(token ? `wisp/${token}/` : 'wisp/', location.href).href
+        .replace(/^http/, 'ws');
+  }
+  const known = localStorage.getItem(RELAY);
+  $('relay-change').hidden = false;
+  $('relay-change').onclick = async () => {
+    if (!$('relay').hidden) return;
+    await askForRelay(known);
+    location.reload();  // The engine keeps the relay it started with.
+  };
+  if (known && !await relayProblem(known)) return known;
+  return askForRelay(known);
+}
 
 // Sites' localStorage is kept in this page's own, under this prefix.
 const STORAGE = 'site:';
@@ -290,14 +349,15 @@ const siteStorage = Object.fromEntries(Object.entries(localStorage)
     .filter(([key]) => key.startsWith(STORAGE))
     .map(([key, value]) => [key.slice(STORAGE.length), value]));
 
+const relay = await findRelay();
 const { width, height } = viewSize();
 canvas.width = width;
 canvas.height = height;
 const offscreen = canvas.transferControlToOffscreen();
 worker.postMessage({
   type: 'start', canvas: offscreen, siteStorage, width, height, scale,
-  relayToken: parameters.get('token') ?? '',
-  fonts: ['/dist/fonts/Arimo.ttf', '/dist/fonts/Arimo-Italic.ttf',
-          '/dist/fonts/Tinos.ttf', '/dist/fonts/Cousine.ttf',
-          '/dist/fonts/NotoSansSC.ttf', '/dist/fonts/NotoColorEmoji.ttf'],
+  relay, packed: isStatic,
+  fonts: ['./dist/fonts/Arimo.ttf', './dist/fonts/Arimo-Italic.ttf',
+          './dist/fonts/Tinos.ttf', './dist/fonts/Cousine.ttf',
+          './dist/fonts/NotoSansSC.ttf', './dist/fonts/NotoColorEmoji.ttf'],
 }, [offscreen]);

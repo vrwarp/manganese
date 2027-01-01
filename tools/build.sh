@@ -54,4 +54,6 @@ python3 "$HERE/unity.py" out/w
 third_party/ninja/ninja -C out/w "$@" manganese
 mkdir -p "$REPO/dist"
 cp out/w/wasm/manganese.mjs out/w/wasm/manganese.wasm "$REPO/dist/"
+"$REPO/tools/build_tls.sh" "$PWD" "$W/emsdk"
+python3 "$REPO/tools/notices.py" "$PWD" out/w "$REPO/dist/NOTICES.txt"
 ls -l "$REPO/dist/manganese.mjs" "$REPO/dist/manganese.wasm"
