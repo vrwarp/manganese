@@ -151,6 +151,7 @@ class Tab final : public blink::WebViewClient,
   void ScheduleNonCompositedAnimation() override { needs_frame_ = true; }
 
  private:
+  void UpdateCompositor();
   void InitializeWidget(blink::WebLocalFrame* frame);
   void AskToLeave(const char* kind);
   void Destroy();

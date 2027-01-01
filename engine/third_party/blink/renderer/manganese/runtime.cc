@@ -10,7 +10,9 @@
 
 #include <stdint.h>
 
+#include <list>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 
@@ -31,7 +33,9 @@
 #include "base/no_destructor.h"
 #include "base/observer_list.h"
 #include "base/path_service.h"
+#include "base/synchronization/lock.h"
 #include "base/task/single_thread_task_runner.h"
+#include "base/thread_annotations.h"
 #include "base/task/thread_pool.h"
 #include "mojo/core/embedder/embedder.h"
 #include "mojo/public/cpp/bindings/binder_map.h"
@@ -58,27 +62,65 @@ namespace manganese {
 
 namespace {
 
-// Discardable memory that is never discarded: linear memory cannot be handed
-// back to anything, so a purge would achieve nothing.
-std::string& OwnUserAgent() {
-  static base::NoDestructor<std::string> user_agent(
-      "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like "
-      "Gecko) Chrome/155.0.0.0 Safari/537.36");
-  return *user_agent;
-}
+// Discardable memory out of the C heap. Nothing says when memory runs short, so
+// what is not in use is kept up to a limit, and the oldest of it goes first.
+// Decoded images are in it, of which the compositor would keep a thousand.
+class HeapDiscardableMemory;
+
+class HeapDiscardableMemoryAllocator final
+    : public base::DiscardableMemoryAllocator {
+ public:
+  std::unique_ptr<base::DiscardableMemory> AllocateLockedDiscardableMemory(
+      size_t size) override;
+  size_t GetBytesAllocated() const override {
+    base::AutoLock hold(lock_);
+    return allocated_;
+  }
+  void ReleaseFreeMemory() override {
+    base::AutoLock hold(lock_);
+    DiscardDownTo(0);
+  }
+
+ private:
+  friend class HeapDiscardableMemory;
+  static constexpr size_t kUnusedLimit = 64 * 1024 * 1024;
+
+  void DiscardDownTo(size_t limit) EXCLUSIVE_LOCKS_REQUIRED(lock_);
+
+  mutable base::Lock lock_;
+  size_t allocated_ GUARDED_BY(lock_) = 0;
+  size_t unused_bytes_ GUARDED_BY(lock_) = 0;
+  // Oldest first.
+  std::list<HeapDiscardableMemory*> unused_ GUARDED_BY(lock_);
+};
 
 class HeapDiscardableMemory final : public base::DiscardableMemory {
  public:
-  HeapDiscardableMemory(size_t size, size_t* allocated)
+  HeapDiscardableMemory(size_t size, HeapDiscardableMemoryAllocator* allocator)
       : data_(std::make_unique_for_overwrite<uint8_t[]>(size)),
         size_(size),
-        allocated_(allocated) {
-    *allocated_ += size_;
+        allocator_(allocator) {}
+  ~HeapDiscardableMemory() override {
+    base::AutoLock hold(allocator_->lock_);
+    TakeIntoUse();
+    Discard();
   }
-  ~HeapDiscardableMemory() override { *allocated_ -= size_; }
 
-  bool Lock() override { return true; }
-  void Unlock() override {}
+  // False if the contents are gone, which is for good.
+  bool Lock() override {
+    base::AutoLock hold(allocator_->lock_);
+    TakeIntoUse();
+    return !!data_;
+  }
+  void Unlock() override {
+    base::AutoLock hold(allocator_->lock_);
+    if (!data_ || place_) {
+      return;
+    }
+    place_ = allocator_->unused_.insert(allocator_->unused_.end(), this);
+    allocator_->unused_bytes_ += size_;
+    allocator_->DiscardDownTo(HeapDiscardableMemoryAllocator::kUnusedLimit);
+  }
   void* data() const override { return data_.get(); }
   void DiscardForTesting() override {}
   base::trace_event::MemoryAllocatorDump* CreateMemoryAllocatorDump(
@@ -88,24 +130,51 @@ class HeapDiscardableMemory final : public base::DiscardableMemory {
   }
 
  private:
-  const std::unique_ptr<uint8_t[]> data_;
-  const size_t size_;
-  const raw_ptr<size_t> allocated_;
-};
+  friend class HeapDiscardableMemoryAllocator;
 
-class HeapDiscardableMemoryAllocator final
-    : public base::DiscardableMemoryAllocator {
- public:
-  std::unique_ptr<base::DiscardableMemory> AllocateLockedDiscardableMemory(
-      size_t size) override {
-    return std::make_unique<HeapDiscardableMemory>(size, &allocated_);
+  // Both with the allocator's lock held.
+  void TakeIntoUse() NO_THREAD_SAFETY_ANALYSIS {
+    if (place_) {
+      allocator_->unused_.erase(*place_);
+      allocator_->unused_bytes_ -= size_;
+      place_.reset();
+    }
   }
-  size_t GetBytesAllocated() const override { return allocated_; }
-  void ReleaseFreeMemory() override {}
+  void Discard() NO_THREAD_SAFETY_ANALYSIS {
+    if (data_) {
+      data_.reset();
+      allocator_->allocated_ -= size_;
+    }
+  }
 
- private:
-  size_t allocated_ = 0;
+  std::unique_ptr<uint8_t[]> data_;
+  const size_t size_;
+  const raw_ptr<HeapDiscardableMemoryAllocator> allocator_;
+  // Where it is among the unused, if it is.
+  std::optional<std::list<HeapDiscardableMemory*>::iterator> place_;
 };
+
+std::unique_ptr<base::DiscardableMemory>
+HeapDiscardableMemoryAllocator::AllocateLockedDiscardableMemory(size_t size) {
+  base::AutoLock hold(lock_);
+  allocated_ += size;
+  return std::make_unique<HeapDiscardableMemory>(size, this);
+}
+
+void HeapDiscardableMemoryAllocator::DiscardDownTo(size_t limit) {
+  while (unused_bytes_ > limit) {
+    HeapDiscardableMemory* oldest = unused_.front();
+    oldest->TakeIntoUse();
+    oldest->Discard();
+  }
+}
+
+std::string& OwnUserAgent() {
+  static base::NoDestructor<std::string> user_agent(
+      "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like "
+      "Gecko) Chrome/155.0.0.0 Safari/537.36");
+  return *user_agent;
+}
 
 class EnginePlatform final : public blink::Platform {
  public:
