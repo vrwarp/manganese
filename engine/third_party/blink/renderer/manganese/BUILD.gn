@@ -122,7 +122,10 @@ executable("engine") {
     "-sMAXIMUM_MEMORY=2GB",
     "-sEXPORTED_FUNCTIONS=_malloc,_free",
     "-sEXPORTED_RUNTIME_METHODS=HEAPU8,UTF8ToString,stringToUTF8,lengthBytesUTF8",
+    # WebRTC and TFLite are not compiled (tools/unity.py). Functions missing
+    # from the link become imports that report their name if called; data, null.
     "-sERROR_ON_UNDEFINED_SYMBOLS=0",
+    "-Wl,--unresolved-symbols=ignore-all",
     "-sMODULARIZE",
     "-sEXPORT_ES6",
     "-sFILESYSTEM=1",

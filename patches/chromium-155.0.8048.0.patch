@@ -20,7 +20,7 @@ index 488189e..8b8943e 100644
        # //build/dotfile_settings.gni instead, so that they can be shared
        # with other repos. The entries in this list should be only for files
 diff --git a/base/BUILD.gn b/base/BUILD.gn
-index 6c4537c..fc611c3 100644
+index 6c4537c..3357adf 100644
 --- a/base/BUILD.gn
 +++ b/base/BUILD.gn
 @@ -17,6 +17,7 @@
@@ -44,7 +44,7 @@ index 6c4537c..fc611c3 100644
  
  # This is here instead of in //build because //build is DEPS'd in by a few
  # subprojects that still support MSVC.
-@@ -1813,6 +1816,25 @@ component("base") {
+@@ -1813,6 +1816,27 @@ component("base") {
        "stack_canary_linux.h",
      ]
    }
@@ -61,7 +61,9 @@ index 6c4537c..fc611c3 100644
 +    # of the others.
 +    sources += [
 +      "base_paths_wasm.cc",
++      "debug/stack_trace_wasm.cc",
 +      "process/memory_stubs.cc",
++      "process/process_metrics_wasm.cc",
 +      "system/sys_info_wasm.cc",
 +      "threading/platform_thread_linux_base.cc",
 +      "threading/platform_thread_wasm.cc",
@@ -70,6 +72,20 @@ index 6c4537c..fc611c3 100644
    if (use_partition_alloc) {
      sources += [
        "allocator/dispatcher/memory_tagging.cc",
+@@ -2448,8 +2472,12 @@ component("base") {
+   # Android and MacOS have their own custom shared memory handle
+   # implementations. e.g. due to supporting both POSIX and native handles.
+   if (is_posix && !is_android && !is_apple) {
++    if (is_wasm) {
++      sources += [ "memory/platform_shared_memory_mapper_wasm.cc" ]
++    } else {
++      sources += [ "memory/platform_shared_memory_mapper_posix.cc" ]
++    }
+     sources += [
+-      "memory/platform_shared_memory_mapper_posix.cc",
+       "memory/platform_shared_memory_region_posix.cc",
+       "version_info/nix/version_extra_utils.cc",
+       "version_info/nix/version_extra_utils.h",
 diff --git a/base/allocator/partition_allocator/src/partition_alloc/page_allocator.cc b/base/allocator/partition_allocator/src/partition_alloc/page_allocator.cc
 index e7ab4f9..347acd0 100644
 --- a/base/allocator/partition_allocator/src/partition_alloc/page_allocator.cc
@@ -227,6 +243,35 @@ index 0000000..f186b40
 +}
 +
 +}  // namespace base
+diff --git b/base/debug/stack_trace_wasm.cc b/base/debug/stack_trace_wasm.cc
+new file mode 100644
+index 0000000..389c7a8
+--- /dev/null
++++ b/base/debug/stack_trace_wasm.cc
+@@ -0,0 +1,23 @@
++// Copyright 2026 The Manganese Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include <emscripten/emscripten.h>
++
++#include <ostream>
++#include <string>
++
++#include "base/debug/stack_trace.h"
++
++namespace base::debug {
++
++// The host can name the functions on the stack, but only as it is now.
++void StackTrace::OutputToStreamWithPrefixImpl(
++    std::ostream* os,
++    cstring_view prefix_string) const {
++  char text[8192];
++  emscripten_get_callstack(EM_LOG_C_STACK, text, sizeof(text));
++  *os << prefix_string.c_str() << text;
++}
++
++}  // namespace base::debug
 diff --git a/base/files/drive_info_posix.cc b/base/files/drive_info_posix.cc
 index 486f8f9..f169b2d 100644
 --- a/base/files/drive_info_posix.cc
@@ -275,6 +320,116 @@ index b44515c..1e91114 100644
  
  // Template specialization for timestamp serialization/deserialization. This
  // is used to serialize timestamps using Unix time on systems where AtomicType
+diff --git b/base/memory/platform_shared_memory_mapper_wasm.cc b/base/memory/platform_shared_memory_mapper_wasm.cc
+new file mode 100644
+index 0000000..a0fea19
+--- /dev/null
++++ b/base/memory/platform_shared_memory_mapper_wasm.cc
+@@ -0,0 +1,104 @@
++// Copyright 2026 The Manganese Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++// Emscripten gives each mmap() of a file its own copy, so two mappings of a
++// region would not see each other's writes. Here they share one buffer, which
++// is loaded from the file by the first mapping and stored by the last.
++
++#include <fcntl.h>
++#include <stdlib.h>
++#include <sys/stat.h>
++#include <unistd.h>
++
++#include <map>
++
++#include "base/compiler_specific.h"
++#include "base/files/file_util.h"
++#include "base/files/scoped_file.h"
++#include "base/logging.h"
++#include "base/memory/page_size.h"
++#include "base/memory/platform_shared_memory_mapper.h"
++#include "base/no_destructor.h"
++#include "base/numerics/checked_math.h"
++#include "base/posix/eintr_wrapper.h"
++
++namespace base {
++
++namespace {
++
++struct SharedBuffer {
++  uint8_t* data = nullptr;
++  size_t size = 0;
++  int mappings = 0;
++  // Writable if any mapping was: if none was, there is nothing to store.
++  ScopedFD file;
++  bool writable = false;
++};
++
++using SharedBuffers = std::map<ino_t, SharedBuffer>;
++
++SharedBuffers& GetSharedBuffers() {
++  static NoDestructor<SharedBuffers> buffers;
++  return *buffers;
++}
++
++}  // namespace
++
++std::optional<span<uint8_t>> PlatformSharedMemoryMapper::Map(
++    subtle::PlatformSharedMemoryHandle handle,
++    bool write_allowed,
++    uint64_t offset,
++    size_t size) {
++  struct stat info;
++  if (fstat(handle.fd, &info) != 0) {
++    return std::nullopt;
++  }
++  size_t end;
++  if (!CheckAdd(offset, size).AssignIfValid(&end) ||
++      end > static_cast<size_t>(info.st_size)) {
++    return std::nullopt;
++  }
++  auto [it, added] = GetSharedBuffers().try_emplace(info.st_ino);
++  SharedBuffer& buffer = it->second;
++  if (added) {
++    buffer.size = static_cast<size_t>(info.st_size);
++    if (posix_memalign(reinterpret_cast<void**>(&buffer.data), GetPageSize(),
++                       buffer.size) != 0 ||
++        pread(handle.fd, buffer.data, buffer.size, 0) !=
++            static_cast<ssize_t>(buffer.size)) {
++      free(buffer.data);
++      GetSharedBuffers().erase(it);
++      return std::nullopt;
++    }
++  }
++  if (write_allowed && !buffer.writable) {
++    buffer.file.reset(HANDLE_EINTR(dup(handle.fd)));
++    buffer.writable = buffer.file.is_valid();
++  }
++  ++buffer.mappings;
++  return UNSAFE_TODO(
++      span(buffer.data + static_cast<size_t>(offset), size));
++}
++
++void PlatformSharedMemoryMapper::Unmap(span<uint8_t> mapping) {
++  SharedBuffers& buffers = GetSharedBuffers();
++  for (auto it = buffers.begin(); it != buffers.end(); ++it) {
++    SharedBuffer& buffer = it->second;
++    if (mapping.data() < buffer.data ||
++        mapping.data() >= UNSAFE_TODO(buffer.data + buffer.size)) {
++      continue;
++    }
++    if (--buffer.mappings == 0) {
++      if (buffer.writable) {
++        pwrite(buffer.file.get(), buffer.data, buffer.size, 0);
++      }
++      free(buffer.data);
++      buffers.erase(it);
++    }
++    return;
++  }
++  LOG(ERROR) << "Not a mapping";
++}
++
++}  // namespace base
 diff --git a/base/memory/platform_shared_memory_region.h b/base/memory/platform_shared_memory_region.h
 index 2208550..ea5afb2 100644
 --- a/base/memory/platform_shared_memory_region.h
@@ -288,6 +443,33 @@ index 2208550..ea5afb2 100644
      kFcntlFailed,
      kReadOnlyFdNotReadOnly,
      kUnexpectedReadOnlyFd,
+diff --git a/base/memory/shared_memory_tracker.cc b/base/memory/shared_memory_tracker.cc
+index c6c3eb4..0d39d86 100644
+--- a/base/memory/shared_memory_tracker.cc
++++ b/base/memory/shared_memory_tracker.cc
+@@ -49,18 +49,22 @@ SharedMemoryTracker::GetOrCreateSharedMemoryDump(
+ 
+ void SharedMemoryTracker::IncrementMemoryUsage(
+     const SharedMemoryMapping& mapping) {
++#if !defined(__EMSCRIPTEN__)  // Mappings of one region share an address.
+   AutoLock hold(usages_lock_);
+   DCHECK(usages_.find(mapping.mapped_memory().data()) == usages_.end());
+   usages_.emplace(mapping.mapped_memory().data(),
+                   UsageInfo(mapping.mapped_memory().size(), mapping.guid()));
++#endif
+ }
+ 
+ void SharedMemoryTracker::DecrementMemoryUsage(
+     const SharedMemoryMapping& mapping) {
++#if !defined(__EMSCRIPTEN__)  // Mappings of one region share an address.
+   AutoLock hold(usages_lock_);
+   const auto it = usages_.find(mapping.mapped_memory().data());
+   CHECK(it != usages_.end());
+   usages_.erase(it);
++#endif
+ }
+ 
+ SharedMemoryTracker::SharedMemoryTracker() {
 diff --git a/base/message_loop/message_pump_for_ui.h b/base/message_loop/message_pump_for_ui.h
 index e421d75..574a1a2 100644
 --- a/base/message_loop/message_pump_for_ui.h
@@ -352,6 +534,35 @@ index 2052000..fa28322 100644
  #endif
  
  size_t GetMaxFds() {
+diff --git b/base/process/process_metrics_wasm.cc b/base/process/process_metrics_wasm.cc
+new file mode 100644
+index 0000000..061c566
+--- /dev/null
++++ b/base/process/process_metrics_wasm.cc
+@@ -0,0 +1,23 @@
++// Copyright 2026 The Manganese Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "base/memory/ptr_util.h"
++#include "base/process/process_metrics.h"
++
++namespace base {
++
++ProcessMetrics::ProcessMetrics(ProcessHandle process) : process_(process) {}
++
++// static
++std::unique_ptr<ProcessMetrics> ProcessMetrics::CreateProcessMetrics(
++    ProcessHandle process) {
++  return WrapUnique(new ProcessMetrics(process));
++}
++
++base::expected<TimeDelta, ProcessCPUUsageError>
++ProcessMetrics::GetCumulativeCPUUsage() {
++  return base::unexpected(ProcessCPUUsageError::kSystemError);
++}
++
++}  // namespace base
 diff --git a/base/process/set_process_title.cc b/base/process/set_process_title.cc
 index aacd4a8..2990954 100644
 --- a/base/process/set_process_title.cc
@@ -380,10 +591,10 @@ index 1c72e70..3520658 100644
    // resources in the multi threads. In terms of backoff for spin locks,
 diff --git b/base/system/sys_info_wasm.cc b/base/system/sys_info_wasm.cc
 new file mode 100644
-index 0000000..351b1fd
+index 0000000..94f7dcc
 --- /dev/null
 +++ b/base/system/sys_info_wasm.cc
-@@ -0,0 +1,20 @@
+@@ -0,0 +1,25 @@
 +// Copyright 2026 The Chromium Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -401,6 +612,11 @@ index 0000000..351b1fd
 +  // The most linear memory this instance may grow to. There is no machine to
 +  // ask about beyond it.
 +  return ByteSize(emscripten_get_heap_max());
++}
++
++// static
++ByteSize SysInfo::AmountOfAvailablePhysicalMemoryImpl() {
++  return ByteSize(emscripten_get_heap_max() - emscripten_get_heap_size());
 +}
 +
 +}  // namespace base
@@ -653,10 +869,10 @@ index 2c34251..993e3d7 100644
  #elif BUILDFLAG(IS_POSIX) && BUILDFLAG(IS_AIX)
 diff --git b/base/threading/platform_thread_wasm.cc b/base/threading/platform_thread_wasm.cc
 new file mode 100644
-index 0000000..60e6ef8
+index 0000000..755acd0
 --- /dev/null
 +++ b/base/threading/platform_thread_wasm.cc
-@@ -0,0 +1,38 @@
+@@ -0,0 +1,49 @@
 +// Copyright 2026 The Chromium Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -686,6 +902,17 @@ index 0000000..60e6ef8
 +int ThreadTypeToNiceValue(ThreadType thread_type) {
 +  return 0;
 +}
++
++PlatformPriorityOverride SetThreadTypeOverride(
++    PlatformThreadHandle thread_handle,
++    ThreadType thread_type) {
++  return {};
++}
++
++void RemoveThreadTypeOverride(
++    PlatformThreadHandle thread_handle,
++    const PlatformPriorityOverride& priority_override_handle,
++    ThreadType initial_thread_type) {}
 +
 +}  // namespace internal
 +
@@ -1381,6 +1608,54 @@ index c83bdec..93f19d6 100644
  
  }
 +not_needed([ "is_linux_without_udev" ])
+diff --git a/gin/v8_platform.cc b/gin/v8_platform.cc
+index d68dd80..0fe39ec 100644
+--- a/gin/v8_platform.cc
++++ b/gin/v8_platform.cc
+@@ -30,6 +30,7 @@
+ #include "gin/v8_platform_page_allocator.h"
+ #include "gin/v8_platform_thread_isolated_allocator.h"
+ #include "partition_alloc/buildflags.h"
++#include "v8/include/libplatform/libplatform.h"
+ 
+ #if PA_BUILDFLAG(USE_PARTITION_ALLOC) && PA_BUILDFLAG(HAS_64_BIT_POINTERS)
+ #include "partition_alloc/partition_address_space.h"
+@@ -269,11 +270,15 @@ std::shared_ptr<v8::TaskRunner> V8Platform::GetForegroundTaskRunner(
+ }
+ 
+ int V8Platform::NumberOfWorkerThreads() {
++#if defined(__EMSCRIPTEN__)
++  return 0;
++#else
+   // V8Platform assumes the number of workers used by the scheduler for user
+   // blocking tasks is an upper bound.
+   const size_t num_foreground_workers =
+       base::ThreadPoolInstance::Get()->GetMaxConcurrentForegroundTasks();
+   return std::max(1, static_cast<int>(num_foreground_workers));
++#endif
+ }
+ 
+ void V8Platform::PostTaskOnWorkerThreadImpl(
+@@ -300,6 +305,11 @@ std::unique_ptr<v8::JobHandle> V8Platform::CreateJobImpl(
+     v8::TaskPriority priority,
+     std::unique_ptr<v8::JobTask> job_task,
+     const v8::SourceLocation& location) {
++#if defined(__EMSCRIPTEN__)
++  // The thread that joins the job does all of it.
++  return v8::platform::NewDefaultJobHandle(this, priority, std::move(job_task),
++                                           /*num_worker_threads=*/0);
++#else
+   // Ownership of |job_task| is assumed by |worker_task|, while
+   // |max_concurrency_callback| uses an unretained pointer.
+   auto* job_task_ptr = job_task.get();
+@@ -320,6 +330,7 @@ std::unique_ptr<v8::JobHandle> V8Platform::CreateJobImpl(
+           base::Unretained(job_task_ptr)));
+ 
+   return std::make_unique<JobHandleImpl>(std::move(handle));
++#endif
+ }
+ 
+ std::unique_ptr<v8::ScopedBoostablePriority>
 diff --git a/google_apis/BUILD.gn b/google_apis/BUILD.gn
 index 4254961..bb1114e 100644
 --- a/google_apis/BUILD.gn
@@ -3265,6 +3540,20 @@ index 106c82a..ddeb63b 100644
    ]
    configs -= [ "//build/config/compiler:default_symbols" ]
    configs += blink_symbols_config
+diff --git a/third_party/blink/renderer/modules/modules_initializer.cc b/third_party/blink/renderer/modules/modules_initializer.cc
+index c43fc9b..c2353e6 100644
+--- a/third_party/blink/renderer/modules/modules_initializer.cc
++++ b/third_party/blink/renderer/modules/modules_initializer.cc
+@@ -217,7 +217,9 @@ void ModulesInitializer::Initialize() {
+   V8PerIsolateData::SetTaskAttributionTrackerFactory(
+       &scheduler::TaskAttributionTrackerImpl::Create);
+ 
++#if !defined(__EMSCRIPTEN__)  // WebRTC is not compiled there.
+   ::InitializeWebRtcModule();
++#endif
+ }
+ 
+ void ModulesInitializer::InitLocalFrame(LocalFrame& frame) const {
 diff --git a/third_party/blink/renderer/modules/webaudio/offline_audio_destination_handler.cc b/third_party/blink/renderer/modules/webaudio/offline_audio_destination_handler.cc
 index 5015f11..212756b 100644
 --- a/third_party/blink/renderer/modules/webaudio/offline_audio_destination_handler.cc
@@ -9245,6 +9534,24 @@ index b36169f..679fff6 100644
  #error Target architecture arm is only supported on arm and ia32 host
  #endif
  #if (V8_TARGET_ARCH_ARM64 && !(V8_HOST_ARCH_X64 || V8_HOST_ARCH_ARM64))
+diff --git a/v8/src/api/api.cc b/v8/src/api/api.cc
+index 51b255e..3c9f3ad 100644
+--- a/v8/src/api/api.cc
++++ b/v8/src/api/api.cc
+@@ -10159,9 +10159,13 @@ bool Isolate::HasPendingBackgroundTasks() {
+ }
+ 
+ void Isolate::RequestGarbageCollectionForTesting(GarbageCollectionType type) {
++#if !defined(__EMSCRIPTEN__)
++  // There the embedder collects between tasks, when it knows the stack holds
++  // no pointers; the flag would also give pages a gc().
+   Utils::ApiCheck(i::v8_flags.expose_gc,
+                   "v8::Isolate::RequestGarbageCollectionForTesting",
+                   "Must use --expose-gc");
++#endif
+   // The embedder must have entered the isolate (via `Isolate::Scope`) such that
+   // the GC can get the "current" isolate from TLS.
+   DCHECK_EQ(this, Isolate::TryGetCurrent());
 diff --git b/v8/src/base/debug/stack_trace_emscripten.cc b/v8/src/base/debug/stack_trace_emscripten.cc
 new file mode 100644
 index 0000000..4496139

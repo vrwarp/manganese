@@ -2,6 +2,7 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+#include "third_party/blink/public/platform/platform.h"
 #include "third_party/blink/renderer/manganese/host_fonts.h"
 
 #include <algorithm>
@@ -748,6 +749,9 @@ namespace {
 
 // The fonts changed: everything Blink concluded from them is stale.
 void FontsChanged() {
+  if (!blink::Platform::Current()) {
+    return;  // Blink has not started, so it has concluded nothing.
+  }
   blink::FontCache::Get().Invalidate();
 }
 

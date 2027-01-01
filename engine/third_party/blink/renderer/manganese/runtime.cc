@@ -140,6 +140,9 @@ class EnginePlatform final : public blink::Platform {
       media::AudioRendererSink::RenderCallback*) override {
     return std::make_unique<SilentAudioDevice>();
   }
+  scoped_refptr<base::SingleThreadTaskRunner> GetIOTaskRunner() const override {
+    return io_task_runner_;
+  }
   blink::WebCrypto* Crypto() override { return &crypto_; }
   blink::WebString UserAgent() override {
     return blink::WebString::FromUtf8(
@@ -148,6 +151,9 @@ class EnginePlatform final : public blink::Platform {
   }
 
  private:
+  // This thread's own: there is no other.
+  const scoped_refptr<base::SingleThreadTaskRunner> io_task_runner_ =
+      base::SingleThreadTaskRunner::GetCurrentDefault();
   EngineCrypto crypto_;
 };
 

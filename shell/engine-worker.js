@@ -11,6 +11,7 @@ Error.stackTraceLimit = 40;  // The engine's calls nest deeply.
 
 let engine;
 let context;  // GPUCanvasContext, or 2D where there is no GPU.
+let gpuQueue;
 let token = '';
 const inFlight = new Map();
 let size = { width: 0, height: 0 };
@@ -123,9 +124,13 @@ async function openGpu(canvas) {
     alphaMode: 'opaque',
   });
   context = gpuContext;
+  gpuQueue = device.queue;
   return device;
 }
 
+// Frames handed to the GPU that it has not finished. Past two, drawing more
+// would only add delay.
+let framesInFlight = 0;
 let timer = 0;
 let lastFrame = 0;
 let idleTicks = 0;
@@ -140,7 +145,7 @@ function tick() {
   timer = 0;
   engine._manganese_tick();
   const now = performance.now();
-  if (now - lastFrame >= 15) {
+  if (now - lastFrame >= 15 && framesInFlight < 2) {
     const pixels = engine._manganese_frame() >>> 0;
     if (pixels) {
       lastFrame = performance.now();
@@ -148,6 +153,10 @@ function tick() {
       const { width, height } = size;
       if (pixels > 1) context.putImageData(new ImageData(new Uint8ClampedArray(
           engine.HEAPU8.buffer, pixels, width * height * 4), width, height), 0, 0);
+      else {
+        ++framesInFlight;
+        gpuQueue.onSubmittedWorkDone().finally(() => { --framesInFlight; });
+      }
       postMessage({ type: 'frame', time: lastFrame - now });
     } else {
       ++idleTicks;

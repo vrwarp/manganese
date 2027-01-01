@@ -276,7 +276,7 @@ async function checkPage(browser, checker, origin, name) {
         page.workers()[0]?.evaluate(() => true).catch(() => false),
         sleep(1000).then(() => false)]);
       const next = await page.locator('#page').screenshot({ timeout: 30000 })
-          .catch((error) => log(`harness: ${error.message}`));
+          .catch((error) => void log(`harness: ${error.message}`));
       if (next && (!shot || !next.equals(shot))) {
         changed = Date.now();
         shot = next;

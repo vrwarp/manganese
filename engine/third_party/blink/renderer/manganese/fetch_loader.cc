@@ -2,8 +2,10 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+#include "mojo/public/cpp/system/data_pipe.h"
 #include "third_party/blink/renderer/manganese/fetch_loader.h"
 
+#include <algorithm>
 #include <emscripten/emscripten.h>
 
 #include <map>
@@ -243,8 +245,22 @@ void FetchLoader::OnResponse(std::unique_ptr<network::ResourceRequest> request,
   response.SetType(*type);
   const int64_t size = static_cast<int64_t>(host.body.size());
   base::WeakPtr<FetchLoader> self = weak_factory_.GetWeakPtr();
-  blink::SegmentedBuffer body;
-  body.Append(base::span(host.body));
+  std::variant<mojo::ScopedDataPipeConsumerHandle, blink::SegmentedBuffer> body;
+  if (request->destination == network::mojom::RequestDestination::kScript) {
+    // Whole, so that Blink does not stream it to a parser on another thread.
+    body.emplace<blink::SegmentedBuffer>().Append(base::span(host.body));
+  } else {
+    // A pipe, as from the network service: not every consumer takes a buffer.
+    mojo::ScopedDataPipeProducerHandle producer;
+    CHECK_EQ(mojo::CreateDataPipe(
+                 static_cast<uint32_t>(std::max<size_t>(host.body.size(), 1)),
+                 producer, body.emplace<mojo::ScopedDataPipeConsumerHandle>()),
+             MOJO_RESULT_OK);
+    if (!host.body.empty()) {
+      CHECK_EQ(producer->WriteAllData(base::as_byte_span(host.body)),
+               MOJO_RESULT_OK);
+    }
+  }
   client->DidReceiveResponse(response, std::move(body), std::nullopt);
   if (self) {
     client->DidFinishLoading(base::TimeTicks::Now(), size,

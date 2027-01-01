@@ -25,6 +25,7 @@
 #include "components/viz/common/surfaces/frame_sink_id.h"
 #include "mojo/public/cpp/bindings/associated_receiver.h"
 #include "mojo/public/cpp/bindings/associated_remote.h"
+#include "third_party/blink/public/common/web_preferences/web_preferences.h"
 #include "third_party/blink/public/common/input/web_coalesced_input_event.h"
 #include "third_party/blink/public/common/input/web_keyboard_event.h"
 #include "third_party/blink/public/common/input/web_mouse_event.h"
@@ -268,12 +269,11 @@ class Engine final : public blink::WebViewClient,
         /*page_base_background_color=*/std::nullopt,
         base::UnguessableToken::Create(), /*color_provider_colors=*/nullptr,
         /*history_index=*/-1, /*history_length=*/0));
-    blink::WebSettings* settings = web_view_->GetSettings();
-    settings->SetJavaScriptEnabled(true);
-    settings->SetLocalStorageEnabled(true);
-    settings->SetLoadsImagesAutomatically(true);
-    settings->SetDOMPasteAllowed(true);
-    settings->SetPluginsEnabled(false);
+    blink::web_pref::WebPreferences preferences;
+    preferences.local_storage_enabled = true;
+    preferences.dom_paste_enabled = true;
+    preferences.plugins_enabled = false;
+    web_view_->SetWebPreferences(preferences);
     web_view_->GetPage()->UpdateColorProvidersForTest();
     web_view_->SetDefaultPageScaleLimits(1, 1);
 
