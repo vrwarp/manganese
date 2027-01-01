@@ -47,6 +47,7 @@
 #include "third_party/blink/renderer/manganese/silent_audio_device.h"
 #include "third_party/skia/include/core/SkGraphics.h"
 #include "ui/base/l10n/l10n_util.h"
+#include "ui/base/l10n/l10n_util.h"
 #include "ui/base/resource/resource_bundle.h"
 #include "ui/base/resource/resource_scale_factor.h"
 #include "ui/base/ui_base_paths.h"
@@ -115,6 +116,30 @@ class EnginePlatform final : public blink::Platform {
     return ui::ResourceBundle::GetSharedInstance().LoadDataResourceString(
         resource_id);
   }
+  // Labels such as a file input's "Choose File".
+  blink::WebString QueryLocalizedString(int resource_id) override {
+    return resource_id < 0 ? blink::WebString()
+                           : blink::WebString::FromUtf16(
+                                 l10n_util::GetStringUTF16(resource_id));
+  }
+  blink::WebString QueryLocalizedString(
+      int resource_id,
+      const blink::WebString& value) override {
+    return resource_id < 0
+               ? blink::WebString()
+               : blink::WebString::FromUtf16(
+                     l10n_util::GetStringFUTF16(resource_id, value.Utf16()));
+  }
+  blink::WebString QueryLocalizedString(
+      int resource_id,
+      const blink::WebString& value1,
+      const blink::WebString& value2) override {
+    return resource_id < 0
+               ? blink::WebString()
+               : blink::WebString::FromUtf16(l10n_util::GetStringFUTF16(
+                     resource_id, value1.Utf16(), value2.Utf16()));
+  }
+
   scoped_refptr<base::RefCountedMemory> GetDataResourceBytes(
       int resource_id) override {
     return ui::ResourceBundle::GetSharedInstance().LoadDataResourceBytes(
@@ -161,7 +186,10 @@ class EnginePlatform final : public blink::Platform {
 
 blink::scheduler::WebThreadScheduler* InitializeRuntime() {
   base::CommandLine::Init(0, nullptr);
-  base::FeatureList::InitInstance(std::string(), std::string());
+  // Async scripts wait for the parser. Scripts run slowly here while the relay
+  // is quick, so a large one could otherwise hold up, and run ahead of, the
+  // rest of a page whose author only ever saw it arrive last.
+  base::FeatureList::InitInstance("DelayAsyncScriptExecution", std::string());
   SkGraphics::Init();
 
   CHECK(base::i18n::InitializeICU());

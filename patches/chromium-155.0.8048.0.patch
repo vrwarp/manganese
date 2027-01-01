@@ -1656,6 +1656,38 @@ index d68dd80..0fe39ec 100644
  }
  
  std::unique_ptr<v8::ScopedBoostablePriority>
+diff --git a/gin/v8_platform_page_allocator.cc b/gin/v8_platform_page_allocator.cc
+index 46a517b..379eb7d 100644
+--- a/gin/v8_platform_page_allocator.cc
++++ b/gin/v8_platform_page_allocator.cc
+@@ -71,7 +71,13 @@ size_t PageAllocator::AllocatePageSize() {
+ }
+ 
+ size_t PageAllocator::CommitPageSize() {
++#if defined(__EMSCRIPTEN__)
++  // Memory grows by 64 KiB pages, but what the allocator hands out is finer,
++  // and a commit must not need to be coarser than an allocation.
++  return partition_alloc::internal::SystemPageSize();
++#else
+   return base::GetPageSize();
++#endif
+ }
+ 
+ void PageAllocator::SetRandomMmapSeed(int64_t seed) {
+@@ -104,7 +110,12 @@ bool PageAllocator::ReleasePages(void* address,
+   uint8_t* release_base =
+       UNSAFE_TODO(reinterpret_cast<uint8_t*>(address) + new_length);
+   size_t release_size = length - new_length;
+-#if BUILDFLAG(IS_POSIX) || BUILDFLAG(IS_FUCHSIA)
++#if defined(__EMSCRIPTEN__)
++  // The pages are one block of the C heap, which can only be freed whole. The
++  // tail goes with the rest of it.
++  static_cast<void>(release_base);
++  static_cast<void>(release_size);
++#elif BUILDFLAG(IS_POSIX) || BUILDFLAG(IS_FUCHSIA)
+   // On POSIX, we can unmap the trailing pages.
+   partition_alloc::FreePages(release_base, release_size);
+ #elif BUILDFLAG(IS_WIN)
 diff --git a/google_apis/BUILD.gn b/google_apis/BUILD.gn
 index 4254961..bb1114e 100644
 --- a/google_apis/BUILD.gn
@@ -3354,6 +3386,404 @@ index cccfafe..35a6947 100644
    return "";
  #elif BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
    return "Linux x86_64";
+diff --git a/third_party/blink/renderer/core/frame/web_frame_widget_impl.cc b/third_party/blink/renderer/core/frame/web_frame_widget_impl.cc
+index aae6a60..2112314 100644
+--- a/third_party/blink/renderer/core/frame/web_frame_widget_impl.cc
++++ b/third_party/blink/renderer/core/frame/web_frame_widget_impl.cc
+@@ -1640,11 +1640,13 @@ bool WebFrameWidgetImpl::IsScrollGestureActive() const {
+ 
+ void WebFrameWidgetImpl::RequestViewportScreenshot(
+     const base::UnguessableToken& token) {
+-  LayerTreeHost()->RequestViewportScreenshot(token);
++  if (LayerTreeHost())
++    LayerTreeHost()->RequestViewportScreenshot(token);
+ }
+ 
+ void WebFrameWidgetImpl::RequestNewLocalSurfaceId() {
+-  LayerTreeHost()->RequestNewLocalSurfaceId();
++  if (LayerTreeHost())
++    LayerTreeHost()->RequestNewLocalSurfaceId();
+ }
+ 
+ void WebFrameWidgetImpl::OnDevToolsSessionConnectionChanged(bool attached) {
+@@ -1706,32 +1708,37 @@ void WebFrameWidgetImpl::Trace(Visitor* visitor) const {
+ void WebFrameWidgetImpl::SetNeedsRecalculateRasterScales() {
+   if (!View()->does_composite())
+     return;
+-  widget_base_->LayerTreeHost()->SetNeedsRecalculateRasterScales();
++  if (widget_base_->LayerTreeHost())
++    widget_base_->LayerTreeHost()->SetNeedsRecalculateRasterScales();
+ }
+ 
+ void WebFrameWidgetImpl::SetBackgroundColor(SkColor color) {
+   if (!View()->does_composite())
+     return;
+   // TODO(crbug/1308932): Remove FromColor and make all SkColor4f.
+-  widget_base_->LayerTreeHost()->set_background_color(
++  if (widget_base_->LayerTreeHost())
++    widget_base_->LayerTreeHost()->set_background_color(
+       SkColor4f::FromColor(color));
+ }
+ 
+ void WebFrameWidgetImpl::SendEarlyFinalBeginMainFrame() {
+-  widget_base_->LayerTreeHost()->RequestImmediateBeginMainFrame();
++  if (widget_base_->LayerTreeHost())
++    widget_base_->LayerTreeHost()->RequestImmediateBeginMainFrame();
+ }
+ 
+ void WebFrameWidgetImpl::SetOverscrollBehavior(
+     const cc::OverscrollBehavior& overscroll_behavior) {
+   if (!View()->does_composite())
+     return;
+-  widget_base_->LayerTreeHost()->SetOverscrollBehavior(overscroll_behavior);
++  if (widget_base_->LayerTreeHost())
++    widget_base_->LayerTreeHost()->SetOverscrollBehavior(overscroll_behavior);
+ }
+ 
+ void WebFrameWidgetImpl::SetPrefersReducedMotion(bool prefers_reduced_motion) {
+   if (!View()->does_composite())
+     return;
+-  widget_base_->LayerTreeHost()->SetPrefersReducedMotion(
++  if (widget_base_->LayerTreeHost())
++    widget_base_->LayerTreeHost()->SetPrefersReducedMotion(
+       prefers_reduced_motion);
+ }
+ 
+@@ -1739,7 +1746,8 @@ void WebFrameWidgetImpl::StartPageScaleAnimation(const gfx::Point& destination,
+                                                  bool use_anchor,
+                                                  float new_page_scale,
+                                                  base::TimeDelta duration) {
+-  widget_base_->LayerTreeHost()->StartPageScaleAnimation(
++  if (widget_base_->LayerTreeHost())
++    widget_base_->LayerTreeHost()->StartPageScaleAnimation(
+       destination, use_anchor, new_page_scale, duration);
+ }
+ 
+@@ -1926,7 +1934,8 @@ void WebFrameWidgetImpl::ScheduleAnimation(cc::BeginMainFrameReason reason,
+     return;
+   }
+ 
+-  widget_base_->LayerTreeHost()->SetNeedsAnimate(reason, urgent);
++  if (widget_base_->LayerTreeHost())
++    widget_base_->LayerTreeHost()->SetNeedsAnimate(reason, urgent);
+ }
+ 
+ void WebFrameWidgetImpl::FocusChanged(mojom::blink::FocusState focus_state) {
+@@ -2036,7 +2045,8 @@ void WebFrameWidgetImpl::UpdateVisualProperties(
+     // the compositor does in order to produce its output at the correct scale.
+     float combined_scale_factor = visual_properties.page_scale_factor *
+                                   visual_properties.compositing_scale_factor;
+-    widget_base_->LayerTreeHost()->SetExternalPageScaleFactor(
++    if (widget_base_->LayerTreeHost())
++      widget_base_->LayerTreeHost()->SetExternalPageScaleFactor(
+         combined_scale_factor, visual_properties.is_pinch_gesture_active);
+ 
+     NotifyPageScaleFactorChanged(visual_properties.page_scale_factor,
+@@ -2047,7 +2057,8 @@ void WebFrameWidgetImpl::UpdateVisualProperties(
+   } else {
+     // Ensure the external scale factor in top-level widgets is reset as it may
+     // be leftover from when a widget was nested and was promoted to top level.
+-    widget_base_->LayerTreeHost()->SetExternalPageScaleFactor(
++    if (widget_base_->LayerTreeHost())
++      widget_base_->LayerTreeHost()->SetExternalPageScaleFactor(
+         1.f,
+         /*is_external_pinch_gesture_active=*/false);
+   }
+@@ -2216,12 +2227,14 @@ void WebFrameWidgetImpl::UpdateBrowserControlsState(
+     base::optional_ref<const cc::BrowserControlsOffsetTagModifications>
+         offset_tag_modifications) {
+   DCHECK(View()->does_composite());
+-  widget_base_->LayerTreeHost()->UpdateBrowserControlsState(
++  if (widget_base_->LayerTreeHost())
++    widget_base_->LayerTreeHost()->UpdateBrowserControlsState(
+       constraints, current, animate, offset_tag_modifications);
+ }
+ 
+ void WebFrameWidgetImpl::SetHaveScrollEventHandlers(bool has_handlers) {
+-  widget_base_->LayerTreeHost()->SetHaveScrollEventHandlers(has_handlers);
++  if (widget_base_->LayerTreeHost())
++    widget_base_->LayerTreeHost()->SetHaveScrollEventHandlers(has_handlers);
+ }
+ 
+ void WebFrameWidgetImpl::SetEventListenerProperties(
+@@ -2231,7 +2244,8 @@ void WebFrameWidgetImpl::SetEventListenerProperties(
+     return;
+   }
+ 
+-  widget_base_->LayerTreeHost()->SetEventListenerProperties(
++  if (widget_base_->LayerTreeHost())
++    widget_base_->LayerTreeHost()->SetEventListenerProperties(
+       listener_class, listener_properties);
+ 
+   if (listener_class == cc::EventListenerClass::kTouchStartOrMove ||
+@@ -2259,6 +2273,9 @@ void WebFrameWidgetImpl::SetEventListenerProperties(
+ 
+ cc::EventListenerProperties WebFrameWidgetImpl::EventListenerProperties(
+     cc::EventListenerClass listener_class) const {
++  if (!widget_base_->LayerTreeHost()) {
++    return cc::EventListenerProperties::kNone;
++  }
+   return widget_base_->LayerTreeHost()->event_listener_properties(
+       listener_class);
+ }
+@@ -2294,7 +2311,8 @@ bool WebFrameWidgetImpl::StartDeferringCommits(base::TimeDelta timeout,
+ void WebFrameWidgetImpl::StopDeferringCommits() {
+   if (!View()->does_composite())
+     return;
+-  widget_base_->LayerTreeHost()->StopDeferringCommits();
++  if (widget_base_->LayerTreeHost())
++    widget_base_->LayerTreeHost()->StopDeferringCommits();
+ }
+ 
+ std::unique_ptr<cc::ScopedPauseRendering> WebFrameWidgetImpl::PauseRendering() {
+@@ -2307,7 +2325,8 @@ std::unique_ptr<cc::ScopedPauseRendering> WebFrameWidgetImpl::PauseRendering() {
+ void WebFrameWidgetImpl::RequestMainFrameOnCompositorAnimation(
+     cc::PropertyChangeForcesCommitCriteria criteria,
+     bool force_propagation) {
+-  widget_base_->LayerTreeHost()->RequestMainFrameOnCompositorAnimation(
++  if (widget_base_->LayerTreeHost())
++    widget_base_->LayerTreeHost()->RequestMainFrameOnCompositorAnimation(
+       criteria, force_propagation);
+ }
+ 
+@@ -2320,28 +2339,35 @@ std::optional<int> WebFrameWidgetImpl::GetMaxRenderBufferBounds() const {
+ 
+ std::unique_ptr<cc::ScopedDeferMainFrameUpdate>
+ WebFrameWidgetImpl::DeferMainFrameUpdate() {
++  if (!widget_base_->LayerTreeHost()) {
++    return nullptr;
++  }
+   return widget_base_->LayerTreeHost()->DeferMainFrameUpdate();
+ }
+ 
+ void WebFrameWidgetImpl::SetBrowserControlsShownRatio(float top_ratio,
+                                                       float bottom_ratio) {
+-  widget_base_->LayerTreeHost()->SetBrowserControlsShownRatio(top_ratio,
++  if (widget_base_->LayerTreeHost())
++    widget_base_->LayerTreeHost()->SetBrowserControlsShownRatio(top_ratio,
+                                                               bottom_ratio);
+ }
+ 
+ void WebFrameWidgetImpl::SetBrowserControlsParams(
+     cc::BrowserControlsParams params) {
+-  widget_base_->LayerTreeHost()->SetBrowserControlsParams(params);
++  if (widget_base_->LayerTreeHost())
++    widget_base_->LayerTreeHost()->SetBrowserControlsParams(params);
+ }
+ 
+ void WebFrameWidgetImpl::SetMaxSafeAreaInsets(
+     const gfx::InsetsF& max_safe_area_insets) {
+-  widget_base_->LayerTreeHost()->SetMaxSafeAreaInsets(max_safe_area_insets);
++  if (widget_base_->LayerTreeHost())
++    widget_base_->LayerTreeHost()->SetMaxSafeAreaInsets(max_safe_area_insets);
+ }
+ 
+ void WebFrameWidgetImpl::SynchronouslyCompositeForTesting(
+     base::TimeTicks frame_time) {
+-  widget_base_->LayerTreeHost()->CompositeForTest(frame_time, false,
++  if (widget_base_->LayerTreeHost())
++    widget_base_->LayerTreeHost()->CompositeForTest(frame_time, false,
+                                                   base::OnceClosure());
+ }
+ 
+@@ -2350,7 +2376,8 @@ void WebFrameWidgetImpl::SetDeviceColorSpaceForTesting(
+   DCHECK(ForMainFrame());
+   // We are changing the device color space from the renderer, so allocate a
+   // new viz::LocalSurfaceId to avoid surface invariants violations in tests.
+-  widget_base_->LayerTreeHost()->RequestNewLocalSurfaceId();
++  if (widget_base_->LayerTreeHost())
++    widget_base_->LayerTreeHost()->RequestNewLocalSurfaceId();
+ 
+   display::ScreenInfos screen_infos = widget_base_->screen_infos();
+   for (display::ScreenInfo& screen_info : screen_infos.screen_infos)
+@@ -2461,7 +2488,8 @@ void WebFrameWidgetImpl::ApplyViewportIntersection(
+     // embedded pages (see Frame::IsOutermostMainFrame()).
+     child_data().compositor_visible_rect =
+         intersection_state->compositor_visible_rect;
+-    widget_base_->LayerTreeHost()->SetVisualDeviceViewportIntersectionRect(
++    if (widget_base_->LayerTreeHost())
++      widget_base_->LayerTreeHost()->SetVisualDeviceViewportIntersectionRect(
+         intersection_state->compositor_visible_rect);
+   }
+   LocalRootImpl()->GetFrame()->SetViewportIntersectionFromParent(
+@@ -2601,7 +2629,8 @@ void WebFrameWidgetImpl::DidAutoResize(const gfx::Size& size) {
+   gfx::Rect size_with_dsf = gfx::Rect(gfx::ScaleToCeiledSize(
+       gfx::Rect(size_in_dips).size(),
+       widget_base_->GetScreenInfo().device_scale_factor));
+-  widget_base_->LayerTreeHost()->RequestNewLocalSurfaceId();
++  if (widget_base_->LayerTreeHost())
++    widget_base_->LayerTreeHost()->RequestNewLocalSurfaceId();
+   widget_base_->UpdateCompositorViewportRect(size_with_dsf);
+ }
+ 
+@@ -3325,6 +3354,9 @@ void WebFrameWidgetImpl::ObserveGestureEventAndResult(
+     const gfx::Vector2dF& unused_delta,
+     const cc::OverscrollBehavior& overscroll_behavior,
+     bool event_processed) {
++  if (!widget_base_->LayerTreeHost()) {
++    return;
++  }
+   const cc::LayerTreeSettings& settings =
+       widget_base_->LayerTreeHost()->GetSettings();
+   if (!settings.enable_elastic_overscroll_on_root &&
+@@ -3861,7 +3893,8 @@ void WebFrameWidgetImpl::SetRootLayer(scoped_refptr<cc::Layer> layer) {
+   // Set up some initial state before we are setting the layer.
+   if (ForSubframe() && layer) {
+     // Child local roots will always have a transparent background color.
+-    widget_base_->LayerTreeHost()->set_background_color(SkColors::kTransparent);
++    if (widget_base_->LayerTreeHost())
++      widget_base_->LayerTreeHost()->set_background_color(SkColors::kTransparent);
+     // Pass the limits even though this is for subframes, as the limits will
+     // be needed in setting the raster scale.
+     SetPageScaleStateAndLimits(1.f, false /* is_pinch_gesture_active */,
+@@ -3873,7 +3906,8 @@ void WebFrameWidgetImpl::SetRootLayer(scoped_refptr<cc::Layer> layer) {
+   if (widget_base_->WillBeDestroyed()) {
+     CHECK(!layer);
+   } else {
+-    widget_base_->LayerTreeHost()->SetRootLayer(std::move(layer));
++    if (widget_base_->LayerTreeHost())
++      widget_base_->LayerTreeHost()->SetRootLayer(std::move(layer));
+   }
+ 
+   // Notify the WebView that we did set a layer.
+@@ -3887,7 +3921,8 @@ WebFrameWidgetImpl::EnsureCompositorMutatorDispatcher(
+     scoped_refptr<base::SingleThreadTaskRunner> mutator_task_runner) {
+   if (!mutator_task_runner_) {
+     mutator_task_runner_ = std::move(mutator_task_runner);
+-    widget_base_->LayerTreeHost()->SetLayerTreeMutator(
++    if (widget_base_->LayerTreeHost())
++      widget_base_->LayerTreeHost()->SetLayerTreeMutator(
+         AnimationWorkletMutatorDispatcherImpl::CreateCompositorThreadClient(
+             mutator_dispatcher_, mutator_task_runner_));
+   }
+@@ -3917,7 +3952,8 @@ WebFrameWidgetImpl::EnsureCompositorPaintDispatcher(
+   // We check paint_task_runner_ not paint_dispatcher_ because the dispatcher is
+   // a base::WeakPtr that should only be used on the compositor thread.
+   if (!paint_task_runner_) {
+-    widget_base_->LayerTreeHost()->SetPaintWorkletLayerPainter(
++    if (widget_base_->LayerTreeHost())
++      widget_base_->LayerTreeHost()->SetPaintWorkletLayerPainter(
+         PaintWorkletPaintDispatcher::CreateCompositorThreadPainter(
+             &paint_dispatcher_));
+     paint_task_runner_ = Thread::CompositorThread()->GetTaskRunner();
+@@ -3929,7 +3965,8 @@ WebFrameWidgetImpl::EnsureCompositorPaintDispatcher(
+ 
+ void WebFrameWidgetImpl::SetDelegatedInkMetadata(
+     std::unique_ptr<gfx::DelegatedInkMetadata> metadata) {
+-  widget_base_->LayerTreeHost()->SetDelegatedInkMetadata(std::move(metadata));
++  if (widget_base_->LayerTreeHost())
++    widget_base_->LayerTreeHost()->SetDelegatedInkMetadata(std::move(metadata));
+ }
+ 
+ // Enables measuring and reporting both presentation times and swap times in
+@@ -4144,7 +4181,8 @@ void WebFrameWidgetImpl::NotifySwapAndPresentationTime(
+   if (!View()->does_composite())
+     return;
+ 
+-  widget_base_->LayerTreeHost()->QueueSwapPromise(
++  if (widget_base_->LayerTreeHost())
++    widget_base_->LayerTreeHost()->QueueSwapPromise(
+       std::make_unique<ReportTimeSwapPromise>(std::move(callbacks),
+                                               widget_base_->LayerTreeHost()
+                                                   ->GetTaskRunnerProvider()
+@@ -5336,7 +5374,8 @@ void WebFrameWidgetImpl::SetLayerTreeDebugState(
+   if (!View()->does_composite()) {
+     return;
+   }
+-  widget_base_->LayerTreeHost()->SetDebugState(state);
++  if (widget_base_->LayerTreeHost())
++    widget_base_->LayerTreeHost()->SetDebugState(state);
+ }
+ 
+ void WebFrameWidgetImpl::NotifyCompositingScaleFactorChanged(
+@@ -5379,7 +5418,8 @@ void WebFrameWidgetImpl::SetPageScaleStateAndLimits(
+     bool is_pinch_gesture_active,
+     float minimum,
+     float maximum) {
+-  widget_base_->LayerTreeHost()->SetPageScaleFactorAndLimits(page_scale_factor,
++  if (widget_base_->LayerTreeHost())
++    widget_base_->LayerTreeHost()->SetPageScaleFactorAndLimits(page_scale_factor,
+                                                              minimum, maximum);
+ 
+   // Only propagate page scale from the main frame.
+@@ -5399,7 +5439,8 @@ void WebFrameWidgetImpl::UpdateViewportDescription(
+     const ViewportDescription& viewport) {
+   bool is_device_width = viewport.max_width.IsDeviceWidth();
+   bool is_zoom_at_least_one = viewport.zoom >= 1.0 || viewport.min_zoom >= 1;
+-  widget_base_->LayerTreeHost()->UpdateViewportIsMobileOptimized(
++  if (widget_base_->LayerTreeHost())
++    widget_base_->LayerTreeHost()->UpdateViewportIsMobileOptimized(
+       (is_device_width && is_zoom_at_least_one) ||
+       (is_device_width && !viewport.zoom_is_explicit) ||
+       (viewport.max_width.IsAuto() && is_zoom_at_least_one));
+@@ -5733,7 +5774,8 @@ void WebFrameWidgetImpl::SetDeviceScaleFactorForTesting(float factor) {
+ 
+   // We are changing the device scale factor from the renderer, so allocate a
+   // new viz::LocalSurfaceId to avoid surface invariants violations in tests.
+-  widget_base_->LayerTreeHost()->RequestNewLocalSurfaceId();
++  if (widget_base_->LayerTreeHost())
++    widget_base_->LayerTreeHost()->RequestNewLocalSurfaceId();
+ 
+   display::ScreenInfos screen_infos = widget_base_->screen_infos();
+   screen_infos.mutable_current().device_scale_factor = factor;
+@@ -5779,14 +5821,16 @@ void WebFrameWidgetImpl::ApplyLocalSurfaceIdUpdate(
+   if (!View()->does_composite()) {
+     return;
+   }
+-  widget_base_->LayerTreeHost()->SetLocalSurfaceIdFromParent(id);
++  if (widget_base_->LayerTreeHost())
++    widget_base_->LayerTreeHost()->SetLocalSurfaceIdFromParent(id);
+ }
+ 
+ void WebFrameWidgetImpl::SetMayThrottleIfUndrawnFrames(
+     bool may_throttle_if_undrawn_frames) {
+   if (!View()->does_composite())
+     return;
+-  widget_base_->LayerTreeHost()->SetMayThrottleIfUndrawnFrames(
++  if (widget_base_->LayerTreeHost())
++    widget_base_->LayerTreeHost()->SetMayThrottleIfUndrawnFrames(
+       may_throttle_if_undrawn_frames);
+ }
+ 
+@@ -5822,13 +5866,17 @@ WebPlugin* WebFrameWidgetImpl::GetFocusedPluginContainer() {
+ }
+ 
+ bool WebFrameWidgetImpl::HasPendingPageScaleAnimation() {
++  if (!widget_base_->LayerTreeHost()) {
++    return false;
++  }
+   return LayerTreeHost()->HasPendingPageScaleAnimation();
+ }
+ 
+ void WebFrameWidgetImpl::UpdateNavigationStateForCompositor(
+     ukm::SourceId source_id,
+     const KURL& url) {
+-  LayerTreeHost()->SetSourceURL(source_id, GURL(url));
++  if (LayerTreeHost())
++    LayerTreeHost()->SetSourceURL(source_id, GURL(url));
+   PropagateHistorySequenceNumberToCompositor();
+ }
+ 
+@@ -5836,7 +5884,8 @@ void WebFrameWidgetImpl::PropagateHistorySequenceNumberToCompositor() {
+   DocumentLoader* loader =
+       local_root_->GetFrame()->Loader().GetDocumentLoader();
+   CHECK(loader->GetHistoryItem());
+-  LayerTreeHost()->SetPrimaryMainFrameItemSequenceNumber(
++  if (LayerTreeHost())
++    LayerTreeHost()->SetPrimaryMainFrameItemSequenceNumber(
+       loader->GetHistoryItem()->ItemSequenceNumber());
+ }
+ 
+@@ -5978,7 +6027,8 @@ void WebFrameWidgetImpl::SetWindowRectSynchronouslyForTesting(
+ 
+   // We are resizing the window from the renderer, so allocate a new
+   // viz::LocalSurfaceId to avoid surface invariants violations in tests.
+-  widget_base_->LayerTreeHost()->RequestNewLocalSurfaceId();
++  if (widget_base_->LayerTreeHost())
++    widget_base_->LayerTreeHost()->RequestNewLocalSurfaceId();
+ 
+   gfx::Rect compositor_viewport_pixel_rect(gfx::ScaleToCeiledSize(
+       new_window_rect.size(),
 diff --git a/third_party/blink/renderer/core/layout/build.gni b/third_party/blink/renderer/core/layout/build.gni
 index fd9840c..d74a39a 100644
 --- a/third_party/blink/renderer/core/layout/build.gni
@@ -4080,6 +4510,125 @@ index 0000000..ab25ebf
 +}  // namespace blink
 +
 +#endif  // THIRD_PARTY_BLINK_RENDERER_PLATFORM_HEAP_WASM_HEAP_PLATFORM_H_
+diff --git a/third_party/blink/renderer/platform/widget/widget_base.cc b/third_party/blink/renderer/platform/widget/widget_base.cc
+index e35a983..ba94e7d 100644
+--- a/third_party/blink/renderer/platform/widget/widget_base.cc
++++ b/third_party/blink/renderer/platform/widget/widget_base.cc
+@@ -423,9 +423,11 @@ scheduler::WidgetScheduler* WidgetBase::WidgetScheduler() {
+ void WidgetBase::ForceRedraw(
+     mojom::blink::Widget::ForceRedrawCallback callback) {
+   TRACE_EVENT0("renderer", "WidgetBase::ForceRedraw");
+-  LayerTreeHost()->RequestPresentationTimeForNextFrame(
++  if (LayerTreeHost())
++    LayerTreeHost()->RequestPresentationTimeForNextFrame(
+       base::BindOnce(&OnDidPresentForceDrawFrame, std::move(callback)));
+-  LayerTreeHost()->SetNeedsCommitWithForcedRedraw();
++  if (LayerTreeHost())
++    LayerTreeHost()->SetNeedsCommitWithForcedRedraw();
+ 
+   // ScheduleAnimationForWebTests() which is implemented by
+   // WebTestWebFrameWidgetImpl, providing the additional control over the
+@@ -558,10 +560,12 @@ void WidgetBase::UpdateVisualProperties(
+   Platform::Current()->SetRenderingColorSpace(
+       screen_info.display_color_spaces.GetScreenInfoColorSpace());
+ 
+-  LayerTreeHost()->SetBrowserControlsParams(
++  if (LayerTreeHost())
++    LayerTreeHost()->SetBrowserControlsParams(
+       visual_properties.browser_controls_params);
+ 
+-  LayerTreeHost()->SetVisualDeviceViewportSize(
++  if (LayerTreeHost())
++    LayerTreeHost()->SetVisualDeviceViewportSize(
+       gfx::ScaleToCeiledSize(visual_properties.visible_viewport_size_device_px,
+                              screen_info.device_scale_factor));
+ 
+@@ -611,7 +615,8 @@ void WidgetBase::WasShown(
+     // Requests with saved frames should be sent to the DelegatedFrameHost.
+     CHECK(!record_tab_switch_time_request
+                ->AllEventsAreTabSwitchesWithSavedFrame());
+-    LayerTreeHost()->RequestSuccessfulPresentationTimeForNextFrame(
++    if (LayerTreeHost())
++      LayerTreeHost()->RequestSuccessfulPresentationTimeForNextFrame(
+         tab_switch_time_recorder_.TabWasShown(*record_tab_switch_time_request));
+   }
+ 
+@@ -631,7 +636,8 @@ void WidgetBase::RequestSuccessfulPresentationTimeForNextFrame(
+ 
+   // Tab was shown while widget was already painting, eg. due to being
+   // captured.
+-  LayerTreeHost()->RequestSuccessfulPresentationTimeForNextFrame(
++  if (LayerTreeHost())
++    LayerTreeHost()->RequestSuccessfulPresentationTimeForNextFrame(
+       tab_switch_time_recorder_.TabWasShown(visible_time_request));
+ }
+ 
+@@ -1385,7 +1391,8 @@ void WidgetBase::UpdateTextInputStateInternal(bool show_virtual_keyboard,
+     // Compositing might not be initialized but input can still be dispatched
+     // to non-composited widgets so LayerTreeHost may be null.
+     if (layer_tree_view_)
+-      LayerTreeHost()->RequestForceSendMetadata();
++      if (LayerTreeHost())
++        LayerTreeHost()->RequestForceSendMetadata();
+ #endif
+   }
+ }
+@@ -1773,7 +1780,8 @@ bool WidgetBase::ShouldHandleImeEvents() {
+ 
+ void WidgetBase::RequestPresentationAfterScrollAnimationEnd(
+     mojom::blink::Widget::ForceRedrawCallback callback) {
+-  LayerTreeHost()->RequestScrollAnimationEndNotification(
++  if (LayerTreeHost())
++    LayerTreeHost()->RequestScrollAnimationEndNotification(
+       base::BindOnce(&WidgetBase::ForceRedraw, weak_ptr_factory_.GetWeakPtr(),
+                      std::move(callback)));
+ }
+@@ -1884,18 +1892,22 @@ void WidgetBase::UpdateSurfaceAndScreenInfo(
+ 
+   // Note carefully that the DSF specified in |new_screen_info| is not the
+   // DSF used by the compositor during device emulation!
+-  LayerTreeHost()->SetViewportRectAndScale(compositor_viewport_pixel_rect,
++  if (LayerTreeHost())
++    LayerTreeHost()->SetViewportRectAndScale(compositor_viewport_pixel_rect,
+                                            GetOriginalDeviceScaleFactor(),
+                                            local_surface_id_from_parent_);
+   // The VisualDeviceViewportIntersectionRect derives from the LayerTreeView's
+   // viewport size, which is set above.
+-  LayerTreeHost()->SetVisualDeviceViewportIntersectionRect(
++  if (LayerTreeHost())
++    LayerTreeHost()->SetVisualDeviceViewportIntersectionRect(
+       client_->ViewportVisibleRect());
+   if (display::Display::HasForceRasterColorProfile()) {
+-    LayerTreeHost()->SetDisplayColorSpaces(gfx::DisplayColorSpaces(
++    if (LayerTreeHost())
++      LayerTreeHost()->SetDisplayColorSpaces(gfx::DisplayColorSpaces(
+         display::Display::GetForcedRasterColorProfile()));
+   } else {
+-    LayerTreeHost()->SetDisplayColorSpaces(
++    if (LayerTreeHost())
++      LayerTreeHost()->SetDisplayColorSpaces(
+         screen_infos_.current().display_color_spaces);
+   }
+ 
+@@ -1987,7 +1999,7 @@ gfx::Rect WidgetBase::ViewRect() {
+ }
+ 
+ gfx::Rect WidgetBase::CompositorViewportRect() const {
+-  return LayerTreeHost()->device_viewport_rect();
++  return LayerTreeHost() ? LayerTreeHost()->device_viewport_rect() : gfx::Rect();
+ }
+ 
+ LCDTextPreference WidgetBase::ComputeLCDTextPreference() const {
+@@ -2086,7 +2098,8 @@ void WidgetBase::OnDevToolsSessionConnectionChanged(bool attached) {
+ }
+ 
+ void WidgetBase::RequestBeginMainFrameNotExpected(bool requested) {
+-  LayerTreeHost()->RequestBeginMainFrameNotExpected(requested);
++  if (LayerTreeHost())
++    LayerTreeHost()->RequestBeginMainFrameNotExpected(requested);
+ }
+ 
+ bool WidgetBase::AreMainFramesPausedOrDeferred() const {
 diff --git a/third_party/blink/renderer/platform/wtf/stack_util.cc b/third_party/blink/renderer/platform/wtf/stack_util.cc
 index 9dcb122..7e339cf 100644
 --- a/third_party/blink/renderer/platform/wtf/stack_util.cc
@@ -9597,10 +10146,10 @@ index 0000000..4496139
 +}  // namespace v8
 diff --git b/v8/src/base/platform/platform-emscripten.cc b/v8/src/base/platform/platform-emscripten.cc
 new file mode 100644
-index 0000000..c9e1280
+index 0000000..13d4764
 --- /dev/null
 +++ b/v8/src/base/platform/platform-emscripten.cc
-@@ -0,0 +1,124 @@
+@@ -0,0 +1,158 @@
 +// Copyright 2026 The Manganese Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -9699,10 +10248,44 @@ index 0000000..c9e1280
 +  return false;
 +}
 +
++namespace {
++
++// A file read whole: there is no memory to share with one.
++class ReadFile final : public OS::MemoryMappedFile {
++ public:
++  ReadFile(void* memory, size_t size) : memory_(memory), size_(size) {}
++  ~ReadFile() final { free(memory_); }
++  void* memory() const final { return memory_; }
++  size_t size() const final { return size_; }
++
++ private:
++  void* const memory_;
++  size_t const size_;
++};
++
++}  // namespace
++
 +// static
 +OS::MemoryMappedFile* OS::MemoryMappedFile::open(const char* name,
 +                                                 FileMode mode) {
-+  return nullptr;
++  if (mode != FileMode::kReadOnly) return nullptr;
++  FILE* file = fopen(name, "r");
++  if (!file) return nullptr;
++  MemoryMappedFile* result = nullptr;
++  if (fseek(file, 0, SEEK_END) == 0) {
++    const long size = ftell(file);  // NOLINT(runtime/int)
++    rewind(file);
++    void* memory = size > 0 ? malloc(size) : nullptr;
++    if (size == 0 ||
++        (memory &&
++         fread(memory, 1, size, file) == static_cast<size_t>(size))) {
++      result = new ReadFile(memory, size);
++    } else {
++      free(memory);
++    }
++  }
++  fclose(file);
++  return result;
 +}
 +
 +// static
@@ -10144,6 +10727,21 @@ index caa1192..0474200 100644
  #if !V8_STATIC_DISPATCH_HANDLES_BOOL
    JSDispatchTable& jdt = heap_->isolate()->js_dispatch_table();
    // Builtin dispatch handles are custom roots which are handled here.
+diff --git a/v8/src/heap/marking-visitor-inl.h b/v8/src/heap/marking-visitor-inl.h
+index 5508356..9cd580d 100644
+--- a/v8/src/heap/marking-visitor-inl.h
++++ b/v8/src/heap/marking-visitor-inl.h
+@@ -309,6 +309,10 @@ void MarkingVisitorBase<ConcreteVisitor>::VisitCppHeapPointer(
+ #else   // !V8_COMPRESS_POINTERS
+   Address cpp_heap_pointer = slot.load();
+ #endif  // !V8_COMPRESS_POINTERS
++#if V8_HOST_ARCH_WASM32
++  // The C++ heap may be sitting this collection out: see Heap::CollectGarbage.
++  if (!local_marking_worklists_->cpp_marking_state()) return;
++#endif  // V8_HOST_ARCH_WASM32
+   if (cpp_heap_pointer) {
+     local_marking_worklists_->cpp_marking_state()->MarkAndPush(
+         reinterpret_cast<void*>(cpp_heap_pointer));
 diff --git a/v8/src/maglev/maglev-assembler.h b/v8/src/maglev/maglev-assembler.h
 index ea0e60f..86e654a 100644
 --- a/v8/src/maglev/maglev-assembler.h
@@ -10159,6 +10757,25 @@ index ea0e60f..86e654a 100644
  #ifdef V8_TARGET_ARCH_64_BIT
    inline void Move(Register dst, intptr_t p);
  #endif
+diff --git a/v8/src/objects/backing-store.cc b/v8/src/objects/backing-store.cc
+index feb9f85..c4216a6 100644
+--- a/v8/src/objects/backing-store.cc
++++ b/v8/src/objects/backing-store.cc
+@@ -454,6 +454,14 @@ std::unique_ptr<BackingStore> BackingStore::AllocateWasmMemory(
+     }
+     return result;
+   };
++#if defined(__EMSCRIPTEN__)
++  // There is no address space to reserve apart from memory itself, so leave
++  // room for some growth only. Past it, growing copies.
++  if (!shared) {
++    maximum_pages =
++        std::min(maximum_pages, initial_pages + initial_pages / 4 + 16);
++  }
++#endif
+   auto backing_store = TryAllocate(maximum_pages);
+ 
+   if (!backing_store &&
 diff --git a/v8/src/wasm/baseline/arm/liftoff-assembler-arm-inl.h b/v8/src/wasm/baseline/arm/liftoff-assembler-arm-inl.h
 index 24e5971..9f6713b 100644
 --- a/v8/src/wasm/baseline/arm/liftoff-assembler-arm-inl.h

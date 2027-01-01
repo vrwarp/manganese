@@ -355,7 +355,10 @@ let status = 2;
 try {
   browser = await chromium.launch({
     // The browser only talks to the relay, on loopback.
-    args: ['--no-proxy-server', ...(options['no-gpu'] ? [] : GPU_FLAGS)],
+    // Without its trap handler, a bad memory access in the engine is reported
+    // with a stack instead of taking the whole tab down.
+    args: ['--no-proxy-server', '--disable-features=WebAssemblyTrapHandler',
+      ...(options['no-gpu'] ? [] : GPU_FLAGS)],
   });
   if (!options['no-gpu']) await probeGpu(browser, relay.origin);
   const checker = await browser.newPage();
