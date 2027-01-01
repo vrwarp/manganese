@@ -28,6 +28,7 @@
 #include "services/network/public/cpp/resource_request_body.h"
 #include "services/network/public/mojom/data_pipe_getter.mojom.h"
 #include "services/network/public/mojom/fetch_api.mojom-shared.h"
+#include "third_party/blink/public/platform/platform.h"
 #include "third_party/blink/public/platform/resource_load_info_notifier_wrapper.h"
 #include "third_party/blink/public/platform/web_url_error.h"
 #include "third_party/blink/renderer/platform/weborigin/security_origin.h"
@@ -187,7 +188,21 @@ int StartHostFetch(const GURL& url,
   static int next_id = 0;
   const int id = ++next_id;
   Pending()[id] = std::move(callback);
-  manganese_js_fetch(id, url.spec().c_str(), method.c_str(), headers.c_str(),
+  // Blink names the browser in what pages load, but not in what the embedder
+  // asks for: documents and downloads.
+  std::string all_headers = headers;
+  if (!base::StartsWith(headers, "user-agent:",
+                        base::CompareCase::INSENSITIVE_ASCII) &&
+      base::ToLowerASCII(headers).find("\nuser-agent:") == std::string::npos) {
+    all_headers +=
+        "User-Agent: " + blink::Platform::Current()->UserAgent().Utf8() + "\n";
+  }
+  if (base::ToLowerASCII(all_headers).find("accept-language:") ==
+      std::string::npos) {
+    all_headers += "Accept-Language: en-US,en;q=0.9\n";
+  }
+  manganese_js_fetch(id, url.spec().c_str(), method.c_str(),
+                     all_headers.c_str(),
                      reinterpret_cast<const uint8_t*>(body.data()),
                      static_cast<int>(body.size()));
   return id;
