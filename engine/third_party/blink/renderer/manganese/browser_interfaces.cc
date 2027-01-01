@@ -43,6 +43,7 @@
 #include "third_party/blink/renderer/manganese/cookies.h"
 #include "third_party/blink/renderer/manganese/downloads.h"
 #include "third_party/blink/renderer/manganese/file_chooser.h"
+#include "third_party/blink/renderer/manganese/websocket.h"
 #include "third_party/blink/renderer/platform/storage/blink_storage_key.h"
 #include "third_party/blink/renderer/platform/weborigin/security_origin.h"
 
@@ -357,6 +358,7 @@ void InitializeBrowserInterfaces() {
   InitializeDownloads();
   InitializeFileChooser(MainTaskRunner());
   InitializeClipboard(MainTaskRunner());
+  InitializeWebSockets(MainTaskRunner());
 }
 
 void ProvideStorageAreas(blink::WebLocalFrame* frame) {

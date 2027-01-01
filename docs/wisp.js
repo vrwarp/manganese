@@ -32,6 +32,9 @@ class Stream {
   #credit;  // Packets the relay will still take.
   #sending = [];
   #received = [];
+  #queued = 0;  // Bytes in #sending,
+  #unread = 0;  // and in #received.
+  #waiting = [];
   #reader = null;
   #ended = false;
   #error = null;
@@ -43,25 +46,42 @@ class Stream {
   }
 
   get closed() { return this.#ended; }
+  get queued() { return this.#queued; }
+  get unread() { return this.#unread; }
+
+  // Resolves once no more than `low` bytes wait to be sent, or at the end.
+  drained(low) {
+    if (this.#queued <= low || this.#ended) return Promise.resolve();
+    return new Promise((resolve) => this.#waiting.push({ low, resolve }));
+  }
 
   send(bytes) {
     // Small enough for relays that limit a message's size.
     for (let at = 0; at < bytes.length; at += 32768) {
       this.#sending.push(bytes.slice(at, at + 32768));
     }
+    this.#queued += bytes.length;
     this.#flush();
   }
 
   #flush() {
     while (this.#credit > 0 && this.#sending.length && !this.#ended) {
       --this.#credit;
-      this.#wisp.write(packet(DATA, this.#id, this.#sending.shift()));
+      const part = this.#sending.shift();
+      this.#queued -= part.length;
+      this.#wisp.write(packet(DATA, this.#id, part));
     }
+    this.#waiting = this.#waiting.filter(({ low, resolve }) =>
+        this.#queued > low && !this.#ended || resolve());
   }
 
   // The next bytes, or null at the end.
   async read() {
-    if (this.#received.length) return this.#received.shift();
+    if (this.#received.length) {
+      const bytes = this.#received.shift();
+      this.#unread -= bytes.length;
+      return bytes;
+    }
     if (this.#error) throw this.#error;
     if (this.#ended) return null;
     return new Promise((resolve, reject) => {
@@ -82,6 +102,7 @@ class Stream {
       this.#reader = null;
     } else {
       this.#received.push(bytes);
+      this.#unread += bytes.length;
     }
   }
 
@@ -98,6 +119,7 @@ class Stream {
     if (error) this.#reader?.reject(error);
     else this.#reader?.resolve(null);
     this.#reader = null;
+    for (const { resolve } of this.#waiting.splice(0)) resolve();
   }
 }
 

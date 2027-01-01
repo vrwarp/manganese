@@ -12,6 +12,7 @@ import { receive, remoteDevice } from './gpu-remote.js';
 import { clipboardWorker } from './clipboard-worker.js';
 import { HttpClient } from './http.js';
 import { loadCookies, saveCookies } from './cookie-jar.js';
+import { webSocketHost } from './websocket.js';
 
 Error.stackTraceLimit = 40;  // The engine's calls nest deeply.
 
@@ -23,8 +24,10 @@ let remote = null;
 let gpuQueue;
 let http;  // HttpClient
 let packed = false;  // The engine and fonts are stored as .gz files.
-const inFlight = new Map();
+const inFlight = new Map();  // By id: { controller, unread, wake }.
 const failed = new Set();  // Addresses that last gave no answer.
+// Bytes of a response the engine may have that no one has read yet.
+const MAX_UNREAD = 4 * 1024 * 1024;
 let size = { width: 0, height: 0 };
 let started = false;  // The engine takes no calls before manganese_start.
 let earlyResize;
@@ -104,34 +107,65 @@ const hops = (id) => ({
   },
 });
 
-function answer(id, status, url, headers, body) {
-  withString(url, (u) => withString(headers, (h) => withBytes(body, (b) =>
-      engine._manganese_response(id, status, u, h, b, body.length))));
+function respond(id, status, url, headers, length) {
+  withString(url, (u) => withString(headers, (h) =>
+      engine._manganese_response(id, status, u, h, length)));
   schedule(0);
 }
 
 const host = {
   async fetch(id, url, method, headers, body) {
     const controller = new AbortController();
-    let response;
-    inFlight.set(id, controller);
+    const { signal } = controller;
+    const request = { controller, unread: 0, wake: null };
+    inFlight.set(id, request);
+    let headed = false;
     try {
-      const reply = await http.fetch(url, method, toPairs(headers), body,
-                                     controller.signal, hops(id));
-      response = [reply.status, reply.url, toLines(reply.headers), reply.body];
-      failed.delete(url);
+      await http.fetch(url, method, toPairs(headers), body, signal, hops(id), {
+        head(reply) {
+          signal.throwIfAborted();
+          headed = true;
+          failed.delete(url);
+          respond(id, reply.status, reply.url,
+                  toLines(reply.headers), reply.length);
+        },
+        async data(bytes) {
+          signal.throwIfAborted();
+          request.unread += bytes.length;
+          withBytes(bytes, (p) =>
+              engine._manganese_response_data(id, p, bytes.length));
+          schedule(0);
+          while (request.unread > MAX_UNREAD) {
+            await new Promise((resolve) => { request.wake = resolve; });
+            signal.throwIfAborted();
+          }
+        },
+      });
+      if (inFlight.delete(id)) engine._manganese_response_end(id, 1);
     } catch (error) {
-      if (!inFlight.has(id)) return;  // Cancelled.
+      // A trap in the engine is a crash, not a failed request.
+      if (error instanceof WebAssembly.RuntimeError) throw error;
+      if (!inFlight.delete(id)) return;  // Cancelled.
       postMessage({ type: 'console', level: 3, text: `${url}: ${error.message}` });
-      response = [0, url, '', new Uint8Array()];
-      failed.add(url);
+      if (headed) engine._manganese_response_end(id, 0);
+      else {
+        failed.add(url);
+        respond(id, 0, url, '', 0);
+      }
     }
-    // Outside the try: a trap in the engine is a crash, not a failed request.
-    if (inFlight.delete(id)) answer(id, ...response);
+    schedule(0);
+  },
+  fetchConsumed(id, bytes) {
+    const request = inFlight.get(id);
+    if (!request) return;
+    request.unread -= bytes;
+    if (request.unread <= MAX_UNREAD / 2) request.wake?.();
   },
   cancel(id) {
-    inFlight.get(id)?.abort();
+    const request = inFlight.get(id);
     inFlight.delete(id);
+    request?.controller.abort();
+    request?.wake?.();
   },
   console(level, text) { postMessage({ type: 'console', level, text }); },
   committed(url) {
@@ -160,6 +194,12 @@ const host = {
     postMessage({ type: 'chooseFiles', id, accept, multiple });
   },
 };
+
+Object.assign(host, webSocketHost({
+  engine: () => engine,
+  connect: (url) => http.open(url),
+  wake: () => schedule(0),
+}));
 
 async function openGpu(canvas) {
   const device = await openDevice(

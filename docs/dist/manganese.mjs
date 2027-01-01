@@ -5263,7 +5263,7 @@ var stringToUTF8Array = (str, heap, outIdx, maxBytesToWrite) => {
   
       // Only cache full string reads (when maxBytesToRead is omitted).
       // We use `== null` here since its shorter than `=== undefined`
-      var useCache = maxBytesToRead == null && ptr >= 1024 && ptr < 21562592;
+      var useCache = maxBytesToRead == null && ptr >= 1024 && ptr < 21563168;
       if (useCache) {
         var rtn = UTF8ToString_cache[ptr];
         if (rtn != null) {
@@ -10451,6 +10451,9 @@ var stringToUTF8Array = (str, heap, outIdx, maxBytesToWrite) => {
 
 
 
+
+
+
   var syscallGetVarargP = syscallGetVarargI;
   var _exit = exitJS;
   
@@ -10509,12 +10512,19 @@ function manganese_js_committed(url) { Module["host"]["committed"](UTF8ToString(
 function manganese_js_title(title) { Module["host"]["title"](UTF8ToString(title)); }
 function manganese_js_fetch(id,url,method,headers,body,body_length) { Module["host"]["fetch"](id, UTF8ToString(url), UTF8ToString(method), UTF8ToString(headers), HEAPU8.slice(body, body + body_length)); }
 function manganese_js_cancel(id) { Module["host"]["cancel"](id); }
+function manganese_js_consumed(id,bytes) { Module["host"]["fetchConsumed"]?.(id, bytes); }
 function manganese_js_choose_files(id,accept,multiple) { const host = Module["host"]; if (!host || !host["chooseFiles"]) { return 0; } host["chooseFiles"](id, UTF8ToString(accept), !!multiple); return 1; }
+function manganese_js_websocket_connect(id,url,headers,protocols,key,accept) { const host = Module["host"]; host["websocketConnect"](id, UTF8ToString(url), UTF8ToString(headers), UTF8ToString(protocols), UTF8ToString(key), UTF8ToString(accept)); }
+function manganese_js_websocket_send(id,text,data,length) { return Module["host"]["websocketSend"]( id, !!text, HEAPU8.slice(data, data + length)); }
+function manganese_js_websocket_close(id,code,reason) { Module["host"]["websocketClose"](id, code, UTF8ToString(reason)); }
+function manganese_js_websocket_abort(id) { Module["host"]["websocketAbort"](id); }
+function manganese_js_websocket_consumed(id,bytes) { Module["host"]["websocketConsumed"](id, bytes); }
 function manganese_js_has_gpu() { return Module["preinitializedWebGPUDevice"] ? 1 : 0; }
 function manganese_js_canvas_texture() { const texture = Module["host"]["canvasTexture"](); return texture ? WebGPU.importJsTexture(texture) : 0; }
 
 // Imports from the Wasm binary.
 var _free,
+  _malloc,
   _manganese_clipboard_begin,
   _manganese_clipboard_set,
   _manganese_clipboard_file,
@@ -10546,8 +10556,16 @@ var _free,
   _manganese_hop_request,
   _manganese_hop_response,
   _manganese_response,
+  _manganese_response_data,
+  _manganese_response_end,
   _manganese_file_chosen,
   _manganese_files_done,
+  _manganese_websocket_open,
+  _manganese_websocket_message,
+  _manganese_websocket_closing,
+  _manganese_websocket_closed,
+  _manganese_websocket_failed,
+  _manganese_websocket_drained,
   _wgpuDeviceAddRef,
   _emwgpuCreateBindGroup,
   _emwgpuCreateBindGroupLayout,
@@ -10581,7 +10599,6 @@ var _free,
   _emwgpuOnRequestDeviceCompleted,
   _emwgpuOnWorkDoneCompleted,
   _emwgpuOnUncapturedError,
-  _malloc,
   _ntohs,
   __Z23_v8_internal_Get_ObjectPv,
   __Z16_As_AbstractCodem,
@@ -11147,6 +11164,7 @@ var _free,
 
 function assignWasmExports(wasmExports) {
   _free = Module['_free'] = wasmExports['free'];
+  _malloc = Module['_malloc'] = wasmExports['malloc'];
   _manganese_clipboard_begin = Module['_manganese_clipboard_begin'] = wasmExports['manganese_clipboard_begin'];
   _manganese_clipboard_set = Module['_manganese_clipboard_set'] = wasmExports['manganese_clipboard_set'];
   _manganese_clipboard_file = Module['_manganese_clipboard_file'] = wasmExports['manganese_clipboard_file'];
@@ -11178,8 +11196,16 @@ function assignWasmExports(wasmExports) {
   _manganese_hop_request = Module['_manganese_hop_request'] = wasmExports['manganese_hop_request'];
   _manganese_hop_response = Module['_manganese_hop_response'] = wasmExports['manganese_hop_response'];
   _manganese_response = Module['_manganese_response'] = wasmExports['manganese_response'];
+  _manganese_response_data = Module['_manganese_response_data'] = wasmExports['manganese_response_data'];
+  _manganese_response_end = Module['_manganese_response_end'] = wasmExports['manganese_response_end'];
   _manganese_file_chosen = Module['_manganese_file_chosen'] = wasmExports['manganese_file_chosen'];
   _manganese_files_done = Module['_manganese_files_done'] = wasmExports['manganese_files_done'];
+  _manganese_websocket_open = Module['_manganese_websocket_open'] = wasmExports['manganese_websocket_open'];
+  _manganese_websocket_message = Module['_manganese_websocket_message'] = wasmExports['manganese_websocket_message'];
+  _manganese_websocket_closing = Module['_manganese_websocket_closing'] = wasmExports['manganese_websocket_closing'];
+  _manganese_websocket_closed = Module['_manganese_websocket_closed'] = wasmExports['manganese_websocket_closed'];
+  _manganese_websocket_failed = Module['_manganese_websocket_failed'] = wasmExports['manganese_websocket_failed'];
+  _manganese_websocket_drained = Module['_manganese_websocket_drained'] = wasmExports['manganese_websocket_drained'];
   _wgpuDeviceAddRef = wasmExports['wgpuDeviceAddRef'];
   _emwgpuCreateBindGroup = wasmExports['emwgpuCreateBindGroup'];
   _emwgpuCreateBindGroupLayout = wasmExports['emwgpuCreateBindGroupLayout'];
@@ -11213,7 +11239,6 @@ function assignWasmExports(wasmExports) {
   _emwgpuOnRequestDeviceCompleted = wasmExports['emwgpuOnRequestDeviceCompleted'];
   _emwgpuOnWorkDoneCompleted = wasmExports['emwgpuOnWorkDoneCompleted'];
   _emwgpuOnUncapturedError = wasmExports['emwgpuOnUncapturedError'];
-  _malloc = Module['_malloc'] = wasmExports['malloc'];
   _ntohs = wasmExports['ntohs'];
   __Z23_v8_internal_Get_ObjectPv = Module['__Z23_v8_internal_Get_ObjectPv'] = wasmExports['_Z23_v8_internal_Get_ObjectPv'];
   __Z16_As_AbstractCodem = Module['__Z16_As_AbstractCodem'] = wasmExports['_Z16_As_AbstractCodem'];
@@ -13065,6 +13090,8 @@ var wasmImports = {
   /** @export */
   manganese_js_console,
   /** @export */
+  manganese_js_consumed,
+  /** @export */
   manganese_js_context_menu,
   /** @export */
   manganese_js_cookies_save,
@@ -13080,6 +13107,16 @@ var wasmImports = {
   manganese_js_storage_save,
   /** @export */
   manganese_js_title,
+  /** @export */
+  manganese_js_websocket_abort,
+  /** @export */
+  manganese_js_websocket_close,
+  /** @export */
+  manganese_js_websocket_connect,
+  /** @export */
+  manganese_js_websocket_consumed,
+  /** @export */
+  manganese_js_websocket_send,
   /** @export */
   opus_encode_float: _opus_encode_float,
   /** @export */

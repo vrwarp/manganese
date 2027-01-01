@@ -121,6 +121,11 @@ Chromium.
 - None of the clipboard or the menu has been tried in Safari. There, copying by
   a page's own button depends on starting the write during the tap.
 - No sound, video or WebRTC.
+- WebSockets, server-sent events and streamed `fetch` bodies work, over
+  HTTP/1.1. WebSockets have no `permessage-deflate` and send no cookies. A Wisp
+  client cannot slow a sender, so what a page is slow to read waits in the
+  browser's memory. Documents are still loaded whole before they are shown, and
+  request bodies are sent whole.
 - Dragging and dropping within a page: a drag that starts there ends at once,
   so the page gets `dragstart` and `dragend` and nothing between. Dropping
   files, text and links from your computer onto a page works, but not folders,

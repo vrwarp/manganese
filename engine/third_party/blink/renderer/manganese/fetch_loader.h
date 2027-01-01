@@ -17,6 +17,7 @@
 #include "base/memory/scoped_refptr.h"
 #include "base/memory/weak_ptr.h"
 #include "third_party/blink/renderer/manganese/blob_store.h"
+#include "third_party/blink/renderer/manganese/body_pipe.h"
 #include "third_party/blink/renderer/manganese/cookies.h"
 #include "third_party/blink/public/platform/web_url_response.h"
 #include "third_party/blink/renderer/platform/loader/fetch/url_loader/url_loader.h"
@@ -43,8 +44,33 @@ struct HostResponse {
 
 using HostFetchCallback = base::OnceCallback<void(HostResponse)>;
 
-// Starts a request on the host. `body` may be empty. `context` says what
-// cookies it may use, and gives its Referer and Origin. Returns its id.
+// A response as it arrives: its head, without the body, with the body's length
+// if that is known and else -1; then pieces of the body; then whether it ended
+// well. Nothing follows the head of a response that is not ok.
+struct HostFetchStream {
+  HostFetchStream();
+  HostFetchStream(HostFetchStream&&);
+  HostFetchStream& operator=(HostFetchStream&&);
+  ~HostFetchStream();
+
+  base::OnceCallback<void(HostResponse, int64_t length)> head;
+  base::RepeatingCallback<void(std::vector<uint8_t>)> data;
+  base::OnceCallback<void(bool ok)> end;
+};
+
+// As StartHostFetch(), for a caller that takes the body as it comes. It says
+// how much it has dealt with, so that the host can hold back the rest.
+int StartStreamingHostFetch(const GURL& url,
+                            const std::string& method,
+                            const std::string& headers,
+                            const std::string& body,
+                            HostFetchStream stream,
+                            RequestContext context);
+void HostFetchConsumed(int id, size_t bytes);
+
+// Starts a request on the host and gathers all of the answer. `body` may be
+// empty. `context` says what cookies it may use, and gives its Referer and
+// Origin. Returns its id.
 int StartHostFetch(const GURL& url,
                    const std::string& method,
                    const std::string& headers,
@@ -108,10 +134,20 @@ class FetchLoader final : public blink::URLLoader {
   void OnBlob(std::unique_ptr<network::ResourceRequest> request,
               blink::URLLoaderClient* client,
               std::optional<BlobContents> blob);
-  void OnResponse(std::unique_ptr<network::ResourceRequest> request,
-                  blink::URLLoaderClient* client,
-                  HostResponse response);
+  void OnHead(HostResponse head, int64_t length);
+  void OnData(std::vector<uint8_t> data);
+  void OnEnd(bool ok);
+  void OnBodyWritten(size_t bytes);
+  void Finish(bool ok);
+  void Fail();
 
+  // Of the request under way.
+  std::unique_ptr<network::ResourceRequest> request_;
+  blink::URLLoaderClient* client_ = nullptr;
+  // The body goes to one of these: a script's is given whole.
+  std::unique_ptr<BodyPipe> pipe_;
+  std::unique_ptr<HostResponse> whole_;
+  int64_t received_ = 0;
   int fetch_id_ = 0;
   RequestContext context_;
   base::WeakPtrFactory<FetchLoader> weak_factory_{this};

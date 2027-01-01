@@ -67,6 +67,8 @@ executable("engine") {
   sources = [
     "blob_store.cc",
     "blob_store.h",
+    "body_pipe.cc",
+    "body_pipe.h",
     "browser_interfaces.cc",
     "browser_interfaces.h",
     "clipboard.cc",
@@ -97,6 +99,8 @@ executable("engine") {
     "runtime.h",
     "silent_audio_device.cc",
     "silent_audio_device.h",
+    "websocket.cc",
+    "websocket.h",
   ]
   sources += get_target_outputs(":embedded_paks")
 
