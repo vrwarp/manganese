@@ -428,6 +428,26 @@ const checks = {
     await app.hears('is Mozilla/5.0 (X11', 40000);
     return app;
   },
+  // Shortcuts go by what a layout has on a key. In Dvorak, T is where K is in the
+  // US, N where L is, and W where the comma is; and where T is, there is Y.
+  async layout(name) {
+    const app = await App.open(name, { '/': READY });
+    const tabs = () => app.page.locator('#strip [role=tab]').count();
+    const press = (key, code, keyCode) => app.page.evaluate((init) => {
+      document.activeElement.dispatchEvent(new KeyboardEvent('keydown',
+          { ...init, ctrlKey: true, bubbles: true, cancelable: true }));
+    }, { key, code, keyCode });
+    await press('t', 'KeyK', 84);
+    await app.until('a new tab', async () => await tabs() === 2);
+    await press('y', 'KeyT', 89);
+    await app.rest(300);
+    equal(await tabs(), 2, 'tabs after Y');
+    await press('е', 'KeyT', 0);  // Cyrillic.
+    await app.until('a third tab', async () => await tabs() === 3);
+    await press('w', 'Comma', 87);
+    await app.until('one closed', async () => await tabs() === 2);
+    return app;
+  },
   async cursor(name) {
     const dot = '<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20">' +
         '<rect width="20" height="20" fill="red"/></svg>';

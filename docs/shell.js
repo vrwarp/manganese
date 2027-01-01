@@ -26,6 +26,7 @@ import { createTiming } from './timing.js';
 import { ask, askFor } from './dialog.js';
 import { createFullscreen } from './fullscreen.js';
 import { TOUCH, createTouch, isTouch, touchScreen } from './touch.js';
+import { letterOf } from './keys.js';
 import { createCursor } from './cursor.js';
 import { createFileChooser } from './file-chooser.js';
 import { createPageDrag } from './page-drag.js';
@@ -602,7 +603,7 @@ $('devtools-open').onclick = () => {
 };
 // As in Chrome.
 addEventListener('keydown', (e) => {
-  if (e.key !== 'F12' && !(e.code === 'KeyI' &&
+  if (e.key !== 'F12' && !(letterOf(e) === 'i' &&
       (appleHost ? e.metaKey && e.altKey : e.ctrlKey && e.shiftKey))) return;
   e.preventDefault();
   e.stopImmediatePropagation();

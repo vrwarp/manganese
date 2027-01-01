@@ -6,6 +6,8 @@
 // for it, so what is pasted is sent along with the paste, and what a page
 // copies comes back some time after the user's action that asked for it.
 
+import { letterOf } from './keys.js';
+
 export const appleHost =
     /^(Mac|iPhone|iPad|iPod)/.test(navigator.platform);
 // WebKit allows the clipboard only during the user's action itself.
@@ -267,8 +269,7 @@ export function createClipboard({ worker, keys, prompts, focusPage }) {
   // The editing shortcuts of this computer, handed to the page as those of the
   // system it believes it is on, which is Linux. Returns whether `e` was one.
   function keydown(e, modifiers) {
-    const letter = /^[a-z]$/i.test(e.key) ? e.key.toLowerCase()
-        : /^Key[A-Z]$/.test(e.code) ? e.code[3].toLowerCase() : '';
+    const letter = letterOf(e);
     const command = (appleHost ? e.metaKey : e.ctrlKey) && !e.altKey;
     let action = '';
     if (command) {

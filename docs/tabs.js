@@ -8,6 +8,7 @@
 // current. With one tab the strip is hidden, as Safari's is, and its button for
 // a new tab is in the toolbar instead.
 
+import { letterOf } from './keys.js';
 import { badge } from './home.js';
 import { iconOf, onIcons } from './favicons.js';
 
@@ -323,10 +324,14 @@ export function createTabs({ element, header, appleHost, another, onActivate,
     else open();
   }
 
-  // Where this browser lets them through. On Apple's systems, an installed app
-  // never sees Command with T, N or W, so Control does as well.
+  // Where this browser lets them through. Apple's systems may keep Command with
+  // some of them for themselves, so there Control does as well.
   function keydown(e) {
     const mod = e.ctrlKey !== e.metaKey && (e.ctrlKey || appleHost);
+    const letter = letterOf(e);
+    // AZERTY has the digits with Shift, so there it is the key that counts.
+    const digit = Number(/^[1-9]$/.test(e.key) ? e.key
+        : /^Digit([1-9])$/.exec(e.code)?.[1]);
     let act = null;
     if (e.ctrlKey && e.key === 'Tab') {
       const ordinary = tabs.filter((tab) => !tab.popup);
@@ -334,21 +339,20 @@ export function createTabs({ element, header, appleHost, another, onActivate,
           (e.shiftKey ? ordinary.length - 1 : 1)) % ordinary.length]);
     } else if (!mod || e.altKey) {
       return;
-    } else if (e.code === 'KeyT') {
+    } else if (letter === 't') {
       act = e.shiftKey ? reopen : () => open();
-    } else if (e.code === 'KeyW' && !e.shiftKey) {
+    } else if (letter === 'w' && !e.shiftKey) {
       act = () => {
         // The window goes with its last tab, if it is one that may be closed.
         if (another && tabs.length === 1) close();
         else requestClose(active);
       };
-    } else if (e.code === 'KeyN' && !e.shiftKey) {
+    } else if (letter === 'n' && !e.shiftKey) {
       const address = new URL(location.href);
       address.hash = 'window=another';
       // Without `noopener` it would begin with a copy of sessionStorage.
       act = () => window.open(address, '_blank', 'noopener');
-    } else if (/^Digit[1-9]$/.test(e.code) && !e.shiftKey) {
-      const digit = Number(e.code[5]);
+    } else if (digit && !letter && !e.shiftKey) {
       const ordinary = tabs.filter((tab) => !tab.popup);
       act = () => activate(ordinary.at(digit === 9 ? -1 : digit - 1));
     }
