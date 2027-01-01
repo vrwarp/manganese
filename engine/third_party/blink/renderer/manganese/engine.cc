@@ -88,6 +88,8 @@ class Engine final {
     has_gpu_ = InitializeGpu();
     composited_ = use_compositor && has_gpu_;
     Tab::Initialize(scheduler, composited_);
+    // All that is painted for the compositor ends up in tiles on the GPU.
+    SetPaintingForGpu(composited_);
     Resize(width, height, scale);
     // Lets idle callbacks run whenever nothing else is ready. Nothing ends the
     // idle time again: no compositor announces frames to this scheduler.
