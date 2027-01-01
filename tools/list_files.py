@@ -16,7 +16,7 @@ import sys
 site = pathlib.Path(sys.argv[1])
 # Pages beside the app, what the browser fetches by itself, and notices.
 LEFT_OUT = ('sw.js', 'media-sw.js', 'files.json', 'bench.html', 'bench.js', 'compare.html',
-            'compare.js', 'LICENSE',
+            'compare.js', 'jit-bench.html', 'jit-bench.js', 'LICENSE',
             'THIRD_PARTY_LICENSE.chromium', 'dist/NOTICES.txt')
 files = {}
 for path in sorted(site.rglob('*')):

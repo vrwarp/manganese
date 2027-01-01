@@ -19,7 +19,8 @@ fi
 rm -rf "$OUT"; mkdir -p "$OUT/dist/fonts"
 touch "$OUT/.nojekyll"  # GitHub Pages: serve the files as they are.
 
-cp "$REPO"/shell/*.{js,css,svg,png,webmanifest} "$REPO/shell/bench.html" "$REPO/shell/compare.html" "$OUT/"
+cp "$REPO"/shell/*.{js,css,svg,png,webmanifest} "$REPO/shell/bench.html" "$REPO/shell/compare.html" \
+  "$REPO/shell/jit-bench.html" "$OUT/"
 cp -r "$REPO/shell/isolation" "$OUT/"
 sed 's/data-site="relay"/data-site="static"/' "$REPO/shell/index.html" \
   > "$OUT/index.html"
