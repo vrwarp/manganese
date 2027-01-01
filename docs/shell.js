@@ -541,7 +541,14 @@ const COMPOSITOR = 'manganese:compositor';
 const compositor = parameters.has('compositor')
     ? parameters.get('compositor') === '1'
     : localStorage.getItem(COMPOSITOR) === 'on';
+const USER_AGENT = 'manganese:user-agent';
+const userAgent = localStorage.getItem(USER_AGENT) ?? '';
 const settings = createSettings({
+  userAgent,
+  setUserAgent(text) {
+    if (text) localStorage.setItem(USER_AGENT, text);
+    else localStorage.removeItem(USER_AGENT);
+  },
   isStatic, token: parameters.get('token'), scale, compositor,
   setScale(value) {
     scale = value;
@@ -1000,7 +1007,7 @@ worker.postMessage({
   relay, packed: isStatic, compositor, mediaTypes: media.playableTypes(),
   // For tests: how many of the engine's calls may nest. See calls.js.
   stack: Number(parameters.get('stack')) || undefined,
-  touchScreen: touchScreen(),
+  touchScreen: touchScreen(), userAgent,
   fonts: ['./dist/fonts/Arimo.ttf', './dist/fonts/Arimo-Italic.ttf',
           './dist/fonts/Tinos.ttf', './dist/fonts/Cousine.ttf',
           './dist/fonts/NotoSansSC.ttf', './dist/fonts/NotoColorEmoji.ttf'],

@@ -10600,6 +10600,7 @@ var _free,
   _manganese_drag_string,
   _manganese_drag_file,
   _manganese_add_font,
+  _manganese_set_user_agent,
   _manganese_start,
   _manganese_resize,
   _manganese_activate_tab,
@@ -11281,6 +11282,7 @@ function assignWasmExports(wasmExports) {
   _manganese_drag_string = Module['_manganese_drag_string'] = wasmExports['manganese_drag_string'];
   _manganese_drag_file = Module['_manganese_drag_file'] = wasmExports['manganese_drag_file'];
   _manganese_add_font = Module['_manganese_add_font'] = wasmExports['manganese_add_font'];
+  _manganese_set_user_agent = Module['_manganese_set_user_agent'] = wasmExports['manganese_set_user_agent'];
   _manganese_start = Module['_manganese_start'] = wasmExports['manganese_start'];
   _manganese_resize = Module['_manganese_resize'] = wasmExports['manganese_resize'];
   _manganese_activate_tab = Module['_manganese_activate_tab'] = wasmExports['manganese_activate_tab'];
