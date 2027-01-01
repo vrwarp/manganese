@@ -1,0 +1,23 @@
+# V8's built-in functions that run as WebAssembly: the 20 that run most in
+# Speedometer 3.1.
+LoadICGenericBaseline
+KeyedLoadIC_Megamorphic
+KeyedLoadIC
+StoreIC
+KeyedStoreIC_Megamorphic
+LoadIC_Megamorphic
+Call_ReceiverIsNotNullOrUndefined_Baseline_Compact
+Call_ReceiverIsNullOrUndefined_Baseline_Compact
+StrictEqual_Generic_Baseline
+ObjectPrototypeHasOwnProperty
+DefineNamedOwnIC
+CallFunction_ReceiverIsNotNullOrUndefined
+CallFunction_ReceiverIsNullOrUndefined
+GetNamedPropertyHandler
+BaselineOutOfLinePrologue
+StringAdd_NoMapCheck
+ArrayPrototypePush
+ToBooleanForBaselineJump
+LoadIC_NoFeedback
+LoadIC
+
