@@ -13584,8 +13584,49 @@ index 0000000..9a2d633
 +}
 +
 +}  // namespace heap::base
+diff --git a/v8/src/heap/cppgc-js/cpp-heap.cc b/v8/src/heap/cppgc-js/cpp-heap.cc
+index 120bcce..859873d 100644
+--- a/v8/src/heap/cppgc-js/cpp-heap.cc
++++ b/v8/src/heap/cppgc-js/cpp-heap.cc
+@@ -56,6 +56,15 @@
+ #include "src/init/v8.h"
+ #include "src/profiler/heap-profiler.h"
+ 
++#if V8_HOST_ARCH_WASM32
++// For the embedder, which collects this heap between tasks: bytes allocated
++// since it last was, and what was in use then.
++extern "C" {
++size_t manganese_cpp_heap_allocated = 0;
++size_t manganese_cpp_heap_marked = 0;
++}
++#endif  // V8_HOST_ARCH_WASM32
++
+ namespace v8 {
+ 
+ namespace internal {
+@@ -1004,6 +1013,10 @@ void CppHeap::FinishMarkingAndProcessWeakness() {
+     // Force a check next time increased memory is reported. This allows for
+     // setting limits close to actual heap sizes.
+     allocated_size_limit_for_check_ = 0;
++#if V8_HOST_ARCH_WASM32
++    manganese_cpp_heap_allocated = 0;
++    manganese_cpp_heap_marked = used_size_;
++#endif  // V8_HOST_ARCH_WASM32
+ 
+     RecordEmbedderMarkingSpeed(isolate_->heap()->tracer(),
+                                stats_collector_->marking_time(), used_size_);
+@@ -1095,6 +1108,9 @@ void CppHeap::ReportBufferedAllocationSizeIfPossible() {
+     used_size_.fetch_add(static_cast<size_t>(bytes_to_report),
+                          std::memory_order_relaxed);
+     allocated_size_ += bytes_to_report;
++#if V8_HOST_ARCH_WASM32
++    manganese_cpp_heap_allocated += static_cast<size_t>(bytes_to_report);
++#endif  // V8_HOST_ARCH_WASM32
+ 
+     Heap* heap = isolate_->heap();
+     if (allocated_size_ > allocated_size_limit_for_check_) {
 diff --git a/v8/src/heap/heap.cc b/v8/src/heap/heap.cc
-index d67b693..c1a6d9e 100644
+index d67b693..139bfaa 100644
 --- a/v8/src/heap/heap.cc
 +++ b/v8/src/heap/heap.cc
 @@ -3,6 +3,7 @@
@@ -13634,6 +13675,20 @@ index d67b693..c1a6d9e 100644
  
    if (IsLoadingInitialized() && !IsLoading()) {
      NotifyLoadingEnded(LeaveHeapState::kReachedTimeout);
+@@ -5343,6 +5361,13 @@ size_t Heap::YoungGenerationConsumedBytes() const {
+ }
+ 
+ size_t Heap::EmbedderSizeOfObjects() const {
++#if V8_HOST_ARCH_WASM32
++  // A collection that a limit brings about leaves the C++ heap out, see
++  // CollectGarbage(). Were that heap counted, one that is over the limit would
++  // stay so, and have V8 collect again and again for nothing. The embedder has
++  // a limit for it: see manganese_cpp_heap_allocated.
++  return 0;
++#endif  // V8_HOST_ARCH_WASM32
+   return cpp_heap_ ? CppHeap::From(cpp_heap_)->used_size() : 0;
+ }
+ 
 diff --git a/v8/src/heap/mark-compact.cc b/v8/src/heap/mark-compact.cc
 index caa1192..0474200 100644
 --- a/v8/src/heap/mark-compact.cc
