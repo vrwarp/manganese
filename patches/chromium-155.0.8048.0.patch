@@ -940,7 +940,7 @@ index a226701..40b98f0 100644
  }  // namespace subtle
  
 diff --git a/build/config/compiler/BUILD.gn b/build/config/compiler/BUILD.gn
-index e4b70e9..9badbe0 100644
+index e4b70e9..3fd51c3 100644
 --- a/build/config/compiler/BUILD.gn
 +++ b/build/config/compiler/BUILD.gn
 @@ -2,6 +2,7 @@
@@ -951,7 +951,7 @@ index e4b70e9..9badbe0 100644
  import("//build/buildflag_header.gni")
  import("//build/config/android/config.gni")
  import("//build/config/c++/c++.gni")
-@@ -746,6 +747,21 @@ config("compiler") {
+@@ -746,6 +747,26 @@ config("compiler") {
        "LLD_REPORT_UNDEFINED=1",
      ]
  
@@ -968,6 +968,11 @@ index e4b70e9..9badbe0 100644
 +
 +      # The Rust half -- Fontations, the PNG decoder -- vectorises too.
 +      rustflags += [ "-Ctarget-feature=+simd128" ]
++      if (is_manganese_build) {
++        # As -pthread does for C++: all that is linked into shared memory needs
++        # them.
++        rustflags += [ "-Ctarget-feature=+atomics,+bulk-memory" ]
++      }
 +    }
 +
      if (is_official_build) {
@@ -1091,7 +1096,7 @@ index 2f7c8b2..8befe34 100644
        "{{defines}}",
        "{{include_dirs}}",
 diff --git a/build/toolchain/wasm/BUILD.gn b/build/toolchain/wasm/BUILD.gn
-index 6bdb7db..7f9b396 100644
+index 6bdb7db..d63658e 100644
 --- a/build/toolchain/wasm/BUILD.gn
 +++ b/build/toolchain/wasm/BUILD.gn
 @@ -2,6 +2,7 @@
@@ -1123,7 +1128,7 @@ index 6bdb7db..7f9b396 100644
    }
  
    cc = rebase_path("$emscripten_path/emcc$_suffix")
-@@ -25,6 +27,23 @@ gcc_toolchain("wasm") {
+@@ -25,6 +27,24 @@ gcc_toolchain("wasm") {
    nm = cc
    ld = cxx
  
@@ -1133,7 +1138,8 @@ index 6bdb7db..7f9b396 100644
 +    _llvm = rebase_path("$emscripten_path/../bin")
 +    _sysroot = rebase_path("$emscripten_path/cache/sysroot")
 +    _emflags = "--target=wasm32-unknown-emscripten --sysroot=$_sysroot " +
-+               "-fvisibility=default -fno-exceptions " +
++               # Atomic instructions and thread-local storage, for the link.
++               "-pthread -fvisibility=default -fno-exceptions " +
 +               "-D__EMSCRIPTEN_SHARED_MEMORY__=1 -D__SSE__=1 -D__SSE2__=1 " +
 +               "-Xclang -iwithsysroot/include/fakesdl " +
 +               "-Xclang -iwithsysroot/include/compat " +
@@ -1147,7 +1153,7 @@ index 6bdb7db..7f9b396 100644
    toolchain_args = {
      current_cpu = "wasm"
      current_os = "emscripten"
-@@ -46,10 +65,34 @@ gcc_toolchain("wasm") {
+@@ -46,10 +66,34 @@ gcc_toolchain("wasm") {
      # shipped with emsdk.
      use_custom_libcxx = false
      use_custom_libcxx_for_host = false
