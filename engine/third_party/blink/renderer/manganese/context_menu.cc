@@ -120,6 +120,19 @@ void SaveImage(blink::LocalFrame& frame) {
   frame.DownloadURL(request, network::mojom::blink::RedirectMode::kFollow);
 }
 
+// What DevTools is to show for the menu: the element it was opened on, by the id
+// that the inspector knows it by. Taken now, as DevTools changes the layout when
+// it opens, and the page may too.
+int InspectableNode(blink::LocalFrame& frame) {
+  blink::Node* node =
+      frame.GetPage()->GetContextMenuController().ContextMenuNodeForFrame(
+          &frame);
+  while (node && (!node->IsElementNode() || node->IsInUserAgentShadowRoot())) {
+    node = node->ParentOrShadowHostNode();
+  }
+  return node ? static_cast<int>(node->GetDomNodeId()) : 0;
+}
+
 }  // namespace
 
 void ShowHostContextMenu(blink::WebNavigationControl* web_frame,
@@ -137,6 +150,7 @@ void ShowHostContextMenu(blink::WebNavigationControl* web_frame,
   dict.Set("id", menu.id);
   dict.Set("x", data.mouse_position.x());
   dict.Set("y", data.mouse_position.y());
+  dict.Set("node", InspectableNode(*menu.frame));
   dict.Set("touch",
            data.source_type == ui::mojom::MenuSourceType::kLongPress ||
                data.source_type == ui::mojom::MenuSourceType::kTouch);

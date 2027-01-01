@@ -527,7 +527,6 @@ const commands = {
     const bytes = new TextEncoder().encode(message);
     withBytes(bytes, (p) => engine._manganese_devtools_send(p, bytes.length));
   },
-  devtoolsInspect({ x, y }) { engine._manganese_devtools_inspect(x, y); },
   // Those for a URL, for DevTools, or the removal of the ones that match.
   async cookies({ id, url, remove }) {
     const json = await withString(url, (u) => withString(
