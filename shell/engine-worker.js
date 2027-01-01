@@ -7,6 +7,8 @@
 
 import createEngine from '/dist/manganese.mjs';
 
+Error.stackTraceLimit = 40;  // The engine's calls nest deeply.
+
 let engine;
 let context;  // GPUCanvasContext, or 2D where there is no GPU.
 let token = '';

@@ -36,6 +36,8 @@ DROP = ('third_party/webrtc/', 'third_party/angle/', 'third_party/dawn/src/tint/
         'third_party/pffft/', 'third_party/pthreadpool/',
         'third_party/XNNPACK/', 'third_party/xnnpack/',
         'third_party/cpuinfo/', 'third_party/fp16/')
+# Except these, which run on every response: HTTP structured headers.
+KEEP = ('quiche/structured_headers.o', 'quiche/quiche_text_utils.o')
 SKIP = ('third_party/blink/renderer/manganese/',)
 UNIT = 40
 TOOLCHAIN = 'wasm'
@@ -60,7 +62,7 @@ def main():
     skipping = False
     for line in lines:
       m = re.match(r'^build (\S+\.o): %s_(?:cxx|cc|asm)\b' % TOOLCHAIN, line)
-      if m:
+      if m and not m.group(1).endswith(KEEP):
         dropped.add(m.group(1))
         skipping = True
       elif not (skipping and line.startswith('  ')):
