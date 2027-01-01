@@ -10,10 +10,14 @@ import { keepUpdated } from './updates.js';
 import { createFields } from './autofill.js';
 import { createKeyboard } from './keyboard.js';
 import { createSettings } from './settings.js';
-import { createCrashReport } from './crash.js';
+import { createCrashReport, watchForBadEnd } from './crash.js';
 import { appleHost, createClipboard } from './clipboard.js';
 import { createMenu } from './menu.js';
 import * as media from './media.js';
+import { createTabs } from './tabs.js';
+import { createPermissions } from './permissions.js';
+import { createPopupNotice } from './popup-notice.js';
+import { ask } from './dialog.js';
 
 const $ = (id) => document.getElementById(id);
 const canvas = $('page');
@@ -30,16 +34,7 @@ const isStatic = document.documentElement.dataset.site === 'static';
 // Sites' localStorage is kept in this page's own, under this prefix.
 const STORAGE = 'site:';
 
-let shown;  // The address of the page in view.
-let going = { back: false, forward: false };  // Where the engine can go.
-let moving = false;  // Going back or forward, or reloading.
-let title = '';  // Of the page in view.
 let ready = false;
-// What to load once the engine is ready: what the address names, or the page that
-// was open when a change of settings loaded this one again.
-const RESUME = 'manganese:resume';
-let first = parameters.get('url') ?? sessionStorage.getItem(RESUME);
-sessionStorage.removeItem(RESUME);
 
 const worker = new Worker('engine-worker.js', { type: 'module' });
 // Through the clipboard, which keeps input behind a paste it is gathering.
@@ -59,6 +54,9 @@ const home = createHome({
     navigate(url);
   },
 });
+const permissions = createPermissions((type, values) => {
+  if (ready) send(type, values);
+});
 media.attach(worker, $('view'));
 
 function viewSize() {
@@ -67,42 +65,78 @@ function viewSize() {
            height: Math.max(1, Math.round(box.height * scale)), scale };
 }
 
+// In the tab in front.
 function navigate(url) {
   // A colon before a digit is a port, not a scheme.
   if (!/^[a-z][a-z0-9+.-]*:(?!\d)/i.test(url)) url = `https://${url}`;
+  const tab = tabs.active;
+  tab.home = false;
   home.hide();
   $('address').value = url;
   status('Loading…');
+  tab.pending = url;  // Until it commits.
+  tab.sent = ready;
   if (ready) send('navigate', { url });
-  else first = url;
+  tabs.changed();
 }
 
-// The start page lies over the page in view, which Back returns to.
+// The toolbar and the window's title, of the tab in front. The start page lies
+// over its page, which Back returns to.
 function showToolbar() {
+  const tab = tabs.active;
+  const page = tab.pending ?? tab.url;
   // Not while someone types in it.
   if (document.activeElement !== $('address')) {
-    $('address').value = home.isOpen ? '' : shown ?? '';
+    $('address').value = tab.home ? '' : page ?? (tab.live && ready ? 'about:blank' : '');
   }
-  $('back').disabled = home.isOpen ? !shown : !going.back;
-  $('forward').disabled = home.isOpen || !going.forward;
+  $('back').disabled = tab.home ? !tab.url : !tab.back;
+  $('forward').disabled = tab.home || !tab.forward;
+  document.title = tab.home ? 'manganese' : tab.title || 'manganese';
 }
 function openHome() {
+  tabs.active.home = true;
   home.show();
-  document.title = 'manganese';
   showToolbar();
+  tabs.changed();
 }
 function closeHome() {
+  tabs.active.home = false;
   home.hide();
-  document.title = title || 'manganese';
   keyboard.focus();
   showToolbar();
+  tabs.changed();
 }
 
 // The engine keeps the history: frames in a page have entries of their own.
 function step(by) {
   if (!ready) return;
-  moving = true;
+  tabs.active.moving = true;
   send('traverse', { by });
+}
+
+// Brings the engine, and what belongs to the page in view, to `tab`.
+function showTab(tab) {
+  menu.close();
+  clipboard.reset();
+  keyboard.reset();
+  endChoice?.();
+  endDrag();
+  popupNotice.show(tab);
+  if (tab.home) home.show();
+  else home.hide();
+  $('address').blur();
+  if (ready) {
+    tab.live = true;
+    send('activateTab', { id: tab.id });
+    if (tab.pending && !tab.sent && !tab.home) {
+      status('Loading…');
+      tab.sent = true;
+      send('navigate', { url: tab.pending });
+    }
+  }
+  showToolbar();
+  // A new tab takes an address; the others their keys.
+  keyboard.focus();
 }
 
 // Downloads. The name comes from a web page: no path, nothing invisible that
@@ -241,15 +275,30 @@ const clipboard = createClipboard(
 const menu = createMenu({
   view: $('view'), getScale: () => scale, clipboard, navigate, step, focusPage,
   reload: () => $('reload').onclick(),
-  canGo: (by) => (by < 0 ? going.back : going.forward),
+  canGo: (by) => (by < 0 ? tabs.active.back : tabs.active.forward),
 });
+const popupNotice = createPopupNotice({
+  prompts: document.querySelector('.prompts'),
+  open: (tab) => send('openBlocked', { id: tab.id }),
+  allow: (origin) => permissions.set(origin, 'popups', 'allow'),
+  focusPage,
+});
+const tabs = createTabs({
+  element: $('strip'), header: document.querySelector('header'), appleHost,
+  onActivate: showTab,
+  onClose: (tab) => send('closeTab', { id: tab.id }),
+});
+
+// The tab an engine's message is about. One that names none is about the front.
+const tabOf = (data) =>
+    data.tab === undefined ? tabs.active : tabs.byId(data.tab);
 
 const crashReport = createCrashReport({
   view: $('view'),
-  about: () => ({ page: shown, scale, size: viewSize(),
-                  version: $('version').textContent }),
+  about: () => ({ page: tabs.active.pending ?? tabs.active.url, scale,
+                  size: viewSize(), version: $('version').textContent }),
   reload() {
-    if (shown) sessionStorage.setItem(RESUME, shown);
+    tabs.save();
     location.reload();
   },
 });
@@ -258,28 +307,94 @@ const handlers = {
   media: media.handle,
   ready() {
     ready = true;
-    if (first) navigate(first);
-    else status('Ready');
+    // Before anything is loaded, so that a page finds what it is allowed.
+    permissions.sync();
+    status('Ready');
+    showTab(tabs.active);
   },
-  committed({ url, sameDocument, failed }) {
-    const again = moving || url === shown;
-    moving = false;
-    shown = url;
+  committed(data) {
+    const tab = tabOf(data);
+    if (!tab) return;
+    const { sameDocument, failed } = data;
+    const url = data.url || 'about:blank';
+    const again = tab.moving || url === tab.url;
+    tab.moving = false;
+    tab.url = url;
+    tab.pending = undefined;
     if (!sameDocument) {
-      keyboard.committed();
-      menu.close();
-      clipboard.reset();
-      title = '';
+      tab.title = '';
+      tab.blocked = null;
+      if (tab === tabs.active) {
+        keyboard.committed();
+        menu.close();
+        clipboard.reset();
+        popupNotice.show(tab);
+      }
     }
     if (!failed) {
       home.visited(url, again);
-      if (title) home.titled(url, title);
+      if (tab.title) home.titled(url, tab.title);
     }
-    showToolbar();
+    if (tab === tabs.active) showToolbar();
+    tabs.changed();
   },
-  history({ back, forward }) {
-    going = { back, forward };
-    showToolbar();
+  history(data) {
+    const tab = tabOf(data);
+    if (!tab) return;
+    tab.back = data.back;
+    tab.forward = data.forward;
+    if (tab === tabs.active) showToolbar();
+  },
+  tabOpened({ tab, opener, foreground }) {
+    tabs.adopt({ id: tab, opener, foreground });
+  },
+  // Stopped, or answered with a file or nothing: the page stays.
+  navigationDropped({ tab }) {
+    const stayed = tabs.byId(tab);
+    if (!stayed) return;
+    stayed.pending = undefined;
+    stayed.moving = false;
+    if (stayed === tabs.active) {
+      status('Ready');
+      showToolbar();
+    }
+    tabs.changed();
+  },
+  tabClosed({ tab }) {
+    const closed = tabs.byId(tab);
+    if (closed) tabs.remove(closed);
+  },
+  // window.focus(), or a link or window.open() that named the tab.
+  tabFocus({ tab }) {
+    const front = tabs.byId(tab);
+    if (front) tabs.activate(front);
+  },
+  popupBlocked({ tab, origin, count, openable, tooMany }) {
+    const from = tabs.byId(tab);
+    if (!from) return;
+    from.blocked = { origin, count, openable, tooMany };
+    if (from === tabs.active) popupNotice.show(from);
+  },
+  // A page that asks to be asked before it is left (beforeunload).
+  async confirmLeave({ tab, kind }) {
+    const leaving = tabs.byId(tab);
+    if (!leaving) return;
+    tabs.activate(leaving);
+    const proceed = await ask({
+      title: kind === 'reload' ? 'Reload site?' : 'Leave site?',
+      message: 'Changes you made may not be saved.',
+      ok: kind === 'reload' ? 'Reload' : 'Leave',
+    });
+    if (!proceed) {
+      leaving.pending = undefined;
+      leaving.moving = false;
+      status('Ready');
+    }
+    send('leave', { id: tab, proceed });
+    if (leaving === tabs.active) {
+      showToolbar();
+      focusPage();
+    }
   },
   storage({ origin, json }) {
     try {
@@ -289,9 +404,12 @@ const handlers = {
     }
   },
   title(data) {
-    ({ title } = data);
-    if (!home.isOpen) document.title = title || 'manganese';
-    if (shown) home.titled(shown, title);
+    const tab = tabOf(data);
+    if (!tab) return;
+    tab.title = data.title;
+    if (tab.url) home.titled(tab.url, tab.title);
+    if (tab === tabs.active) showToolbar();
+    tabs.changed();
   },
   keyboard: keyboard.change,
   chooseFiles,
@@ -335,9 +453,7 @@ const settings = createSettings({
     return ready;
   },
   restart() {
-    if (!home.isOpen && shown) {
-      sessionStorage.setItem(RESUME, shown);
-    }
+    tabs.save();  // They come back.
     location.reload();  // The engine keeps the relay it started with.
   },
 });
@@ -347,19 +463,25 @@ if (isStatic) {
   keepUpdated({ version: $('version'), button: $('update') });
 }
 
-$('home-button').onclick = () => (home.isOpen && shown ? closeHome : openHome)();
-$('back').onclick = () => (home.isOpen ? closeHome() : step(-1));
+$('home-button').onclick = () =>
+    (tabs.active.home && tabs.active.url ? closeHome : openHome)();
+$('back').onclick = () => (tabs.active.home ? closeHome() : step(-1));
 $('forward').onclick = () => step(1);
 $('reload').onclick = () => {
-  if (!shown) return;
-  moving = true;
-  navigate(shown);
+  const { url } = tabs.active;
+  if (!url) return;
+  tabs.active.moving = true;
+  navigate(url);
 };
 
 // WebInputEvent::Modifiers.
 const modifiers = (e) => (e.shiftKey ? 1 : 0) | (e.ctrlKey ? 2 : 0) |
     (e.altKey ? 4 : 0) | (e.metaKey ? 8 : 0) |
     (e.buttons & 1 ? 1 << 6 : 0);
+// A Mac's Command asks for a new tab, which the engine, that believes it is on
+// Linux, takes Control to mean.
+const clickModifiers = (e) => appleHost && e.metaKey
+    ? (modifiers(e) & ~8) | 2 : modifiers(e);
 const point = (e) => {
   const box = canvas.getBoundingClientRect();
   return { x: (e.clientX - box.left) * scale, y: (e.clientY - box.top) * scale };
@@ -411,7 +533,7 @@ canvas.addEventListener('pointerdown', (e) => {
     controlClick = appleHost && e.ctrlKey && e.button === 0;
     const button = controlClick ? 2 : e.button;
     if (button === 2) lastRight = performance.now();
-    send('mouse', { kind: 0, ...p, button, clicks: clickCount(p), modifiers: modifiers(e) });
+    send('mouse', { kind: 0, ...p, button, clicks: clickCount(p), modifiers: clickModifiers(e) });
   }
 });
 canvas.addEventListener('pointermove', (e) => {
@@ -455,7 +577,7 @@ canvas.addEventListener('pointerup', (e) => {
   } else {
     const button = controlClick ? 2 : e.button;
     if (button === 0) clipboard.activated();
-    send('mouse', { kind: 1, ...p, button, clicks: clicks.count, modifiers: modifiers(e) });
+    send('mouse', { kind: 1, ...p, button, clicks: clicks.count, modifiers: clickModifiers(e) });
     controlClick = false;
   }
   keyboard.tapped();
@@ -583,6 +705,12 @@ function enterDrag(e) {
              effectAllowed: e.dataTransfer.effectAllowed });
 }
 
+// The drag was over a page that is no longer in front.
+function endDrag() {
+  drag = null;
+  dragOver = null;
+}
+
 function leaveDrag(e) {
   if (!drag) return;
   dragOver = null;
@@ -682,7 +810,7 @@ addEventListener('drop', (e) => {
 
 new ResizeObserver(() => send('resize', viewSize())).observe($('view'));
 
-if (!first) openHome();
+tabs.start(parameters.get('url'), watchForBadEnd());
 
 const siteStorage = Object.fromEntries(Object.entries(localStorage)
     .filter(([key]) => key.startsWith(STORAGE))

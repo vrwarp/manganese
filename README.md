@@ -99,7 +99,14 @@ Chromium.
 
 ## What is missing
 
-- One tab: no pop-ups or workers available to scripts.
+- No workers available to scripts.
+- Tabs share one thread, so a busy page stalls all of them, and all are in one
+  process. Pop-ups and new windows are tabs, and are blocked without a tap or a
+  click, unless the site is allowed (no page lists or revokes those yet). No
+  `alert()`, `confirm()` or `prompt()`: the one thread cannot wait for an
+  answer. `Cross-Origin-Opener-Policy` does not cut an opener off,
+  `BroadcastChannel` does not work, tabs have letter badges and no icons, and
+  going back in a tab's history does not survive a restart.
 - IndexedDB is kept in the IndexedDB of the browser the page runs in, and all
   sites share that browser's quota for this page, and its rules for evicting it
   (Safari may delete it after seven days unused, except from the Home Screen).

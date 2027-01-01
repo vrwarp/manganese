@@ -116,6 +116,8 @@ class StorageArea final : public mojom::StorageArea {
     return remote;
   }
 
+  void CopyFrom(const StorageArea& other) { map_ = other.map_; }
+
   // Session storage observers must hear nothing of the client's own changes:
   // CachedStorageArea would apply them a second time.
   void set_notifies(bool notifies) { notifies_ = notifies; }
@@ -271,6 +273,17 @@ StorageArea& GetArea(AreaMap& areas, const std::string& name, bool persistent) {
   return *area;
 }
 
+AreaMap& LocalAreas() {
+  static base::NoDestructor<AreaMap> areas;
+  return *areas;
+}
+
+// By session id, a space and the origin.
+AreaMap& SessionAreas() {
+  static base::NoDestructor<AreaMap> areas;
+  return *areas;
+}
+
 // Only the clipboard can be granted (clipboard.h). Without an answer at all,
 // promises from navigator.permissions and navigator.clipboard never settle.
 class DenyingPermissionService final : public mojom::PermissionService {
@@ -362,7 +375,30 @@ void InitializeBrowserInterfaces() {
   InitializeWebSockets(MainTaskRunner());
 }
 
-void ProvideStorageAreas(blink::WebLocalFrame* frame) {
+void CloneSessionStorage(const std::string& from,
+                         const std::string& to,
+                         const std::string& skip) {
+  const std::string prefix = from + " ";
+  AreaMap& areas = SessionAreas();
+  for (auto it = areas.lower_bound(prefix);
+       it != areas.end() && it->first.starts_with(prefix); ++it) {
+    const std::string origin = it->first.substr(prefix.size());
+    if (origin != skip) {
+      GetArea(areas, to + " " + origin, /*persistent=*/false)
+          .CopyFrom(*it->second);
+    }
+  }
+}
+
+void DropSessionStorage(const std::string& session) {
+  const std::string prefix = session + " ";
+  std::erase_if(SessionAreas(), [&](const auto& area) {
+    return area.first.starts_with(prefix);
+  });
+}
+
+void ProvideStorageAreas(blink::WebLocalFrame* frame,
+                         const std::string& session) {
   blink::LocalFrame* local_frame =
       blink::To<blink::WebLocalFrameImpl>(frame)->GetFrame();
   blink::LocalDOMWindow* window =
@@ -380,13 +416,12 @@ void ProvideStorageAreas(blink::WebLocalFrame* frame) {
     name += "^" + storage_key.ToDebugString().Utf8();
   }
 
-  static base::NoDestructor<AreaMap> local_areas;
-  static base::NoDestructor<AreaMap> session_areas;
   // Blink drops the new connection if it already has this area cached.
   frame->SetLocalStorageArea(
-      GetArea(*local_areas, name, /*persistent=*/true).Connect());
+      GetArea(LocalAreas(), name, /*persistent=*/true).Connect());
   frame->SetSessionStorageArea(
-      GetArea(*session_areas, name, /*persistent=*/false).Connect());
+      GetArea(SessionAreas(), session + " " + name, /*persistent=*/false)
+          .Connect());
 }
 
 }  // namespace manganese

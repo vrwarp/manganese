@@ -1,11 +1,14 @@
 * { box-sizing: border-box; }
 /* --top: the space above the toolbar's buttons. */
-:root { --top: calc(6px + env(safe-area-inset-top, 0px)); --bar: calc(var(--top) + 41px); }
+:root { --top: calc(6px + env(safe-area-inset-top, 0px)); --bar: calc(var(--top) + 41px + var(--strip, 0px)); }
+/* The tab strip, above the toolbar when there are several tabs. See tabs.js. */
+[data-tabs] { --strip: 38px; }
 html, body { height: 100%; margin: 0; overflow: hidden; overscroll-behavior: none; }
 body { display: flex; flex-direction: column; padding-top: var(--bar); font: 15px system-ui, sans-serif; background: #f2f2f4; color: #1c1c1e; }
 /* Fixed, opaque and as wide as the page, which keeps iOS 26 and later from
    blurring the top of a Home Screen app (WebKit's fixedContainerEdges()). */
-header { position: fixed; inset: 0 0 auto; z-index: 1; height: var(--bar); display: flex; gap: 6px; align-items: center; padding: var(--top) max(8px, env(safe-area-inset-right, 0px)) 6px max(8px, env(safe-area-inset-left, 0px)); border-bottom: 1px solid #c8c8cc; background: #f2f2f4; }
+header { position: fixed; inset: 0 0 auto; z-index: 1; height: var(--bar); display: flex; flex-direction: column; justify-content: flex-end; padding: var(--top) max(8px, env(safe-area-inset-right, 0px)) 6px max(8px, env(safe-area-inset-left, 0px)); border-bottom: 1px solid #c8c8cc; background: #f2f2f4; }
+#toolbar { display: flex; gap: 6px; align-items: center; min-width: 0; }
 /* Clear of the window's own buttons, over the top left corner. See window.js. */
 [data-windowed] { --top: max(34px, calc(6px + env(safe-area-inset-top, 0px))); }
 [data-windowed] header { padding-left: 72px; padding-right: 16px; }

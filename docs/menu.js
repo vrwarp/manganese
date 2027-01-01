@@ -9,15 +9,6 @@ import { appleHost } from './clipboard.js';
 
 const isWeb = (url) => /^https?:/i.test(url ?? '');
 
-// This page, showing `url` instead.
-function addressFor(url) {
-  const address = new URL(location.href);
-  const parameters = new URLSearchParams(address.hash.slice(1));
-  parameters.set('url', url);
-  address.hash = parameters;
-  return address.href;
-}
-
 export function createMenu({ view, getScale, clipboard, navigate, step, reload,
                              canGo, focusPage }) {
   let open = null;  // {data, backdrop, list}
@@ -57,17 +48,16 @@ export function createMenu({ view, getScale, clipboard, navigate, step, reload,
       const items = [];
       if (isWeb(link)) {
         items.push(['Open link', go(link)]);
-        items.push(['Open link in new browser tab', () => {
-          window.open(addressFor(link), '_blank', 'noopener');
-          close();
-        }]);
+        items.push(['Open link in new tab', engine('openLink')]);
       }
       items.push(['Copy link address', text(link)]);
       groups.push(items);
     }
     if (data.image) {
       const items = [];
-      if (isWeb(src)) items.push(['Open image', go(src)]);
+      if (isWeb(src)) {
+        items.push(['Open image in new tab', engine('openImage')]);
+      }
       items.push(['Save image', engine('saveImage')]);
       items.push(['Copy image', copy('copyImage', ['image/png'])]);
       if (src) items.push(['Copy image address', text(src)]);

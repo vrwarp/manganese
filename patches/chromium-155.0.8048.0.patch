@@ -3499,6 +3499,97 @@ index cccfafe..35a6947 100644
    return "";
  #elif BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
    return "Linux x86_64";
+diff --git a/third_party/blink/renderer/core/exported/web_view_impl.cc b/third_party/blink/renderer/core/exported/web_view_impl.cc
+index ed4ec7d..c8bc5ca 100644
+--- a/third_party/blink/renderer/core/exported/web_view_impl.cc
++++ b/third_party/blink/renderer/core/exported/web_view_impl.cc
+@@ -28,6 +28,9 @@
+  * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+  */
+ #include "third_party/blink/renderer/core/exported/web_view_impl.h"
++#if defined(__EMSCRIPTEN__)
++#include "third_party/blink/renderer/core/frame/manganese_window_hook.h"
++#endif
+ 
+ #include <algorithm>
+ #include <memory>
+@@ -550,7 +553,27 @@ void WebViewImpl::SetNoStatePrefetchClient(
+                                      *page_, no_state_prefetch_client));
+ }
+ 
++#if defined(__EMSCRIPTEN__)
++namespace {
++ManganeseWindowHooks g_manganese_window_hooks;
++}  // namespace
++
++void SetManganeseWindowHooks(const ManganeseWindowHooks& hooks) {
++  g_manganese_window_hooks = hooks;
++}
++
++const ManganeseWindowHooks& GetManganeseWindowHooks() {
++  return g_manganese_window_hooks;
++}
++#endif
++
+ void WebViewImpl::CloseWindow() {
++#if defined(__EMSCRIPTEN__)
++  if (g_manganese_window_hooks.close) {
++    g_manganese_window_hooks.close(this);
++    return;
++  }
++#endif
+   // Have the browser process a close request. We should have either a
+   // |local_main_frame_host_remote_| or |remote_main_frame_host_remote_|.
+   // This method will not execute if Close has been called as WeakPtrs
+@@ -3266,6 +3289,12 @@ void WebViewImpl::EnablePreferredSizeChangedMode() {
+ }
+ 
+ void WebViewImpl::Focus() {
++#if defined(__EMSCRIPTEN__)
++  if (g_manganese_window_hooks.focus) {
++    g_manganese_window_hooks.focus(this);
++    return;
++  }
++#endif
+   if (GetPage()->MainFrame()->IsLocalFrame()) {
+     DCHECK(local_main_frame_host_remote_);
+     local_main_frame_host_remote_->FocusPage();
+@@ -3292,6 +3321,11 @@ void WebViewImpl::DidShowCreatedWindow() {
+ void WebViewImpl::SendWindowRectToMainFrameHost(
+     const gfx::Rect& bounds,
+     base::OnceClosure ack_callback) {
++#if defined(__EMSCRIPTEN__)
++  // A page does not move or size the tab it is in.
++  std::move(ack_callback).Run();
++  return;
++#endif
+   DCHECK(local_main_frame_host_remote_);
+   local_main_frame_host_remote_->SetWindowRect(bounds, std::move(ack_callback));
+ }
+@@ -3299,6 +3333,11 @@ void WebViewImpl::SendWindowRectToMainFrameHost(
+ void WebViewImpl::SendMoveWindowToMainFrameHost(
+     const gfx::Point& origin,
+     base::OnceClosure ack_callback) {
++#if defined(__EMSCRIPTEN__)
++  // A page does not move or size the tab it is in.
++  std::move(ack_callback).Run();
++  return;
++#endif
+   DCHECK(local_main_frame_host_remote_);
+   local_main_frame_host_remote_->MoveWindowTo(origin, std::move(ack_callback));
+ }
+@@ -3306,6 +3345,11 @@ void WebViewImpl::SendMoveWindowToMainFrameHost(
+ void WebViewImpl::SendResizeWindowToMainFrameHost(
+     const gfx::Size& size,
+     base::OnceClosure ack_callback) {
++#if defined(__EMSCRIPTEN__)
++  // A page does not move or size the tab it is in.
++  std::move(ack_callback).Run();
++  return;
++#endif
+   DCHECK(local_main_frame_host_remote_);
+   local_main_frame_host_remote_->ResizeWindowTo(size, std::move(ack_callback));
+ }
 diff --git a/third_party/blink/renderer/core/frame/csp/csp_directive_list.cc b/third_party/blink/renderer/core/frame/csp/csp_directive_list.cc
 index 467ab76..3ecc086 100644
 --- a/third_party/blink/renderer/core/frame/csp/csp_directive_list.cc
@@ -3569,7 +3660,7 @@ index 2353698..d404d16 100644
    const KURL& url = request.Url();
    // Pass data URL through blob.
 diff --git a/third_party/blink/renderer/core/frame/local_frame_client_impl.cc b/third_party/blink/renderer/core/frame/local_frame_client_impl.cc
-index d1d9374..325bc25 100644
+index d1d9374..557669f 100644
 --- a/third_party/blink/renderer/core/frame/local_frame_client_impl.cc
 +++ b/third_party/blink/renderer/core/frame/local_frame_client_impl.cc
 @@ -31,6 +31,10 @@
@@ -3607,7 +3698,7 @@ index d1d9374..325bc25 100644
 +#if defined(__EMSCRIPTEN__)
 +  // There is no browser process: the embedder keeps the session history.
 +  if (g_manganese_history_handler) {
-+    g_manganese_history_handler(offset);
++    g_manganese_history_handler(web_frame_, offset);
 +    return true;
 +  }
 +#endif
@@ -3645,10 +3736,10 @@ index 0000000..3571689
 +#endif  // THIRD_PARTY_BLINK_RENDERER_CORE_FRAME_MANGANESE_DOWNLOAD_HOOK_H_
 diff --git b/third_party/blink/renderer/core/frame/manganese_history_hook.h b/third_party/blink/renderer/core/frame/manganese_history_hook.h
 new file mode 100644
-index 0000000..43960e8
+index 0000000..dd426a0
 --- /dev/null
 +++ b/third_party/blink/renderer/core/frame/manganese_history_hook.h
-@@ -0,0 +1,19 @@
+@@ -0,0 +1,22 @@
 +// Copyright 2026 The Manganese Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -3660,14 +3751,55 @@ index 0000000..43960e8
 +
 +namespace blink {
 +
++class WebLocalFrame;
++
 +// There is no browser process to send LocalFrameHost::GoToEntryAtOffset() to,
 +// so the embedder takes history.back(), forward() and go() instead.
-+using ManganeseHistoryHandler = void (*)(int offset);
++// `frame` is the one whose script asks.
++using ManganeseHistoryHandler = void (*)(WebLocalFrame* frame, int offset);
 +CORE_EXPORT void SetManganeseHistoryHandler(ManganeseHistoryHandler handler);
 +
 +}  // namespace blink
 +
 +#endif  // THIRD_PARTY_BLINK_RENDERER_CORE_FRAME_MANGANESE_HISTORY_HOOK_H_
+diff --git b/third_party/blink/renderer/core/frame/manganese_window_hook.h b/third_party/blink/renderer/core/frame/manganese_window_hook.h
+new file mode 100644
+index 0000000..537c177
+--- /dev/null
++++ b/third_party/blink/renderer/core/frame/manganese_window_hook.h
+@@ -0,0 +1,32 @@
++// Copyright 2027 The Manganese Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef THIRD_PARTY_BLINK_RENDERER_CORE_FRAME_MANGANESE_WINDOW_HOOK_H_
++#define THIRD_PARTY_BLINK_RENDERER_CORE_FRAME_MANGANESE_WINDOW_HOOK_H_
++
++#include "third_party/blink/renderer/core/core_export.h"
++
++namespace blink {
++
++class LocalFrame;
++class WebViewImpl;
++
++// What a browser process would be asked about a window. There is none, so the
++// embedder answers.
++struct ManganeseWindowHooks {
++  // window.close() on a window that scripts may close.
++  void (*close)(WebViewImpl*) = nullptr;
++  // The window is to be brought to the front.
++  void (*focus)(WebViewImpl*) = nullptr;
++  // A page asked to be asked before it is left. Returns whether to leave now;
++  // nothing can wait here for the user's answer.
++  bool (*confirm_unload)(LocalFrame*, bool is_reload) = nullptr;
++};
++
++CORE_EXPORT void SetManganeseWindowHooks(const ManganeseWindowHooks& hooks);
++const ManganeseWindowHooks& GetManganeseWindowHooks();
++
++}  // namespace blink
++
++#endif  // THIRD_PARTY_BLINK_RENDERER_CORE_FRAME_MANGANESE_WINDOW_HOOK_H_
 diff --git a/third_party/blink/renderer/core/frame/web_frame_widget_impl.cc b/third_party/blink/renderer/core/frame/web_frame_widget_impl.cc
 index aae6a60..c53e8c6 100644
 --- a/third_party/blink/renderer/core/frame/web_frame_widget_impl.cc
@@ -4280,6 +4412,27 @@ index d876cba..52f2d28 100644
    RequestRestrictedCookieManagerIfNeeded();
    bool is_ad_tagged =
        document_->GetFrame() && document_->GetFrame()->IsAdFrame();
+diff --git a/third_party/blink/renderer/core/loader/frame_loader.cc b/third_party/blink/renderer/core/loader/frame_loader.cc
+index 5dab0af..2d8ca9d 100644
+--- a/third_party/blink/renderer/core/loader/frame_loader.cc
++++ b/third_party/blink/renderer/core/loader/frame_loader.cc
+@@ -962,8 +962,16 @@ void FrameLoader::StartNavigation(FrameLoadRequest& request,
+     }
+   }
+ 
++#if defined(__EMSCRIPTEN__)
++  // A click that asks for a new tab keeps its activation for the embedder,
++  // which blocks pop-ups and has no browser process to have recorded it.
++  if (frame_->IsMainFrame() &&
++      request.GetNavigationPolicy() == kNavigationPolicyCurrentTab)
++    LocalFrame::ConsumeTransientUserActivation(frame_);
++#else
+   if (frame_->IsMainFrame())
+     LocalFrame::ConsumeTransientUserActivation(frame_);
++#endif
+ 
+   // The main resource request gets logged here, because V8DOMActivityLogger
+   // is looked up based on the current v8::Context. When the request actually
 diff --git b/third_party/blink/renderer/core/loader/manganese_cookie_hook.h b/third_party/blink/renderer/core/loader/manganese_cookie_hook.h
 new file mode 100644
 index 0000000..2979427
@@ -4317,6 +4470,32 @@ index 0000000..2979427
 +}  // namespace blink
 +
 +#endif  // THIRD_PARTY_BLINK_RENDERER_CORE_LOADER_MANGANESE_COOKIE_HOOK_H_
+diff --git a/third_party/blink/renderer/core/page/chrome_client_impl.cc b/third_party/blink/renderer/core/page/chrome_client_impl.cc
+index 8a9acc6..c973256 100644
+--- a/third_party/blink/renderer/core/page/chrome_client_impl.cc
++++ b/third_party/blink/renderer/core/page/chrome_client_impl.cc
+@@ -30,6 +30,9 @@
+  */
+ 
+ #include "third_party/blink/renderer/core/page/chrome_client_impl.h"
++#if defined(__EMSCRIPTEN__)
++#include "third_party/blink/renderer/core/frame/manganese_window_hook.h"
++#endif
+ 
+ #include <memory>
+ #include <optional>
+@@ -514,6 +517,11 @@ bool ChromeClientImpl::OpenBeforeUnloadConfirmPanelDelegate(LocalFrame* frame,
+     before_unload_confirm_panel_result_for_testing_.reset();
+     return success;
+   }
++#if defined(__EMSCRIPTEN__)
++  if (GetManganeseWindowHooks().confirm_unload) {
++    return GetManganeseWindowHooks().confirm_unload(frame, is_reload);
++  }
++#endif
+   bool success = false;
+   // Synchronous mojo call.
+   frame->GetLocalFrameHostRemote().RunBeforeUnloadConfirm(is_reload, &success);
 diff --git a/third_party/blink/renderer/core/page/drag_controller.cc b/third_party/blink/renderer/core/page/drag_controller.cc
 index cdeab8c..5c9ae24 100644
 --- a/third_party/blink/renderer/core/page/drag_controller.cc

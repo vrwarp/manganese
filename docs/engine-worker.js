@@ -11,12 +11,13 @@ import { openDevice } from './gpu-device.js';
 import { receive, remoteDevice } from './gpu-remote.js';
 import { clipboardWorker } from './clipboard-worker.js';
 import { HttpClient } from './http.js';
+import { measureStack } from './stack.js';
 import { loadCookies, saveCookies } from './cookie-jar.js';
 import { webSocketHost } from './websocket.js';
 import { mediaCommands, mediaHost, startMedia } from './media-worker.js';
 import { createIndexedDb } from './indexed-db.js';
 
-Error.stackTraceLimit = 40;  // The engine's calls nest deeply.
+Error.stackTraceLimit = 2000;  // The engine's calls nest deeply.
 
 let engine;
 // GPUCanvasContext, or 2D where there is no GPU. Neither if the page has both the
@@ -180,13 +181,18 @@ const host = {
     request?.wake?.();
   },
   console(level, text) { postMessage({ type: 'console', level, text }); },
-  committed(url, sameDocument, failed) {
-    postMessage({ type: 'committed', url, sameDocument, failed });
+  committed(url, sameDocument, failed, tab) {
+    postMessage({ type: 'committed', url, sameDocument, failed, tab });
   },
-  history(back, forward) {
-    postMessage({ type: 'history', back, forward });
+  history(back, forward, tab) {
+    postMessage({ type: 'history', back, forward, tab });
   },
-  title(title) { postMessage({ type: 'title', title }); },
+  title(title, tab) { postMessage({ type: 'title', title, tab }); },
+  // Of tabs: one opened or closed by a page, a blocked pop-up and the like.
+  tabs(json) {
+    postMessage(JSON.parse(json));
+    schedule(0);
+  },
   storageLoad(origin) { return storage[origin] ?? null; },
   storageSave(origin, json) {
     storage[origin] = json;
@@ -456,6 +462,17 @@ const commands = {
   clearCookies() {
     engine._manganese_cookies_clear();
   },
+  activateTab({ id }) {
+    engine._manganese_activate_tab(id);
+    keyboard = null;  // To be told again, of this tab.
+  },
+  closeTab({ id }) { engine._manganese_close_tab(id); },
+  leave({ id, proceed }) { engine._manganese_leave(id, proceed ? 1 : 0); },
+  openBlocked({ id }) { engine._manganese_open_blocked(id); },
+  permission({ origin, name, allowed }) {
+    withString(origin, (o) => withString(name, (n) =>
+        engine._manganese_set_permission(o, n, allowed ? 1 : 0)));
+  },
   navigate({ url }) {
     withString(url, (p) => engine._manganese_navigate(p));
   },
@@ -548,6 +565,7 @@ function crash(error, doing) {
     memory = engine.HEAPU8.length >> 20;
   } catch {}
   postMessage({ type: 'crash', dead, doing, memory,
+                stack: dead ? measureStack() : '',
                 text: `${error?.name}: ${error?.message}\n${error?.stack}` });
 }
 

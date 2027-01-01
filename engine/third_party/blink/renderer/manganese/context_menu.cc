@@ -32,6 +32,8 @@
 #include "third_party/blink/renderer/core/frame/web_local_frame_impl.h"
 #include "third_party/blink/renderer/core/page/context_menu_controller.h"
 #include "third_party/blink/renderer/core/page/page.h"
+#include "third_party/blink/renderer/manganese/popups.h"
+#include "third_party/blink/renderer/manganese/tab.h"
 #include "third_party/blink/renderer/platform/heap/persistent.h"
 #include "third_party/blink/renderer/platform/loader/fetch/resource_request.h"
 #include "third_party/blink/renderer/platform/weborigin/kurl.h"
@@ -59,6 +61,7 @@ struct Menu {
   blink::WeakPersistent<blink::LocalFrame> frame;
   gfx::Point position;  // In the viewport, in Blink's pixels.
   GURL image;
+  GURL link;
 };
 
 Menu& Current() {
@@ -66,18 +69,9 @@ Menu& Current() {
   return *menu;
 }
 
-blink::WebViewImpl* View() {
-  for (blink::WebViewImpl* view : blink::WebViewImpl::AllInstances()) {
-    if (view->GetPage() && view->MainFrameImpl()) {
-      return view;
-    }
-  }
-  return nullptr;
-}
-
 // Hit testing needs layout; without a compositor nothing else ensures it.
 blink::WebViewImpl* LaidOutView() {
-  blink::WebViewImpl* view = View();
+  blink::WebViewImpl* view = ActiveView();
   if (view) {
     view->MainFrameImpl()->FrameWidgetImpl()->UpdateLifecycle(
         blink::WebLifecycleUpdate::kLayout,
@@ -137,6 +131,7 @@ void ShowHostContextMenu(blink::WebNavigationControl* web_frame,
       blink::To<blink::WebLocalFrameImpl>(web_frame)->GetFrame();
   menu.position = data.mouse_position;
   menu.image = data.media_type == MediaType::kImage ? data.src_url : GURL();
+  menu.link = data.link_url;
 
   base::DictValue dict;
   dict.Set("id", menu.id);
@@ -189,8 +184,8 @@ EMSCRIPTEN_KEEPALIVE void manganese_long_press(float x, float y, int down) {
   manganese::Gesture(Type::kGestureLongPress, x, y);
 }
 
-// What was chosen from menu `id`: an editing command, copyImage, saveImage, or
-// an empty string when it closed with nothing for the engine to do.
+// What was chosen from menu `id`: an editing command, copyImage, saveImage,
+// openLink or openImage (in a new tab), or an empty string when it closed with nothing for the engine to do.
 EMSCRIPTEN_KEEPALIVE void manganese_menu(int id, const char* action) {
   manganese::Menu& menu = manganese::Current();
   if (id != menu.id) {
@@ -206,6 +201,9 @@ EMSCRIPTEN_KEEPALIVE void manganese_menu(int id, const char* action) {
         frame, blink::mojom::UserActivationNotificationType::kInteraction);
     if (chosen == "copyImage") {
       frame->CopyImageAtViewportPoint(menu.position);
+    } else if (chosen == "openLink" || chosen == "openImage") {
+      manganese::OpenLinkInNewTab(
+          *frame, chosen == "openLink" ? menu.link : menu.image);
     } else if (chosen == "saveImage") {
       manganese::SaveImage(*frame);
     } else {

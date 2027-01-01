@@ -33,6 +33,7 @@
 #include "third_party/blink/renderer/core/editing/editor.h"
 #include "third_party/blink/renderer/core/exported/web_view_impl.h"
 #include "third_party/blink/renderer/core/frame/local_frame.h"
+#include "third_party/blink/renderer/manganese/tab.h"
 #include "third_party/blink/renderer/core/page/focus_controller.h"
 #include "third_party/blink/renderer/core/page/page.h"
 #include "third_party/blink/renderer/manganese/drag.h"
@@ -252,13 +253,12 @@ mojom::PermissionStatusWithDetailsPtr Status(bool granted) {
 
 // The frame that has the focus, which editing commands act on.
 blink::LocalFrame* FocusedFrame() {
-  for (blink::WebViewImpl* view : blink::WebViewImpl::AllInstances()) {
-    if (blink::Page* page = view->GetPage()) {
-      return blink::DynamicTo<blink::LocalFrame>(
-          page->GetFocusController().FocusedOrMainFrame());
-    }
+  blink::WebViewImpl* view = ActiveView();
+  if (!view || !view->GetPage()) {
+    return nullptr;
   }
-  return nullptr;
+  return blink::DynamicTo<blink::LocalFrame>(
+      view->GetPage()->GetFocusController().FocusedOrMainFrame());
 }
 
 }  // namespace

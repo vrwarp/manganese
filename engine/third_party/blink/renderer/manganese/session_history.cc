@@ -8,14 +8,13 @@
 
 #include <utility>
 
-#include "base/no_destructor.h"
 #include "third_party/blink/public/web/web_view.h"
 #include "third_party/blink/renderer/core/exported/web_view_impl.h"
 
-EM_JS(void, manganese_js_history, (int back, int forward), {
+EM_JS(void, manganese_js_history, (int tab, int back, int forward), {
   const host = Module["host"];
   if (host["history"]) {
-    host["history"](!!back, !!forward);
+    host["history"](!!back, !!forward, tab);
   }
 });
 
@@ -32,10 +31,18 @@ FrameState::FrameState(const FrameState&) = default;
 FrameState& FrameState::operator=(const FrameState&) = default;
 FrameState::~FrameState() = default;
 
-// static
-SessionHistory& SessionHistory::Get() {
-  static base::NoDestructor<SessionHistory> history;
-  return *history;
+bool SessionHistory::LeavesDocument(int offset) const {
+  const int target = index_ + offset;
+  if (!offset || index_ < 0 || target < 0 ||
+      target >= static_cast<int>(entries_.size())) {
+    return false;
+  }
+  auto from = entries_[index_].find("");
+  auto to = entries_[target].find("");
+  return from != entries_[index_].end() && to != entries_[target].end() &&
+         !from->second.item.IsNull() && !to->second.item.IsNull() &&
+         from->second.item.DocumentSequenceNumber() !=
+             to->second.item.DocumentSequenceNumber();
 }
 
 void SessionHistory::AddFrame(const std::string& key, HistoryFrame* frame) {
@@ -130,7 +137,7 @@ void SessionHistory::Report() {
     static_cast<blink::WebViewImpl*>(view_.get())
         ->SetHistoryIndexAndLength(index_, length);
   }
-  manganese_js_history(index_ > 0, index_ + 1 < length);
+  manganese_js_history(tab_, index_ > 0, index_ + 1 < length);
 }
 
 }  // namespace manganese

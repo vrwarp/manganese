@@ -33,7 +33,7 @@ const shortened = (url) => {
 };
 
 // A letter on a color of the site's own.
-function badge(url, letter) {
+export function badge(url, letter) {
   const name = host(url);
   let hue = 0;
   for (const one of name) hue = (hue * 31 + one.codePointAt(0)) % 360;

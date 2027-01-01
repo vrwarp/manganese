@@ -7,6 +7,27 @@
 
 const LINES = 15;  // Of the console, kept for the report.
 
+import { measureStack, shortenTrace } from './stack.js';
+
+// Whether this page went away while it was in view and without a word, as when
+// the system closes it for its use of memory, or after the engine had stopped.
+const RUNNING = 'manganese:running';
+let stopped = false;
+export function watchForBadEnd() {
+  const endedBadly = localStorage.getItem(RUNNING) !== null;
+  const note = () => {
+    if (!document.hidden) localStorage.setItem(RUNNING, '1');
+    else if (!stopped) localStorage.removeItem(RUNNING);
+  };
+  note();
+  document.addEventListener('visibilitychange', note);
+  addEventListener('pagehide', () => {
+    if (!stopped) localStorage.removeItem(RUNNING);
+  });
+  addEventListener('pageshow', note);
+  return endedBadly;
+}
+
 export function createCrashReport({ view, about, reload }) {
   const started = Date.now();
   const lines = [];
@@ -19,14 +40,15 @@ export function createCrashReport({ view, about, reload }) {
     return element;
   }
 
-  function describe({ text, doing, memory }) {
+  function describe({ text, doing, memory, stack }) {
     const { page, scale, size, version } = about();
     return [
       `manganese: ${version}. After ${Math.round((Date.now() - started) / 1000)} s`,
       `Page: ${page ?? 'none'}`,
       `Engine memory: ${memory ?? '?'} MB. Doing: ${doing ?? '?'}`,
       `View: ${size.width}x${size.height} at ${scale}`,
-      `Browser: ${navigator.userAgent}`, '', text.trim(), '', 'Console:',
+      `Stack: ${stack ?? '?'}. In the page: ${measureStack()}`,
+      `Browser: ${navigator.userAgent}`, '', shortenTrace(text), '', 'Console:',
       ...lines,
     ].join('\n');
   }
@@ -40,6 +62,7 @@ export function createCrashReport({ view, about, reload }) {
       console.error(data.text);
       // The first says most, and an error that the engine outlives is no crash.
       if (panel || data.dead === false) return;
+      stopped = true;
       const report = make('textarea', '');
       report.readOnly = true;
       report.setAttribute('aria-label', 'Crash report');
@@ -58,8 +81,8 @@ export function createCrashReport({ view, about, reload }) {
       again.type = 'button';
       again.onclick = reload;
       panel = make('section', 'crash', make('h1', '', 'The engine stopped'),
-          make('p', '', 'Reload to go on. To help fix it, copy this report and ' +
-               'send it. It names the page you were on.'),
+          make('p', '', 'Reload to go on: your tabs are kept. To help fix it, ' +
+               'copy this report and send it. It names the page you were on.'),
           report, make('div', 'ends', copy, again));
       panel.setAttribute('role', 'alertdialog');
       view.append(panel);

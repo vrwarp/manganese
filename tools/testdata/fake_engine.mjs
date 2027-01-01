@@ -152,6 +152,7 @@ export default async function createEngine({ host, preinitializedWebGPUDevice })
     _manganese_cookies_load: () => {},
     _manganese_collect_dropped_frames: () => {},
     _manganese_traverse: () => {},
+    _manganese_activate_tab: () => {},
     _manganese_tick() {},
     _manganese_frame() {
       if (!dirty) return 0;

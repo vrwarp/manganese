@@ -5,6 +5,8 @@
 #ifndef THIRD_PARTY_BLINK_RENDERER_MANGANESE_BROWSER_INTERFACES_H_
 #define THIRD_PARTY_BLINK_RENDERER_MANGANESE_BROWSER_INTERFACES_H_
 
+#include <string>
+
 namespace blink {
 class WebLocalFrame;
 }
@@ -23,10 +25,19 @@ namespace manganese {
 // blink::Initialize().
 void InitializeBrowserInterfaces();
 
+// A tab's sessionStorage is its own, named `session`. One that a page opens
+// starts with a copy of its opener's.
+// `skip` is an origin that the copy already has.
+void CloneSessionStorage(const std::string& from,
+                         const std::string& to,
+                         const std::string& skip);
+void DropSessionStorage(const std::string& session);
+
 // Gives the document that `frame` has just committed its localStorage and
 // sessionStorage. Call from WebLocalFrameClient::DidCommitNavigation(), before
 // any of the document's scripts can run.
-void ProvideStorageAreas(blink::WebLocalFrame* frame);
+void ProvideStorageAreas(blink::WebLocalFrame* frame,
+                         const std::string& session);
 
 }  // namespace manganese
 

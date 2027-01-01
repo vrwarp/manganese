@@ -51,6 +51,11 @@ struct NavigationSource {
 NavigationSource SourceOf(blink::WebLocalFrame* target,
                           const blink::WebNavigationInfo& info);
 
+// What the initial document of a window that `opener` opens is held to: the
+// same as the opener's document.
+std::unique_ptr<blink::WebPolicyContainer> InheritedPolicies(
+    blink::WebLocalFrame* opener);
+
 // Whether a subframe may ask for `url`: its parent's frame-src, mixed content,
 // and for blob: URLs whose it is. `before_redirects` is null for the first
 // request.

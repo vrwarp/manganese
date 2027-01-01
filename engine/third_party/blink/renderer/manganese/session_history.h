@@ -48,7 +48,7 @@ class HistoryFrame {
 
 class SessionHistory {
  public:
-  static SessionHistory& Get();
+  explicit SessionHistory(int tab) : tab_(tab) {}
 
   void SetView(blink::WebView* view) { view_ = view; }
   void AddFrame(const std::string& key, HistoryFrame* frame);
@@ -64,12 +64,15 @@ class SessionHistory {
 
   // Goes back (negative) or forward by `offset` entries, if there are as many.
   void Traverse(int offset);
+  // Whether that would take the top frame to another document.
+  bool LeavesDocument(int offset) const;
 
  private:
   using Entry = std::map<std::string, FrameState>;
 
   void Report();
 
+  const int tab_;
   std::vector<Entry> entries_;
   int index_ = -1;
   std::map<std::string, raw_ptr<HistoryFrame>> frames_;

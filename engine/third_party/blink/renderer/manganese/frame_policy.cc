@@ -66,6 +66,31 @@ const blink::SecurityOrigin* OriginOf(blink::LocalFrame* frame) {
   return frame->DomWindow()->GetSecurityOrigin();
 }
 
+blink::WebPolicyContainerPolicies PoliciesOf(blink::LocalDOMWindow* window) {
+  blink::WebPolicyContainerPolicies policies =
+      blink::ToWebPolicyContainerPolicies(
+          window->GetPolicyContainer()->GetPolicies());
+  // The window's policy also holds what <meta> elements added.
+  policies.content_security_policies.clear();
+  for (const auto& policy :
+       window->GetContentSecurityPolicy()->GetParsedPolicies()) {
+    policies.content_security_policies.push_back(
+        blink::ToWebContentSecurityPolicy(*policy));
+  }
+  policies.referrer_policy = window->GetReferrerPolicy();
+  // A sandbox comes from the frame and from headers, not from whoever asks.
+  policies.sandbox_flags = WebSandboxFlags::kNone;
+  return policies;
+}
+
+std::unique_ptr<blink::WebPolicyContainer> Container(
+    blink::WebPolicyContainerPolicies policies) {
+  mojo::AssociatedRemote<blink::mojom::blink::PolicyContainerHost> host;
+  std::ignore = host.BindNewEndpointAndPassDedicatedReceiver();
+  return std::make_unique<blink::WebPolicyContainer>(std::move(policies),
+                                                     host.Unbind());
+}
+
 std::vector<const std::string*> Values(const HostResponse& response,
                                        std::string_view name) {
   std::vector<const std::string*> values;
@@ -124,21 +149,14 @@ NavigationSource SourceOf(blink::WebLocalFrame* target,
         blink::LocalFrame::FromFrameToken(*info.initiator_frame_token);
   }
   if (initiator && initiator->DomWindow()) {
-    blink::LocalDOMWindow* window = initiator->DomWindow();
-    source.initiator_policies = blink::ToWebPolicyContainerPolicies(
-        window->GetPolicyContainer()->GetPolicies());
-    // The window's policy also holds what <meta> elements added.
-    source.initiator_policies.content_security_policies.clear();
-    for (const auto& policy :
-         window->GetContentSecurityPolicy()->GetParsedPolicies()) {
-      source.initiator_policies.content_security_policies.push_back(
-          blink::ToWebContentSecurityPolicy(*policy));
-    }
-    source.initiator_policies.referrer_policy = window->GetReferrerPolicy();
-    // A sandbox comes from the frame and from headers, not from whoever asks.
-    source.initiator_policies.sandbox_flags = WebSandboxFlags::kNone;
+    source.initiator_policies = PoliciesOf(initiator->DomWindow());
   }
   return source;
+}
+
+std::unique_ptr<blink::WebPolicyContainer> InheritedPolicies(
+    blink::WebLocalFrame* opener) {
+  return Container(PoliciesOf(CoreFrame(opener)->DomWindow()));
 }
 
 bool MayRequestInFrame(blink::WebLocalFrame* frame,
@@ -299,6 +317,12 @@ void PrepareCommit(blink::WebLocalFrame* frame,
         policies.sandbox_flags | frame_policy.sandbox_flags |
         Public(parent->DomWindow()->GetSandboxFlags());
   }
+  // A window that a sandboxed document opened stays sandboxed, unless it was
+  // allowed to escape.
+  if (!parent) {
+    policies.sandbox_flags =
+        policies.sandbox_flags | Public(local_frame->OpenerSandboxFlags());
+  }
   frame_policy.sandbox_flags = policies.sandbox_flags;
   params->frame_policy = frame_policy;
 
@@ -362,10 +386,7 @@ void PrepareCommit(blink::WebLocalFrame* frame,
             .can_navigate_top_without_user_gesture;
   }
 
-  mojo::AssociatedRemote<blink::mojom::blink::PolicyContainerHost> host;
-  std::ignore = host.BindNewEndpointAndPassDedicatedReceiver();
-  params->policy_container = std::make_unique<blink::WebPolicyContainer>(
-      std::move(policies), host.Unbind());
+  params->policy_container = Container(std::move(policies));
 }
 
 }  // namespace manganese

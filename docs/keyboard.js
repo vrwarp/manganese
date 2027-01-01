@@ -74,6 +74,13 @@ export function createKeyboard({ keys, fields, view, send }) {
     focus() { field.focus({ preventScroll: true }); },
     tapped() { used = true; },
     committed() { used = false; },
+    // Another tab is in front: its keyboard shows once it is tapped.
+    reset() {
+      used = false;
+      field.inputMode = 'none';
+      use(keys);
+      fit();
+    },
     // From the engine, after each tap and when it changes. As in Chrome, a page
     // that focuses a field on its own gets no keyboard until it is used.
     change({ mode, kind, tapped }) {
