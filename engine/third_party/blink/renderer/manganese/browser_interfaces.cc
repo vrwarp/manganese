@@ -39,8 +39,11 @@
 #include "third_party/blink/renderer/core/frame/local_frame.h"
 #include "third_party/blink/renderer/core/frame/web_local_frame_impl.h"
 #include "third_party/blink/renderer/manganese/blob_store.h"
+#include "third_party/blink/renderer/manganese/clipboard.h"
+#include "third_party/blink/renderer/manganese/cookies.h"
 #include "third_party/blink/renderer/manganese/downloads.h"
 #include "third_party/blink/renderer/manganese/file_chooser.h"
+#include "third_party/blink/renderer/manganese/websocket.h"
 #include "third_party/blink/renderer/platform/storage/blink_storage_key.h"
 #include "third_party/blink/renderer/platform/weborigin/security_origin.h"
 
@@ -267,12 +270,18 @@ StorageArea& GetArea(AreaMap& areas, const std::string& name, bool persistent) {
   return *area;
 }
 
-// Nothing can be granted: there is no one to ask. Without an answer at all,
+// Only the clipboard can be granted (clipboard.h). Without an answer at all,
 // promises from navigator.permissions and navigator.clipboard never settle.
 class DenyingPermissionService final : public mojom::PermissionService {
  public:
   void HasPermission(mojom::PermissionDescriptorPtr permission,
                      HasPermissionCallback callback) override {
+    mojom::PermissionStatus status;
+    if (HasClipboardPermission(*permission, &status)) {
+      std::move(callback).Run(
+          mojom::PermissionStatusWithDetails::New(status, nullptr));
+      return;
+    }
     std::move(callback).Run(Denied());
   }
   void RegisterPageEmbeddedPermissionControl(
@@ -289,6 +298,9 @@ class DenyingPermissionService final : public mojom::PermissionService {
   }
   void RequestPermission(mojom::PermissionDescriptorPtr permission,
                          RequestPermissionCallback callback) override {
+    if (RequestClipboardPermission(*permission, &callback)) {
+      return;
+    }
     std::move(callback).Run(Denied());
   }
   void RequestPermissions(
@@ -342,8 +354,11 @@ void InitializeBrowserInterfaces() {
       mojom::PermissionService::Name_,
       base::BindRepeating(&BindPermissionService));
   InitializeBlobStore(MainTaskRunner());
+  InitializeCookies();
   InitializeDownloads();
   InitializeFileChooser(MainTaskRunner());
+  InitializeClipboard(MainTaskRunner());
+  InitializeWebSockets(MainTaskRunner());
 }
 
 void ProvideStorageAreas(blink::WebLocalFrame* frame) {

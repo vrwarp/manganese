@@ -117,14 +117,40 @@ export default async function createEngine({ host, preinitializedWebGPUDevice })
       dirty = true;
     },
     _manganese_navigate(pointer) { load(new URL(read(pointer)).href); },
-    _manganese_response(id, status, url, headers, body, length) {
+    // A response comes in three parts: head, body pieces, end.
+    _manganese_response(id, status, url, headers) {
+      if (!pending.has(id)) return;
+      const reply = { status, url: read(url), headers: read(headers),
+                      pieces: [] };
+      pending.get(id).reply = reply;
+      if (!status) this._manganese_response_end(id, 0);
+    },
+    _manganese_response_data(id, data, length) {
+      const done = pending.get(id);
+      if (!done) return;
+      done.reply.pieces.push(heap.slice(data, data + length));
+      host.fetchConsumed(id, length);
+    },
+    _manganese_response_end(id, ok) {
       const done = pending.get(id);
       if (!done) return;
       pending.delete(id);
-      const reply = { status, url: read(url), headers: read(headers),
-                      body: heap.slice(body, body + length) };
+      const { pieces, ...reply } = done.reply;
+      reply.body = new Uint8Array(pieces.reduce((n, p) => n + p.length, 0));
+      let at = 0;
+      for (const piece of pieces) {
+        reply.body.set(piece, at);
+        at += piece.length;
+      }
+      if (!ok) reply.status = 0;
       setTimeout(done, 0, reply);
     },
+    _manganese_keyboard: () => 0,
+    _manganese_hop_request: () => 0,
+    _manganese_hop_response: () => {},
+    _manganese_cookies_load: () => {},
+    _manganese_collect_dropped_frames: () => {},
+    _manganese_traverse: () => {},
     _manganese_tick() {},
     _manganese_frame() {
       if (!dirty) return 0;

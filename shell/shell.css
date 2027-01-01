@@ -13,15 +13,6 @@ button { min-width: 36px; height: 34px; border: 0; border-radius: 8px; backgroun
 button:disabled { opacity: .3; }
 #go { flex: 1; }
 #address { width: 100%; height: 34px; padding: 0 12px; border: 1px solid #c8c8cc; border-radius: 9px; font: inherit; font-size: 16px; background: #fff; color: #1c1c1e; }
-#settings { width: min(440px, calc(100% - 32px)); padding: 20px; border: 1px solid #c8c8cc; border-radius: 16px; background: #f2f2f4; color: inherit; box-shadow: 0 8px 32px #0003; }
-#settings::backdrop { background: #0004; }
-#settings h1 { margin: 0 0 8px; font-size: 20px; }
-.setting { display: flex; gap: 16px; align-items: center; justify-content: space-between; min-height: 60px; border-bottom: 1px solid #d8d8dc; font-size: 16px; }
-.setting[hidden] { display: none; }
-.setting small { display: block; color: #6c6c70; font-size: 13px; }
-.setting button, #scale { flex: none; height: 36px; padding: 0 12px; border: 1px solid #c8c8cc; border-radius: 9px; background: #fff; color: inherit; font: inherit; font-size: 16px; }
-#settings-close { display: block; margin: 16px 0 0 auto; padding: 0 20px; background: #0a62d0; color: #fff; font-size: 16px; }
-#compositor { flex: none; min-width: 24px; min-height: 24px; }
 #status { min-width: 17ch; font-variant-numeric: tabular-nums; max-width: 30ch; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 13px; color: #6c6c70; text-align: right; }
 #view { position: relative; flex: 1; min-height: 0; margin: 0 env(safe-area-inset-right, 0px) 0 env(safe-area-inset-left, 0px); background: #fff; }
 #page { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; }
@@ -31,13 +22,6 @@ button:disabled { opacity: .3; }
 .prompt[hidden] { display: none; }
 .prompt button { padding: 0 12px; font-size: 15px; }
 #save { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-#relay { position: absolute; inset: 0; overflow: auto; padding: 8vh max(24px, calc(50% - 240px)) 24px; background: #fff; line-height: 1.45; }
-#relay[hidden] { display: none; }
-#relay h1 { margin: 0; font-size: 24px; }
-#relay label { display: block; margin: 16px 0; font-weight: 600; }
-#relay input { display: block; width: 100%; height: 40px; margin-top: 6px; padding: 0 12px; border: 1px solid #c8c8cc; border-radius: 9px; font: inherit; font-size: 16px; font-weight: 400; }
-#relay button { height: 40px; padding: 0 20px; background: #0a62d0; color: #fff; font-size: 16px; }
-#relay-problem { min-height: 3em; color: #b3261e; overflow-wrap: anywhere; }
 /* See display-rate.js. */
 #rate-mark, #rate-scroller { position: fixed; top: 0; left: 0; z-index: -1; pointer-events: none; }
 #rate-mark { width: 1px; height: 1px; background: rgb(128 128 128 / .01); animation: rate-mark 1s linear infinite; }

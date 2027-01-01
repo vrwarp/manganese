@@ -45,11 +45,17 @@ function ask(target, method, args, result = 0) {
   });
 }
 
+// A video's: sent as they are, which copies no pixels of a VideoFrame.
+const isFrame = (value) =>
+    (typeof VideoFrame === 'function' && value instanceof VideoFrame) ||
+    value instanceof ImageBitmap;
+
 // A copy of an argument, with the stand-ins in it named by their ids.
 function pack(value) {
   if (typeof value !== 'object' || value === null) return value;
   if (value instanceof Remote) return { remote: value.id };
   if (Array.isArray(value)) return value.map(pack);
+  if (isFrame(value)) return value;
   if (ArrayBuffer.isView(value)) {  // Of the engine's memory.
     const copy = value.slice();
     if (copy.byteLength > 65536) transfers.push(copy.buffer);
@@ -216,6 +222,10 @@ class Queue extends Remote {
     call(this, 'writeBuffer', [buffer, offset, data.subarray(start, start + size)]);
   }
   onSubmittedWorkDone() { return ask(this, 'onSubmittedWorkDone', []); }
+  // Here a promise, as the page finds out whether it can.
+  copyExternalImageToTexture(source, target, size) {
+    return ask(this, 'copyExternalImageToTexture', [source, target, size]);
+  }
 }
 forward(Queue, ['writeTexture']);
 
@@ -311,7 +321,7 @@ export function servePage(device, canvas, post, report) {
 
   const unpack = (value) => {
     if (typeof value !== 'object' || value === null ||
-        ArrayBuffer.isView(value)) {
+        ArrayBuffer.isView(value) || isFrame(value)) {
       return value;
     }
     if (Array.isArray(value)) return value.map(unpack);
@@ -327,6 +337,13 @@ export function servePage(device, canvas, post, report) {
       if (canvas.width !== width) canvas.width = width;
       if (canvas.height !== height) canvas.height = height;
       return context.getCurrentTexture();
+    },
+    copyExternalImageToTexture(queue, source, target, size) {
+      try {
+        queue.copyExternalImageToTexture(source, target, size);
+      } finally {
+        source.source.close();  // The Worker has its own.
+      }
     },
     shown: () => new Promise((resolve) => {
       requestAnimationFrame(() => resolve());

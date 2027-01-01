@@ -35,8 +35,8 @@ works too. Without WebGPU the page falls back to drawing on the CPU.
 ## Using a hosted page
 
 The page is static files, so any host can serve it, GitHub Pages included.
-Whoever opens it names a relay once. The form suggests Mercury Workshop's public
-one, which sees the names of the sites visited; their own can replace it.
+Whoever opens it names a relay once. The first screen offers Mercury Workshop's
+public one, which sees the names of the sites visited, or their own.
 
 The relay can be any [Wisp](https://github.com/MercuryWorkshop/wisp-protocol)
 server, of version 1 or 2, with or without a version 2 password. Version 2's
@@ -99,9 +99,47 @@ Chromium.
 
 ## What is missing
 
-- One frame, one tab: no iframes, pop-ups, workers, IndexedDB or cookies
-  available to scripts.
-- No sound, video or WebRTC.
+- One tab: no pop-ups, workers or IndexedDB available to scripts.
+- Frames work, cross-origin ones included, but all in one process: Blink's own
+  origin checks are all that keeps them apart, so a bug in Blink or V8 that a
+  browser would contain in one process exposes every frame. What a browser
+  process would enforce for them (`X-Frame-Options`, `frame-ancestors`,
+  `frame-src`, sandboxing, mixed content) is redone in
+  `renderer/manganese/frame_policy.cc`, without `csp` attributes (Embedded
+  Enforcement), COEP or CORP. Going back or forward to a page restores it by
+  loading it again, and repeats no form submission.
+- Cookies work, and persistent ones are kept in this page's IndexedDB. **Any
+  page served from the same origin as manganese can read them, `HttpOnly` ones
+  too** (on GitHub Pages that is every site of the same user), so host it on an
+  origin of its own before logging in anywhere that matters. The settings
+  can clear them. With manganese open in two tabs, the last to save wins. There is
+  no setting to block third-party cookies.
+- A reloaded page that came from a form's POST is asked for with GET: there is
+  no prompt to confirm sending it again.
+- CORS: preflights are sent but their answers are not cached, and redirects in
+  between are not checked.
+- Copy and paste carry plain text, HTML and PNG images, and files pasted in.
+  Pages' custom formats, SVG and rich text stay behind. A page that asks to
+  read the clipboard gets a button that the user has to press, each time. Where
+  the browser will not write without one, a button asks there too.
+- The context menu has no spelling suggestions, no "Save link as" and nothing
+  for video or audio. Selected text has no touch handles: a long press selects
+  a word, and a selection cannot be dragged wider with a finger.
+- None of the clipboard or the menu has been tried in Safari. There, copying by
+  a page's own button depends on starting the write during the tap.
+- No WebRTC. `<video>`, `<audio>` and Web Audio's output are played by your
+  browser, with its codecs, so what plays depends on it; they have been tried
+  in Chromium only, not in Safari. Not there: Media Source Extensions (so no
+  YouTube) and HLS, `decodeAudioData()`, sound of a media element routed
+  through Web Audio (it plays directly), protected media,
+  picture-in-picture, and fullscreen. On iPadOS a page cannot set a player's
+  volume, only mute it. A server that answers no range requests has its whole
+  file read first, up to 256 MB.
+- WebSockets, server-sent events and streamed `fetch` bodies work, over
+  HTTP/1.1. WebSockets have no `permessage-deflate`. A Wisp
+  client cannot slow a sender, so what a page is slow to read waits in the
+  browser's memory. Documents are still loaded whole before they are shown, and
+  request bodies are sent whole.
 - Dragging and dropping within a page: a drag that starts there ends at once,
   so the page gets `dragstart` and `dragend` and nothing between. Dropping
   files, text and links from your computer onto a page works, but not folders,

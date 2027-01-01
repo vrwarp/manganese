@@ -6,6 +6,8 @@
 #include "third_party/blink/renderer/manganese/fetch_loader.h"
 
 #include <algorithm>
+#include <stdlib.h>
+#include <string.h>
 #include <emscripten/emscripten.h>
 
 #include <map>
@@ -22,6 +24,7 @@
 #include "mojo/public/cpp/system/data_pipe_drainer.h"
 #include "net/http/http_byte_range.h"
 #include "net/base/net_errors.h"
+#include "net/base/port_util.h"
 #include "net/http/http_request_headers.h"
 #include "net/http/http_util.h"
 #include "services/network/public/cpp/resource_request.h"
@@ -31,6 +34,7 @@
 #include "third_party/blink/public/platform/platform.h"
 #include "third_party/blink/public/platform/resource_load_info_notifier_wrapper.h"
 #include "third_party/blink/public/platform/web_url_error.h"
+#include "third_party/blink/renderer/manganese/preflight.h"
 #include "third_party/blink/renderer/platform/weborigin/security_origin.h"
 #include "third_party/blink/renderer/platform/loader/fetch/url_loader/url_loader_client.h"
 #include "third_party/blink/renderer/platform/blob/blob_data.h"
@@ -39,6 +43,12 @@
 #include "url/origin.h"
 
 // The host page's half. `headers` is "Name: value" lines.
+extern "C" void manganese_response(int id,
+                                   int status,
+                                   const char* url,
+                                   const char* headers,
+                                   double length);
+
 EM_JS(void,
       manganese_js_fetch,
       (int id,
@@ -53,14 +63,32 @@ EM_JS(void,
                                 HEAPU8.slice(body, body + body_length));
       });
 EM_JS(void, manganese_js_cancel, (int id), { Module["host"]["cancel"](id); });
+// `bytes` of a response's body have been dealt with.
+EM_JS(void, manganese_js_consumed, (int id, double bytes), {
+  Module["host"]["fetchConsumed"]?.(id, bytes);
+});
 
 namespace manganese {
 
 namespace {
 
-std::map<int, HostFetchCallback>& Pending() {
-  static base::NoDestructor<std::map<int, HostFetchCallback>> pending;
+// A request the host has not finished answering.
+struct PendingFetch {
+  HostFetchStream stream;
+  // Instead of `stream`, for one who wants the whole answer.
+  HostFetchCallback whole;
+  HostResponse response;
+  RequestContext context;
+};
+
+std::map<int, PendingFetch>& Pending() {
+  static base::NoDestructor<std::map<int, PendingFetch>> pending;
   return *pending;
+}
+
+void Post(base::OnceClosure task) {
+  base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(FROM_HERE,
+                                                              std::move(task));
 }
 
 // Gathers a request's body. Parts that are blobs arrive through data pipes, so
@@ -69,11 +97,11 @@ class BodyReader final : public mojo::DataPipeDrainer::Client {
  public:
   using Callback = base::OnceCallback<void(std::string)>;
 
-  static void Read(const network::ResourceRequest& request, Callback callback) {
+  static void Read(const network::ResourceRequestBody* body,
+                   Callback callback) {
     auto* reader = new BodyReader(std::move(callback));
-    if (request.request_body) {
-      for (const network::DataElement& element :
-           *request.request_body->elements()) {
+    if (body) {
+      for (const network::DataElement& element : *body->elements()) {
         Part part;
         if (element.type() == network::DataElement::Tag::kBytes) {
           part.bytes = element.As<network::DataElementBytes>().AsStringView();
@@ -137,6 +165,22 @@ class BodyReader final : public mojo::DataPipeDrainer::Client {
   std::unique_ptr<mojo::DataPipeDrainer> drainer_;
 };
 
+HeaderList ParseHeaderLines(std::string_view lines) {
+  HeaderList headers;
+  for (std::string_view line : base::SplitStringPiece(
+           lines, "\n", base::TRIM_WHITESPACE, base::SPLIT_WANT_NONEMPTY)) {
+    const size_t colon = line.find(':');
+    if (colon == std::string_view::npos) {
+      continue;
+    }
+    headers.emplace_back(
+        std::string(line.substr(0, colon)),
+        std::string(base::TrimWhitespaceASCII(line.substr(colon + 1),
+                                              base::TRIM_ALL)));
+  }
+  return headers;
+}
+
 std::optional<std::string> HeaderOf(const HostResponse& response,
                                     std::string_view name) {
   for (const auto& [key, value] : response.headers) {
@@ -171,23 +215,33 @@ std::optional<network::mojom::FetchResponseType> ResponseTypeFor(
       HeaderOf(response, "access-control-allow-origin");
   const bool credentials =
       request.credentials_mode == network::mojom::CredentialsMode::kInclude;
-  if (allowed && ((*allowed == "*" && !credentials) ||
-                  *allowed == request.request_initiator->Serialize())) {
+  if (allowed &&
+      ((*allowed == "*" && !credentials) ||
+       (*allowed == request.request_initiator->Serialize() &&
+        (!credentials ||
+         HeaderOf(response, "access-control-allow-credentials") == "true")))) {
     return Type::kCors;
   }
   return std::nullopt;
 }
 
-}  // namespace
-
-int StartHostFetch(const GURL& url,
-                   const std::string& method,
-                   const std::string& headers,
-                   const std::string& body,
-                   HostFetchCallback callback) {
+int SendToHost(const GURL& url,
+               const std::string& method,
+               const std::string& headers,
+               const std::string& body,
+               PendingFetch pending) {
   static int next_id = 0;
   const int id = ++next_id;
-  Pending()[id] = std::move(callback);
+  Pending()[id] = std::move(pending);
+  // Ports of other protocols' servers, which a page could send commands to.
+  if (!net::IsPortAllowedForScheme(url.EffectiveIntPort(), url.scheme())) {
+    Post(base::BindOnce(
+        [](int id, const std::string& url) {
+          manganese_response(id, 0, url.c_str(), "", 0);
+        },
+        id, url.spec()));
+    return id;
+  }
   // Blink names the browser in what pages load, but not in what the embedder
   // asks for: documents and downloads.
   std::string all_headers = headers;
@@ -208,10 +262,50 @@ int StartHostFetch(const GURL& url,
   return id;
 }
 
+}  // namespace
+
+HostFetchStream::HostFetchStream() = default;
+HostFetchStream::HostFetchStream(HostFetchStream&&) = default;
+HostFetchStream& HostFetchStream::operator=(HostFetchStream&&) = default;
+HostFetchStream::~HostFetchStream() = default;
+
+int StartHostFetch(const GURL& url,
+                   const std::string& method,
+                   const std::string& headers,
+                   const std::string& body,
+                   HostFetchCallback callback,
+                   RequestContext context) {
+  PendingFetch pending;
+  pending.context = std::move(context);
+  pending.whole = std::move(callback);
+  return SendToHost(url, method, headers, body, std::move(pending));
+}
+
+int StartStreamingHostFetch(const GURL& url,
+                            const std::string& method,
+                            const std::string& headers,
+                            const std::string& body,
+                            HostFetchStream stream,
+                            RequestContext context) {
+  PendingFetch pending;
+  pending.context = std::move(context);
+  pending.stream = std::move(stream);
+  return SendToHost(url, method, headers, body, std::move(pending));
+}
+
+void HostFetchConsumed(int id, size_t bytes) {
+  manganese_js_consumed(id, static_cast<double>(bytes));
+}
+
 void CancelHostFetch(int id) {
   if (Pending().erase(id)) {
     manganese_js_cancel(id);
   }
+}
+
+void ReadRequestBody(scoped_refptr<network::ResourceRequestBody> body,
+                     base::OnceCallback<void(std::string)> callback) {
+  BodyReader::Read(body.get(), std::move(callback));
 }
 
 blink::WebURLResponse ToWebURLResponse(const HostResponse& host) {
@@ -276,14 +370,22 @@ void FetchLoader::LoadAsynchronously(
   for (const auto& header : request->headers.GetHeaderVector()) {
     headers += header.key + ": " + header.value + "\n";
   }
-  if (request->referrer.is_valid()) {
-    headers += "Referer: " + request->referrer.spec() + "\n";
+  // Among these is EventSource's Last-Event-ID.
+  for (const auto& header : request->cors_exempt_headers.GetHeaderVector()) {
+    headers += header.key + ": " + header.value + "\n";
   }
-  if (request->request_initiator &&
-      request->mode != network::mojom::RequestMode::kNoCors &&
-      !request->request_initiator->IsSameOriginWith(request->url)) {
-    headers += "Origin: " + request->request_initiator->Serialize() + "\n";
+  RequestContext context;
+  context.method = request->method;
+  context.mode = request->mode;
+  context.credentials = request->credentials_mode;
+  context.site_for_cookies = request->site_for_cookies;
+  context.initiator = request->request_initiator;
+  if (top_frame_origin) {
+    context.top_frame_origin = top_frame_origin->ToUrlOrigin();
   }
+  context.referrer = request->referrer;
+  context.referrer_policy = request->referrer_policy;
+  context_ = std::move(context);
   const GURL url = request->url;
   if (url.SchemeIsBlob() &&
       request->method == net::HttpRequestHeaders::kGetMethod) {
@@ -293,16 +395,13 @@ void FetchLoader::LoadAsynchronously(
     return;
   }
   if (!url.SchemeIsHTTPOrHTTPS()) {
-    HostResponse failed;
-    failed.url = url;
-    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
-        FROM_HERE,
-        base::BindOnce(&FetchLoader::OnResponse, weak_factory_.GetWeakPtr(),
-                       std::move(request), client, std::move(failed)));
+    request_ = std::move(request);
+    client_ = client;
+    Post(base::BindOnce(&FetchLoader::Fail, weak_factory_.GetWeakPtr()));
     return;
   }
-  // The request is moved into the callback, but stays where it is.
-  const network::ResourceRequest& body_source = *request;
+  // The request is moved into the callback, but its body stays where it is.
+  const network::ResourceRequestBody* body_source = request->request_body.get();
   BodyReader::Read(
       body_source,
       base::BindOnce(&FetchLoader::Send, weak_factory_.GetWeakPtr(),
@@ -313,12 +412,44 @@ void FetchLoader::Send(std::unique_ptr<network::ResourceRequest> request,
                        blink::URLLoaderClient* client,
                        std::string headers,
                        std::string body) {
+  if (!context_.preflighted && NeedsPreflight(*request)) {
+    // Read now: binding moves `request`.
+    const network::ResourceRequest& asked = *request;
+    fetch_id_ = StartPreflight(
+        asked, context_,
+        base::BindOnce(&FetchLoader::OnPreflight, weak_factory_.GetWeakPtr(),
+                       std::move(request), client, std::move(headers),
+                       std::move(body)));
+    return;
+  }
   const GURL url = request->url;
   const std::string method = request->method;
-  fetch_id_ = StartHostFetch(
-      url, method, headers, body,
-      base::BindOnce(&FetchLoader::OnResponse, weak_factory_.GetWeakPtr(),
-                     std::move(request), client));
+  request_ = std::move(request);
+  client_ = client;
+  HostFetchStream stream;
+  stream.head =
+      base::BindOnce(&FetchLoader::OnHead, weak_factory_.GetWeakPtr());
+  stream.data =
+      base::BindRepeating(&FetchLoader::OnData, weak_factory_.GetWeakPtr());
+  stream.end = base::BindOnce(&FetchLoader::OnEnd, weak_factory_.GetWeakPtr());
+  fetch_id_ = StartStreamingHostFetch(url, method, headers, body,
+                                      std::move(stream), context_);
+}
+
+void FetchLoader::OnPreflight(std::unique_ptr<network::ResourceRequest> request,
+                              blink::URLLoaderClient* client,
+                              std::string headers,
+                              std::string body,
+                              bool allowed) {
+  fetch_id_ = 0;
+  if (!allowed) {
+    request_ = std::move(request);
+    client_ = client;
+    Fail();
+    return;
+  }
+  context_.preflighted = true;
+  Send(std::move(request), client, std::move(headers), std::move(body));
 }
 
 // Answers as a browser's blob URL loader would, ranges included.
@@ -363,7 +494,19 @@ void FetchLoader::OnBlob(std::unique_ptr<network::ResourceRequest> request,
                                     base::NumberToString(length));
     }
   }
-  OnResponse(std::move(request), client, std::move(response));
+  request_ = std::move(request);
+  client_ = client;
+  std::vector<uint8_t> bytes = std::move(response.body);
+  const int64_t length = static_cast<int64_t>(bytes.size());
+  const bool ok = response.ok;
+  base::WeakPtr<FetchLoader> self = weak_factory_.GetWeakPtr();
+  OnHead(std::move(response), length);
+  if (self && ok) {
+    OnData(std::move(bytes));
+  }
+  if (self && ok) {
+    OnEnd(true);
+  }
 }
 
 scoped_refptr<base::SingleThreadTaskRunner>
@@ -371,87 +514,192 @@ FetchLoader::GetTaskRunnerForBodyLoader() {
   return base::SingleThreadTaskRunner::GetCurrentDefault();
 }
 
-void FetchLoader::OnResponse(std::unique_ptr<network::ResourceRequest> request,
-                             blink::URLLoaderClient* client,
-                             HostResponse host) {
-  fetch_id_ = 0;
+void FetchLoader::OnHead(HostResponse head, int64_t length) {
   std::optional<network::mojom::FetchResponseType> type;
-  if (host.ok) {
-    type = ResponseTypeFor(*request, host);
+  if (head.ok) {
+    type = ResponseTypeFor(*request_, head);
   }
   if (!type) {
-    client->DidFail(
-        blink::WebURLError(net::ERR_FAILED,
-                           blink::WebURL(blink::KURL(request->url))),
-        base::TimeTicks::Now(), 0, 0, 0);
+    if (fetch_id_) {
+      CancelHostFetch(fetch_id_);
+      fetch_id_ = 0;
+    }
+    Fail();
     return;
   }
-  blink::WebURLResponse response = ToWebURLResponse(host);
+  blink::WebURLResponse response = ToWebURLResponse(head);
   response.SetType(*type);
-  const int64_t size = static_cast<int64_t>(host.body.size());
-  base::WeakPtr<FetchLoader> self = weak_factory_.GetWeakPtr();
-  std::variant<mojo::ScopedDataPipeConsumerHandle, blink::SegmentedBuffer> body;
-  if (request->destination == network::mojom::RequestDestination::kScript) {
+  response.SetExpectedContentLength(length);
+  if (request_->destination == network::mojom::RequestDestination::kScript) {
     // Whole, so that Blink does not stream it to a parser on another thread.
-    body.emplace<blink::SegmentedBuffer>().Append(base::span(host.body));
-  } else {
-    // A pipe, as from the network service: not every consumer takes a buffer.
-    mojo::ScopedDataPipeProducerHandle producer;
-    CHECK_EQ(mojo::CreateDataPipe(
-                 static_cast<uint32_t>(std::max<size_t>(host.body.size(), 1)),
-                 producer, body.emplace<mojo::ScopedDataPipeConsumerHandle>()),
-             MOJO_RESULT_OK);
-    if (!host.body.empty()) {
-      CHECK_EQ(producer->WriteAllData(base::as_byte_span(host.body)),
-               MOJO_RESULT_OK);
+    whole_ = std::make_unique<HostResponse>(std::move(head));
+    return;
+  }
+  // A pipe, as from the network service: not every consumer takes a buffer.
+  pipe_ = std::make_unique<BodyPipe>(base::BindRepeating(
+      &FetchLoader::OnBodyWritten, weak_factory_.GetWeakPtr()));
+  client_->DidReceiveResponse(response, pipe_->TakeConsumer(), std::nullopt);
+}
+
+void FetchLoader::OnData(std::vector<uint8_t> data) {
+  received_ += static_cast<int64_t>(data.size());
+  if (pipe_) {
+    pipe_->Write(std::move(data));
+  } else if (whole_) {
+    whole_->body.insert(whole_->body.end(), data.begin(), data.end());
+    OnBodyWritten(data.size());
+  }
+}
+
+void FetchLoader::OnBodyWritten(size_t bytes) {
+  if (fetch_id_) {
+    HostFetchConsumed(fetch_id_, bytes);
+  }
+}
+
+void FetchLoader::OnEnd(bool ok) {
+  fetch_id_ = 0;
+  if (pipe_) {
+    pipe_->Finish(base::BindOnce(&FetchLoader::Finish,
+                                 weak_factory_.GetWeakPtr(), ok));
+    return;
+  }
+  if (ok && whole_) {
+    blink::WebURLResponse response = ToWebURLResponse(*whole_);
+    response.SetType(*ResponseTypeFor(*request_, *whole_));
+    blink::SegmentedBuffer body;
+    body.Append(base::span(whole_->body));
+    base::WeakPtr<FetchLoader> self = weak_factory_.GetWeakPtr();
+    client_->DidReceiveResponse(response, std::move(body), std::nullopt);
+    if (!self) {
+      return;
     }
   }
-  client->DidReceiveResponse(response, std::move(body), std::nullopt);
-  if (self) {
-    client->DidFinishLoading(base::TimeTicks::Now(), size,
-                             static_cast<uint64_t>(size), size);
+  Finish(ok);
+}
+
+void FetchLoader::Finish(bool ok) {
+  if (!ok) {
+    Fail();
+    return;
   }
+  client_->DidFinishLoading(base::TimeTicks::Now(), received_,
+                            static_cast<uint64_t>(received_), received_);
+}
+
+void FetchLoader::Fail() {
+  client_->DidFail(
+      blink::WebURLError(net::ERR_FAILED,
+                         blink::WebURL(blink::KURL(request_->url))),
+      base::TimeTicks::Now(), 0, 0, 0);
 }
 
 }  // namespace manganese
 
 extern "C" {
 
-// The host's answer. `headers` is "Name: value" lines; a zero status is a
-// failure to get one. `body` is the caller's to free.
+// Called by the host before it sends each hop of a request. The result is
+// header lines to send, which the host frees.
+EMSCRIPTEN_KEEPALIVE char* manganese_hop_request(int id,
+                                                 const char* url,
+                                                 const char* method) {
+  auto it = manganese::Pending().find(id);
+  if (it == manganese::Pending().end()) {
+    return nullptr;
+  }
+  return strdup(manganese::RequestHopHeaders(it->second.context, GURL(url),
+                                             method)
+                    .c_str());
+}
+
+// And with each hop's answer, Set-Cookie headers included.
+EMSCRIPTEN_KEEPALIVE void manganese_hop_response(int id,
+                                                 int status,
+                                                 const char* headers) {
+  auto it = manganese::Pending().find(id);
+  if (it != manganese::Pending().end()) {
+    manganese::HandleHopResponse(it->second.context, status,
+                                 manganese::ParseHeaderLines(headers));
+  }
+}
+
+// The host's answer, in three parts. `headers` is "Name: value" lines; a zero
+// status is a failure to get one, and then nothing follows. `length` is that of
+// the body to come, or -1 if not known.
 EMSCRIPTEN_KEEPALIVE void manganese_response(int id,
                                              int status,
                                              const char* url,
                                              const char* headers,
-                                             const uint8_t* body,
-                                             int body_length) {
+                                             double length) {
   auto it = manganese::Pending().find(id);
   if (it == manganese::Pending().end()) {
     return;
   }
-  manganese::HostFetchCallback callback = std::move(it->second);
-  manganese::Pending().erase(it);
+  manganese::PendingFetch& pending = it->second;
 
   manganese::HostResponse response;
   response.ok = status != 0;
   response.status = status;
   response.url = GURL(url);
-  for (std::string_view line :
-       base::SplitStringPiece(headers, "\n", base::TRIM_WHITESPACE,
-                              base::SPLIT_WANT_NONEMPTY)) {
-    const size_t colon = line.find(':');
-    if (colon == std::string_view::npos) {
-      continue;
+  response.method = pending.context.method;
+  response.referrer = pending.context.referrer;
+  response.headers = manganese::ParseHeaderLines(headers);
+  if (pending.whole) {
+    pending.response = std::move(response);
+    if (status) {
+      return;  // The body comes next.
     }
-    response.headers.emplace_back(
-        std::string(line.substr(0, colon)),
-        std::string(base::TrimWhitespaceASCII(line.substr(colon + 1),
-                                              base::TRIM_ALL)));
+    manganese::Post(base::BindOnce(std::move(pending.whole),
+                                   std::move(pending.response)));
+  } else {
+    manganese::Post(base::BindOnce(std::move(pending.stream.head),
+                                   std::move(response),
+                                   static_cast<int64_t>(length)));
+    if (status) {
+      return;
+    }
   }
+  manganese::Pending().erase(it);
+}
+
+// Part of the body. `data` is the caller's to free.
+EMSCRIPTEN_KEEPALIVE void manganese_response_data(int id,
+                                                  const uint8_t* data,
+                                                  int length) {
+  auto it = manganese::Pending().find(id);
+  if (it == manganese::Pending().end()) {
+    return;
+  }
+  manganese::PendingFetch& pending = it->second;
   // SAFETY: the host passes a buffer it allocated with this length.
-  response.body.assign(body, UNSAFE_BUFFERS(body + body_length));
-  base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
-      FROM_HERE, base::BindOnce(std::move(callback), std::move(response)));
+  std::vector<uint8_t> bytes(data, UNSAFE_BUFFERS(data + length));
+  if (pending.whole) {
+    pending.response.body.insert(pending.response.body.end(), bytes.begin(),
+                                 bytes.end());
+    manganese::HostFetchConsumed(id, bytes.size());
+    return;
+  }
+  manganese::Post(base::BindOnce(pending.stream.data, std::move(bytes)));
+}
+
+EMSCRIPTEN_KEEPALIVE void manganese_response_end(int id, int ok) {
+  auto it = manganese::Pending().find(id);
+  if (it == manganese::Pending().end()) {
+    return;
+  }
+  manganese::PendingFetch& pending = it->second;
+  if (pending.whole) {
+    if (!ok) {
+      pending.response.ok = false;
+      pending.response.status = 0;
+      pending.response.body.clear();
+    }
+    manganese::Post(base::BindOnce(std::move(pending.whole),
+                                   std::move(pending.response)));
+  } else {
+    manganese::Post(base::BindOnce(std::move(pending.stream.end), ok != 0));
+  }
+  manganese::Pending().erase(it);
 }
 
 }  // extern "C"

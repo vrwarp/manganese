@@ -129,17 +129,19 @@ void Download(const blink::ResourceRequest& request) {
     LOG(ERROR) << "Download failed: cannot fetch " << url.scheme() << ": URLs";
     return;
   }
-  std::string headers = "Accept: */*\n";
-  const GURL referrer(blink::KURL(request.ReferrerString()));
-  if (referrer.SchemeIsHTTPOrHTTPS()) {
-    headers += "Referer: " + referrer.spec() + "\n";
-  }
+  const std::string headers = "Accept: */*\n";
   const url::Origin origin =
       request.RequestorOrigin() ? request.RequestorOrigin()->ToUrlOrigin()
                                 : url::Origin();
+  // Cookies go as they would to the page the link leads to.
+  RequestContext context;
+  context.credentials = network::mojom::CredentialsMode::kInclude;
+  context.main_frame_navigation = true;
+  context.initiator = origin;
+  context.referrer = GURL(blink::KURL(request.ReferrerString()));
   // Not tied to the document: a download outlives the page that started it.
   StartHostFetch(url, "GET", headers, std::string(),
-                 base::BindOnce(&OnFetched, name, origin));
+                 base::BindOnce(&OnFetched, name, origin), std::move(context));
 }
 
 }  // namespace

@@ -13,6 +13,13 @@ namespace manganese {
 // manganese_drag_begin() and the calls that add items.
 const blink::WebDragData& HostDragData();
 
+// A file of the host's, dragged or pasted, with a blob that holds its bytes.
+blink::WebDragData::FileSystemFileItem MakeHostFile(const char* name,
+                                                    const char* type,
+                                                    double last_modified_ms,
+                                                    const uint8_t* bytes,
+                                                    int size);
+
 }  // namespace manganese
 
 #endif  // THIRD_PARTY_BLINK_RENDERER_MANGANESE_DRAG_H_

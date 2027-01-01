@@ -9,7 +9,11 @@ import createEngine from './dist/manganese.mjs';
 import createTls from './dist/tls.mjs';
 import { openDevice } from './gpu-device.js';
 import { receive, remoteDevice } from './gpu-remote.js';
+import { clipboardWorker } from './clipboard-worker.js';
 import { HttpClient } from './http.js';
+import { loadCookies, saveCookies } from './cookie-jar.js';
+import { webSocketHost } from './websocket.js';
+import { mediaCommands, mediaHost, startMedia } from './media-worker.js';
 
 Error.stackTraceLimit = 40;  // The engine's calls nest deeply.
 
@@ -21,8 +25,9 @@ let remote = null;
 let gpuQueue;
 let http;  // HttpClient
 let packed = false;  // The engine and fonts are stored as .gz files.
-const inFlight = new Map();
-const failed = new Set();  // Addresses that last gave no answer.
+const inFlight = new Map();  // By id: { controller, unread, wake }.
+// Bytes of a response the engine may have that no one has read yet.
+const MAX_UNREAD = 4 * 1024 * 1024;
 let size = { width: 0, height: 0 };
 let started = false;  // The engine takes no calls before manganese_start.
 let earlyResize;
@@ -72,49 +77,109 @@ async function openHttp(relay) {
   return new HttpClient(relay, tls);
 }
 
-function answer(id, status, url, headers, body) {
-  withString(url, (u) => withString(headers, (h) => withBytes(body, (b) =>
-      engine._manganese_response(id, status, u, h, b, body.length))));
+// "Name: value" lines, and back.
+const toPairs = (lines) => lines.split('\n').filter(Boolean).map((line) => {
+  const colon = line.indexOf(':');
+  return [line.slice(0, colon), line.slice(colon + 1).trim()];
+});
+const toLines = (pairs) => pairs.map(([n, v]) => `${n}: ${v}`).join('\n');
+
+// A header value is bytes, one to a character here; a cookie's may be UTF-8.
+const fromBytes = (value) =>
+    new TextDecoder().decode(Uint8Array.from(value, (c) => c.charCodeAt(0)));
+
+// What the engine, which holds the cookies, says about each hop of a request.
+const hops = (id) => ({
+  send(url, method) {
+    const pointer = withString(url, (u) => withString(method, (m) =>
+        engine._manganese_hop_request(id, u, m)));
+    if (!pointer) return [];
+    const lines = engine.UTF8ToString(pointer >>> 0);
+    engine._free(pointer);
+    return toPairs(lines);
+  },
+  receive(status, headers) {
+    const lines = toLines(headers
+        .filter(([name]) => /^(set-cookie|referrer-policy|date)$/i.test(name))
+        .map(([name, value]) => [name, fromBytes(value)]));
+    withString(lines, (l) => engine._manganese_hop_response(id, status, l));
+    schedule(0);
+  },
+});
+
+function respond(id, status, url, headers, length) {
+  withString(url, (u) => withString(headers, (h) =>
+      engine._manganese_response(id, status, u, h, length)));
   schedule(0);
 }
 
 const host = {
+  ...mediaHost,
   async fetch(id, url, method, headers, body) {
     const controller = new AbortController();
-    let response;
-    inFlight.set(id, controller);
-    const pairs = headers.split('\n').filter(Boolean).map((line) => {
-      const colon = line.indexOf(':');
-      return [line.slice(0, colon), line.slice(colon + 1).trim()];
-    });
+    const { signal } = controller;
+    const request = { controller, unread: 0, wake: null };
+    inFlight.set(id, request);
+    let headed = false;
     try {
-      const reply = await http.fetch(url, method, pairs, body, controller.signal);
-      response = [reply.status, reply.url,
-                  reply.headers.map(([n, v]) => `${n}: ${v}`).join('\n'),
-                  reply.body];
-      failed.delete(url);
+      await http.fetch(url, method, toPairs(headers), body, signal, hops(id), {
+        head(reply) {
+          signal.throwIfAborted();
+          headed = true;
+          respond(id, reply.status, reply.url,
+                  toLines(reply.headers), reply.length);
+        },
+        async data(bytes) {
+          signal.throwIfAborted();
+          request.unread += bytes.length;
+          withBytes(bytes, (p) =>
+              engine._manganese_response_data(id, p, bytes.length));
+          schedule(0);
+          while (request.unread > MAX_UNREAD) {
+            await new Promise((resolve) => { request.wake = resolve; });
+            signal.throwIfAborted();
+          }
+        },
+      });
+      if (inFlight.delete(id)) engine._manganese_response_end(id, 1);
     } catch (error) {
-      if (!inFlight.has(id)) return;  // Cancelled.
+      // A trap in the engine is a crash, not a failed request.
+      if (error instanceof WebAssembly.RuntimeError) throw error;
+      if (!inFlight.delete(id)) return;  // Cancelled.
       postMessage({ type: 'console', level: 3, text: `${url}: ${error.message}` });
-      response = [0, url, '', new Uint8Array()];
-      failed.add(url);
+      if (headed) engine._manganese_response_end(id, 0);
+      else respond(id, 0, url, '', 0);
     }
-    // Outside the try: a trap in the engine is a crash, not a failed request.
-    if (inFlight.delete(id)) answer(id, ...response);
+    schedule(0);
+  },
+  fetchConsumed(id, bytes) {
+    const request = inFlight.get(id);
+    if (!request) return;
+    request.unread -= bytes;
+    if (request.unread <= MAX_UNREAD / 2) request.wake?.();
   },
   cancel(id) {
-    inFlight.get(id)?.abort();
+    const request = inFlight.get(id);
     inFlight.delete(id);
+    request?.controller.abort();
+    request?.wake?.();
   },
   console(level, text) { postMessage({ type: 'console', level, text }); },
-  committed(url) {
-    postMessage({ type: 'committed', url, failed: failed.delete(url) });
+  committed(url, sameDocument, failed) {
+    postMessage({ type: 'committed', url, sameDocument, failed });
+  },
+  history(back, forward) {
+    postMessage({ type: 'history', back, forward });
   },
   title(title) { postMessage({ type: 'title', title }); },
   storageLoad(origin) { return storage[origin] ?? null; },
   storageSave(origin, json) {
     storage[origin] = json;
     postMessage({ type: 'storage', origin, json });
+  },
+  cookiesSave(json) {
+    saveCookies(json).catch((error) =>
+        host.console(2, `Cookies were not saved: ${error.message}`));
   },
   canvasTexture() {
     return remote ? remote.canvasTexture(size.width, size.height)
@@ -129,6 +194,12 @@ const host = {
     postMessage({ type: 'chooseFiles', id, accept, multiple });
   },
 };
+
+Object.assign(host, webSocketHost({
+  engine: () => engine,
+  connect: (url) => http.open(url),
+  wake: () => schedule(0),
+}));
 
 async function openGpu(canvas) {
   const device = await openDevice(
@@ -234,9 +305,10 @@ function merge(next) {
       move.button !== next.button) {
     return false;
   }
-  if (next.type === 'wheel') {
+  if (next.type !== 'mouse') {
     next = { ...next, dx: move.dx + next.dx, dy: move.dy + next.dy };
   }
+  if (next.type === 'pinch') next.factor *= move.factor;
   move = next;
   return true;
 }
@@ -292,6 +364,7 @@ function tick() {
   }
   // Between tasks no frame holds a pointer into Blink's heap.
   if (idleTicks === 200) engine._manganese_collect_garbage();
+  else engine._manganese_collect_dropped_frames();
   const wait = frameDue() - performance.now();
   schedule(idleTicks > 200 ? 30 : wait > 0 ? Math.min(wait, 4) : 4);
 }
@@ -314,12 +387,17 @@ function withFile(name, type, bytes, use) {
 }
 
 const commands = {
+  ...mediaCommands,
   async start({ canvas, gpu, width, height, scale, fonts, relay, siteStorage,
-                ...site }) {
+                mediaTypes, ...site }) {
     ({ packed } = site);
     storage = siteStorage;
     size = { width, height };
     const opening = openHttp(relay);
+    const cookies = loadCookies().catch((error) => {
+      host.console(2, `Cookies were not loaded: ${error.message}`);
+      return null;
+    });
     let device;
     if (gpu) {
       device = remote = remoteDevice(gpu, postMessage.bind(self));
@@ -348,14 +426,25 @@ const commands = {
       withBytes(bytes, (p) => engine._manganese_add_font(p, bytes.length));
     }
     http = await opening;
+    startMedia(engine, mediaTypes, gpuQueue);
     engine._manganese_start(width, height, scale);
+    // Before anything is loaded.
+    const jar = await cookies;
+    if (jar) withString(jar, (p) => engine._manganese_cookies_load(p));
     started = true;
     if (earlyResize) commands.resize(earlyResize);
     postMessage({ type: 'ready', gpu: !!device });
     schedule(0);
   },
+  clearCookies() {
+    engine._manganese_cookies_clear();
+  },
   navigate({ url }) {
     withString(url, (p) => engine._manganese_navigate(p));
+  },
+  traverse({ by }) {
+    engine._manganese_traverse(by);
+    schedule(0);
   },
   resize(message) {
     const { width, height, scale } = message;
@@ -409,18 +498,26 @@ const commands = {
     // Only dragover's: dragenter alone does not say whether a drop is taken.
     if (phase === 1) postMessage({ type: 'dragEffect', id, effect: operation });
   },
+  pinch({ x, y, dx, dy, factor }) {
+    engine._manganese_pinch(x, y, dx, dy, factor);
+  },
   showFocus() { engine._manganese_show_focus(); },
   execute({ script }) {
     withString(script, (p) => engine._manganese_execute(p));
   },
 };
 
+const clipboard = clipboardWorker(
+    { engine: () => engine, withString, withBytes, withFile });
+Object.assign(host, clipboard.host);
+Object.assign(commands, clipboard.commands);
+
 self.onmessage = async ({ data }) => {
   if (data.type === 'gpu') return receive(data);
   // Input during startup is dropped.
   if (!started && data.type !== 'start' && data.type !== 'resize') return;
   try {
-    if (data.type === 'wheel' || (data.type === 'mouse' && data.kind === 2)) {
+    if (data.type === 'wheel' || data.type === 'pinch' || (data.type === 'mouse' && data.kind === 2)) {
       if (!merge(data)) {
         sendMove();
         move = data;

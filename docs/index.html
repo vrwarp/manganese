@@ -11,7 +11,9 @@
 <link rel="apple-touch-icon" href="icon-180.png">
 <link rel="stylesheet" href="shell.css">
 <link rel="stylesheet" href="home.css">
+<link rel="stylesheet" href="settings.css">
 <script type="module" src="window.js"></script>
+<link rel="stylesheet" href="menu.css">
 </head>
 <body>
 <header>
@@ -27,17 +29,33 @@
   <canvas id="page"></canvas>
   <textarea id="keys" aria-label="Page input" autocapitalize="off" autocorrect="off" spellcheck="false" inputmode="none"></textarea>
   <section id="home" aria-label="Start page" hidden></section>
-  <form id="relay" hidden>
-    <h1>Connect your relay</h1>
-    <p>Web pages cannot open connections to other sites, so manganese needs a <a href="https://github.com/MercuryWorkshop/wisp-protocol">Wisp</a> server that you run. It can see which sites you visit, but not what you do on HTTPS ones. Any Wisp server works, and manganese has <a href="https://github.com/vrwarp/manganese#using-a-hosted-page">one of its own</a>, which needs a password or <code>ALLOW_ORIGIN=<span id="relay-origin"></span></code>.</p>
-    <p>The address below is a public one run by <a href="https://github.com/MercuryWorkshop">Mercury Workshop</a>, the authors of Wisp. Use your own to keep the list of sites to yourself.</p>
-    <label>Address <input id="relay-url" type="text" inputmode="url" autocapitalize="off" autocorrect="off" spellcheck="false" required></label>
-    <label>User name, if it has one <input id="relay-user" type="text" autocomplete="username" autocapitalize="off" autocorrect="off" spellcheck="false"></label>
-    <label>Password, if it has one <input id="relay-password" type="password" autocomplete="current-password"></label>
-    <p>This browser will remember them.</p>
-    <button>Connect</button>
-    <p id="relay-problem" role="status"></p>
-  </form>
+  <section id="welcome" aria-labelledby="welcome-title" hidden>
+    <h1 id="welcome-title">How should manganese connect?</h1>
+    <p>Web pages cannot open connections to other sites by themselves. Manganese sends its traffic through a small server called a <a href="https://github.com/MercuryWorkshop/wisp-protocol" target="_blank" rel="noopener">Wisp</a> relay. Pick one to start. You can change it later in the settings.</p>
+    <div class="choices">
+      <div class="choice">
+        <h2>Public relay</h2>
+        <p>Nothing to set up. Run by <a href="https://github.com/MercuryWorkshop" target="_blank" rel="noopener">Mercury Workshop</a>, the authors of Wisp.</p>
+        <ul>
+          <li>They can see which sites you visit, and everything on sites without HTTPS.</li>
+          <li>It is shared, and comes with no promises: it may be slow, limited or gone.</li>
+          <li>Sites see its address instead of yours, so some may block you or ask for more CAPTCHAs.</li>
+        </ul>
+        <button id="welcome-public" type="button">Use the public relay</button>
+      </div>
+      <div class="choice">
+        <h2>Your own relay</h2>
+        <p>Best for everyday use, if you have a computer or server to run it on.</p>
+        <ul>
+          <li>Nobody else's relay sees which sites you visit.</li>
+          <li>It is not shared, so its speed is up to you.</li>
+          <li>You have to run a Wisp server. <a href="https://github.com/vrwarp/manganese#using-a-hosted-page" target="_blank" rel="noopener">How to set one up</a></li>
+        </ul>
+        <button id="welcome-own" type="button">Use my own relay…</button>
+      </div>
+    </div>
+    <p id="welcome-problem" role="status"></p>
+  </section>
   <div class="prompts">
     <div id="saver" class="prompt" role="dialog" aria-label="The page offers a file" hidden>
       <button id="save" type="button">Save</button>
@@ -49,21 +67,38 @@
     </div>
   </div>
 </main>
-<dialog id="settings" aria-labelledby="settings-title">
-  <h1 id="settings-title">Settings</h1>
-  <div id="scale-row" class="setting">
-    <label for="scale">Resolution<small>Lower is faster</small></label>
-    <select id="scale"></select>
-  </div>
-  <div id="relay-row" class="setting" hidden>
-    <span>Relay<small>What connects manganese to sites</small></span>
-    <button id="relay-change" type="button">Change…</button>
-  </div>
-  <div id="version-row" class="setting" hidden>
-    <span>App version<small id="version" role="status">Checking…</small></span>
-    <button id="update" type="button">Force update</button>
-  </div>
-  <form method="dialog"><button id="settings-close">Done</button></form>
+<dialog id="settings" aria-labelledby="settings-title" autofocus>
+  <form id="settings-form" novalidate>
+    <h1 id="settings-title">Settings</h1>
+    <div id="scale-row" class="setting">
+      <span id="scale-label">Resolution<small>Lower is faster</small></span>
+      <div id="scale" class="segments" role="radiogroup" aria-labelledby="scale-label"></div>
+    </div>
+    <div id="relay-row" class="setting" hidden>
+      <span id="relay-label">Relay<small>What connects manganese to sites</small></span>
+      <div id="relay-kind" class="segments" role="radiogroup" aria-labelledby="relay-label"></div>
+      <p id="relay-public">Run by Mercury Workshop, who can see which sites you visit.</p>
+      <fieldset id="relay-own">
+        <label>Address <input id="relay-url" type="text" inputmode="url" placeholder="wss://relay.example.com/" autocapitalize="off" autocorrect="off" spellcheck="false"></label>
+        <label>User name, if it has one <input id="relay-user" type="text" autocomplete="username" autocapitalize="off" autocorrect="off" spellcheck="false"></label>
+        <label>Password, if it has one <input id="relay-password" type="password" autocomplete="current-password"></label>
+        <p>Any Wisp server works. Manganese has <a href="https://github.com/vrwarp/manganese#using-a-hosted-page" target="_blank" rel="noopener">one of its own</a>, which needs a password or <code>ALLOW_ORIGIN=<span id="relay-origin"></span></code>.</p>
+      </fieldset>
+      <p id="relay-problem" role="status"></p>
+    </div>
+    <div class="setting">
+      <span>Cookies<small id="cookies-state" role="status">Keep you signed in to sites</small></span>
+      <button id="clear-cookies" type="button">Clear</button>
+    </div>
+    <div id="version-row" class="setting" hidden>
+      <span>App version<small id="version" role="status">Checking…</small></span>
+      <button id="update" type="button">Force update</button>
+    </div>
+    <div class="ends">
+      <button id="settings-cancel" type="button">Cancel</button>
+      <button id="settings-save">Save</button>
+    </div>
+  </form>
 </dialog>
 <script type="module" src="shell.js"></script>
 </body>

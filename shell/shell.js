@@ -8,119 +8,50 @@ import { servePage } from './gpu-remote.js';
 import { createHome } from './home.js';
 import { keepUpdated } from './updates.js';
 import { createKeyboard } from './keyboard.js';
-import { Refused, Wisp } from './wisp.js';
+import { createSettings } from './settings.js';
+import { appleHost, createClipboard } from './clipboard.js';
+import { createMenu } from './menu.js';
+import * as media from './media.js';
 
 const $ = (id) => document.getElementById(id);
 const canvas = $('page');
 const keys = $('keys');
 const parameters = new URLSearchParams(location.hash.slice(1));
-const EXAMPLE = 'https://vibe-grimoire.vrwarp.com/';  // For a first visit.
 // Laid out in CSS pixels, drawn at this multiple of them. What was chosen in
 // the settings is remembered, and comes before the address.
 const SCALE = 'manganese:scale';
 let scale = [localStorage.getItem(SCALE), parameters.get('scale')]
     .map(Number).find((value) => value > 0) ?? devicePixelRatio;
 
-// The address of the Wisp relay that opens connections for the engine. The one
-// that served this page is it, except for a static copy of the page, which
-// tools/build_site.sh makes: then each user names their own.
 const isStatic = document.documentElement.dataset.site === 'static';
-const RELAY = 'manganese:relay';
-// Offered to those with none of their own: Mercury Workshop's, who wrote Wisp.
-const PUBLIC_RELAY = 'wss://wisp.mercurywork.shop/';
-
-// The error that a relay, { url, user, password }, gives, or null.
-async function relayProblem(relay) {
-  const wisp = new Wisp(relay);
-  try {
-    await wisp.ready();
-    return null;
-  } catch (error) {
-    return error instanceof Refused ? error
-        : new Error('No Wisp relay answered at that address.');
-  } finally {
-    wisp.close();
-  }
-}
-
-function savedRelay() {
-  try {
-    return JSON.parse(localStorage.getItem(RELAY));
-  } catch {
-    return null;
-  }
-}
-
-function askForRelay(known, problem) {
-  const form = $('relay');
-  $('relay-origin').textContent = location.origin;
-  $('relay-url').value = known?.url ?? PUBLIC_RELAY;
-  $('relay-user').value = known?.user ?? '';
-  $('relay-password').value = known?.password ?? '';
-  $('relay-problem').textContent = problem?.message ?? '';
-  form.hidden = false;
-  return new Promise((resolve) => {
-    form.onsubmit = async (event) => {
-      event.preventDefault();
-      $('relay-problem').textContent = 'Connecting…';
-      let url = $('relay-url').value.trim().replace(/^http/i, 'ws');
-      if (!/^wss?:/i.test(url)) url = `wss://${url}`;
-      url = url.replace(/\/?$/, '/');  // Wisp addresses end in one.
-      const relay = { url, user: $('relay-user').value,
-                      password: $('relay-password').value };
-      const problem = await relayProblem(relay);
-      $('relay-problem').textContent = problem?.message ?? '';
-      if (problem) return;
-      localStorage.setItem(RELAY, JSON.stringify(relay));
-      form.hidden = true;
-      resolve(relay);
-    };
-  });
-}
-
-async function findRelay() {
-  if (!isStatic) {
-    const token = parameters.get('token');
-    const url = new URL(token ? `wisp/${token}/` : 'wisp/', location.href).href
-        .replace(/^http/, 'ws');
-    const saved = savedRelay();
-    const relay = saved?.url === url ? saved : { url };
-    const problem = await relayProblem(relay);
-    return problem?.login ? askForRelay(relay, problem) : relay;
-  }
-  const known = savedRelay();
-  $('relay-row').hidden = false;
-  $('relay-change').onclick = async () => {
-    $('settings').close();
-    if (!$('relay').hidden) return;
-    await askForRelay(known);
-    location.reload();  // The engine keeps the relay it started with.
-  };
-  const problem = known && await relayProblem(known);
-  return known && !problem ? known : askForRelay(known, problem);
-}
 
 // Sites' localStorage is kept in this page's own, under this prefix.
 const STORAGE = 'site:';
 
-const history = [];
-let position = -1;
-let moving = false;
+let shown;  // The address of the page in view.
+let going = { back: false, forward: false };  // Where the engine can go.
+let moving = false;  // Going back or forward, or reloading.
 let title = '';  // Of the page in view.
 let ready = false;
-let first = parameters.get('url');  // What to load once the engine is ready.
+// What to load once the engine is ready: what the address names, or the page that
+// was open when a change of settings loaded this one again.
+const RESUME = 'manganese:resume';
+let first = parameters.get('url') ?? sessionStorage.getItem(RESUME);
+sessionStorage.removeItem(RESUME);
 
 const worker = new Worker('engine-worker.js', { type: 'module' });
-const send = (type, values = {}) => worker.postMessage({ type, ...values });
+// Through the clipboard, which keeps input behind a paste it is gathering.
+const send = (type, values = {}) => clipboard.send({ type, ...values });
 const status = (text) => { $('status').textContent = text; };
 const keyboard = createKeyboard({ keys, view: $('view'), send });
 const home = createHome({
-  element: $('home'), example: EXAMPLE,
+  element: $('home'),
   open(url) {
     keyboard.focus();
     navigate(url);
   },
 });
+media.attach(worker, $('view'));
 
 function viewSize() {
   const box = $('view').getBoundingClientRect();
@@ -140,10 +71,12 @@ function navigate(url) {
 
 // The start page lies over the page in view, which Back returns to.
 function showToolbar() {
-  const url = history[position];
-  $('address').value = home.isOpen ? '' : url ?? '';
-  $('back').disabled = home.isOpen ? !url : position <= 0;
-  $('forward').disabled = home.isOpen || position >= history.length - 1;
+  // Not while someone types in it.
+  if (document.activeElement !== $('address')) {
+    $('address').value = home.isOpen ? '' : shown ?? '';
+  }
+  $('back').disabled = home.isOpen ? !shown : !going.back;
+  $('forward').disabled = home.isOpen || !going.forward;
 }
 function openHome() {
   home.show();
@@ -157,11 +90,11 @@ function closeHome() {
   showToolbar();
 }
 
+// The engine keeps the history: frames in a page have entries of their own.
 function step(by) {
-  if (history[position + by] === undefined) return;
-  position += by;
+  if (!ready) return;
   moving = true;
-  navigate(history[position]);
+  send('traverse', { by });
 }
 
 // Downloads. The name comes from a web page: no path, nothing invisible that
@@ -293,23 +226,40 @@ function showFrames() {
   frames = [];
 }
 
+const focusPage = keyboard.focus;
+const clipboard = createClipboard(
+    { worker, keys, prompts: document.querySelector('.prompts'), focusPage });
+const menu = createMenu({
+  view: $('view'), getScale: () => scale, clipboard, navigate, step, focusPage,
+  reload: () => $('reload').onclick(),
+  canGo: (by) => (by < 0 ? going.back : going.forward),
+});
+
 const handlers = {
+  media: media.handle,
   ready() {
     ready = true;
     if (first) navigate(first);
     else status('Ready');
   },
-  committed({ url, failed }) {
-    const again = moving || url === history[position];
-    keyboard.committed();
-    if (moving) {
-      moving = false;
-      history[position] = url;  // It may have redirected.
-    } else if (url !== history[position]) {
-      history.splice(++position, Infinity, url);
+  committed({ url, sameDocument, failed }) {
+    const again = moving || url === shown;
+    moving = false;
+    shown = url;
+    if (!sameDocument) {
+      keyboard.committed();
+      menu.close();
+      clipboard.reset();
+      title = '';
     }
-    title = '';
-    if (!failed) home.visited(url, again);
+    if (!failed) {
+      home.visited(url, again);
+      if (title) home.titled(url, title);
+    }
+    showToolbar();
+  },
+  history({ back, forward }) {
+    going = { back, forward };
     showToolbar();
   },
   storage({ origin, json }) {
@@ -322,11 +272,14 @@ const handlers = {
   title(data) {
     ({ title } = data);
     if (!home.isOpen) document.title = title || 'manganese';
-    if (history[position]) home.titled(history[position], title);
+    if (shown) home.titled(shown, title);
   },
   keyboard: keyboard.change,
   chooseFiles,
   download,
+  clipboardWrite: clipboard.write,
+  clipboardAsk: clipboard.ask,
+  contextMenu({ menu: data }) { menu.show(data); },
   dragEffect({ id, effect }) {
     if (drag?.id === id) drag.effect = DROP_EFFECTS[effect] ?? 'none';
   },
@@ -351,25 +304,38 @@ const COMPOSITOR = 'manganese:compositor';
 const compositor = parameters.has('compositor')
     ? parameters.get('compositor') === '1'
     : localStorage.getItem(COMPOSITOR) === 'on';
-$('compositor').checked = compositor;
-$('compositor').onchange = () => {
-  localStorage.setItem(COMPOSITOR, $('compositor').checked ? 'on' : 'off');
-  location.reload();
-};
-
-$('settings-button').onclick = () => $('settings').showModal();
+const settings = createSettings({
+  isStatic, token: parameters.get('token'), scale, compositor,
+  setScale(value) {
+    scale = value;
+    localStorage.setItem(SCALE, scale);
+    send('resize', viewSize());
+  },
+  setCompositor(on) { localStorage.setItem(COMPOSITOR, on ? 'on' : 'off'); },
+  clearCookies() {
+    if (ready) send('clearCookies');
+    return ready;
+  },
+  restart() {
+    if (!home.isOpen && shown) {
+      sessionStorage.setItem(RESUME, shown);
+    }
+    location.reload();  // The engine keeps what it started with.
+  },
+});
+$('settings-button').onclick = () => settings.open();
 if (isStatic) {
   $('version-row').hidden = false;
   keepUpdated({ version: $('version'), button: $('update') });
 }
 
-$('home-button').onclick = () => (home.isOpen && history[position] ? closeHome : openHome)();
+$('home-button').onclick = () => (home.isOpen && shown ? closeHome : openHome)();
 $('back').onclick = () => (home.isOpen ? closeHome() : step(-1));
 $('forward').onclick = () => step(1);
 $('reload').onclick = () => {
-  if (!history[position]) return;
+  if (!shown) return;
   moving = true;
-  navigate(history[position]);
+  navigate(shown);
 };
 
 // WebInputEvent::Modifiers.
@@ -381,8 +347,14 @@ const point = (e) => {
   return { x: (e.clientX - box.left) * scale, y: (e.clientY - box.top) * scale };
 };
 
-// A finger scrolls; if it did not move, it was a click.
+// A finger scrolls; if it did not move, it was a click. Two zoom.
 let touch = null;
+const fingers = new Map();  // Where each is, by pointerId.
+function between() {
+  const [a, b] = fingers.values();
+  return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2,
+           apart: Math.max(1, Math.hypot(a.x - b.x, a.y - b.y)) };
+}
 let clicks = { time: 0, count: 0, x: 0, y: 0 };
 function clickCount(p) {
   const now = performance.now();
@@ -392,22 +364,54 @@ function clickCount(p) {
   return clicks.count;
 }
 keepFastDuringInput(canvas);
+// A finger held still asks for a context menu, as on a touch screen.
+const LONG_PRESS = 500;
+let lastRight = 0;  // When the secondary button last went down.
+let lastPointer = 'mouse';
+let controlClick = false;  // A Mac's other way to click the secondary button.
+function endTouch() {
+  if (!touch) return;
+  clearTimeout(touch.timer);
+  if (touch.held) send('longPress', { x: touch.startX, y: touch.startY, down: 0 });
+  touch = null;
+}
 canvas.addEventListener('pointerdown', (e) => {
   canvas.setPointerCapture(e.pointerId);
   const p = point(e);
+  lastPointer = e.pointerType;
   if (e.pointerType === 'touch') {
+    endTouch();
+    fingers.set(e.pointerId, p);
+    if (fingers.size > 1) return;
     touch = { id: e.pointerId, ...p, startX: p.x, startY: p.y, moved: false };
+    touch.timer = setTimeout(() => {
+      if (!touch || touch.moved) return;
+      touch.held = true;
+      send('longPress', { x: touch.startX, y: touch.startY, down: 1 });
+    }, LONG_PRESS);
   } else {
-    send('mouse', { kind: 0, ...p, button: e.button, clicks: clickCount(p), modifiers: modifiers(e) });
+    controlClick = appleHost && e.ctrlKey && e.button === 0;
+    const button = controlClick ? 2 : e.button;
+    if (button === 2) lastRight = performance.now();
+    send('mouse', { kind: 0, ...p, button, clicks: clickCount(p), modifiers: modifiers(e) });
   }
 });
 canvas.addEventListener('pointermove', (e) => {
   const p = point(e);
   if (e.pointerType !== 'touch') {
-    send('mouse', { kind: 2, ...p, button: e.buttons & 1 ? 0 : -1, clicks: 0, modifiers: modifiers(e) });
-  } else if (touch?.id === e.pointerId) {
+    send('mouse', { kind: 2, ...p, button: e.buttons & 1 && !controlClick ? 0 : -1, clicks: 0, modifiers: modifiers(e) });
+  } else if (fingers.size > 1 && fingers.has(e.pointerId)) {
+    const before = between();
+    fingers.set(e.pointerId, p);
+    if (fingers.size > 2) return;
+    const now = between();
+    send('pinch', { x: now.x, y: now.y, dx: now.x - before.x,
+                    dy: now.y - before.y, factor: now.apart / before.apart });
+  } else if (touch?.id === e.pointerId && !touch.held) {
+    fingers.set(e.pointerId, p);
     touch.moved ||= Math.hypot(p.x - touch.startX, p.y - touch.startY) > 8 * scale;
     if (touch.moved) {
+      clearTimeout(touch.timer);
       send('wheel', { x: touch.startX, y: touch.startY, dx: touch.x - p.x, dy: touch.y - p.y, modifiers: 0 });
       touch.x = p.x;
       touch.y = p.y;
@@ -417,30 +421,79 @@ canvas.addEventListener('pointermove', (e) => {
 canvas.addEventListener('pointerup', (e) => {
   const p = point(e);
   if (e.pointerType === 'touch') {
-    if (touch && !touch.moved) {
+    if (fingers.size > 1) {
+      endFinger(e);
+      return;
+    }
+    fingers.delete(e.pointerId);
+    if (touch && !touch.moved && !touch.held) {
       const count = clickCount(p);
+      clipboard.activated();
       send('mouse', { kind: 2, ...p, button: -1, clicks: 0, modifiers: 0 });
       send('mouse', { kind: 0, ...p, button: 0, clicks: count, modifiers: 1 << 6 });
       send('mouse', { kind: 1, ...p, button: 0, clicks: count, modifiers: 0 });
     }
-    touch = null;
+    endTouch();
   } else {
-    send('mouse', { kind: 1, ...p, button: e.button, clicks: clicks.count, modifiers: modifiers(e) });
+    const button = controlClick ? 2 : e.button;
+    if (button === 0) clipboard.activated();
+    send('mouse', { kind: 1, ...p, button, clicks: clicks.count, modifiers: modifiers(e) });
+    controlClick = false;
   }
   keyboard.tapped();
-  keyboard.focus();
+  if (!menu.isOpen) focusPage();
 });
+// The finger that stays down after a pinch scrolls.
+function endFinger(e) {
+  fingers.delete(e.pointerId);
+  endTouch();
+  if (fingers.size !== 1) return;
+  const [[id, p]] = fingers;
+  touch = { id, ...p, startX: p.x, startY: p.y, moved: true };
+}
+canvas.addEventListener('pointercancel', endFinger);
+// A trackpad's pinch: WebKit has events for it, and others say that it is a
+// wheel with Ctrl.
+let gesture = 1;  // Its scale so far.
+for (const type of ['gesturestart', 'gesturechange', 'gestureend']) {
+  canvas.addEventListener(type, (e) => {
+    e.preventDefault();
+    if (type === 'gesturestart') gesture = 1;
+    if (!fingers.size && e.scale > 0) {
+      send('pinch', { ...point(e), dx: 0, dy: 0, factor: e.scale / gesture });
+      gesture = e.scale;
+    }
+  });
+}
 canvas.addEventListener('wheel', (e) => {
   e.preventDefault();
+  if (e.ctrlKey) {
+    send('pinch', { ...point(e), dx: 0, dy: 0,
+                    factor: Math.exp(-Math.max(-50, Math.min(50, e.deltaY)) / 100) });
+    return;
+  }
   const unit = e.deltaMode === 1 ? 40 : 1;
   send('wheel', { ...point(e), dx: e.deltaX * unit * scale, dy: e.deltaY * unit * scale, modifiers: modifiers(e) });
 }, { passive: false });
-canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+// This browser's menu is never wanted. Where it asks for one without having
+// pressed the secondary button, the page's engine is told that it was.
+canvas.addEventListener('contextmenu', (e) => {
+  e.preventDefault();
+  if (lastPointer === 'touch' || performance.now() - lastRight < 1500) return;
+  const p = point(e);
+  for (const kind of [0, 1]) {
+    send('mouse', { kind, ...p, button: 2, clicks: 1, modifiers: modifiers(e) });
+  }
+});
+keys.addEventListener('contextmenu', (e) => e.preventDefault());
 // Else this browser would take the focus from `keys`, after a tap too.
 canvas.addEventListener('mousedown', (e) => e.preventDefault());
 
 keys.addEventListener('keydown', (e) => {
-  if (e.isComposing || e.metaKey) return;
+  if (e.isComposing) return;
+  if (clipboard.keydown(e, modifiers(e))) return;
+  if (e.metaKey) return;
+  if (e.key === 'Enter' || e.key === ' ') clipboard.activated();
   const common = { key: e.key, code: e.code, keyCode: e.keyCode, modifiers: modifiers(e) };
   send('key', { kind: 0, ...common, text: '' });
   const text = e.key === 'Enter' ? '\r' : e.key.length === 1 && !e.ctrlKey ? e.key : '';
@@ -607,27 +660,13 @@ addEventListener('drop', (e) => {
 
 new ResizeObserver(() => send('resize', viewSize())).observe($('view'));
 
-const scales = [...new Set([devicePixelRatio, scale, 1.5, 1])]
-    .filter((value) => value <= Math.max(devicePixelRatio, scale))
-    .sort((a, b) => b - a);
-for (const value of scales) {
-  $('scale').add(new Option(`${Number(value.toFixed(2))}×`, value, false,
-                            value === scale));
-}
-$('scale-row').hidden = scales.length < 2;
-$('scale').onchange = () => {
-  scale = Number($('scale').value);
-  localStorage.setItem(SCALE, scale);
-  send('resize', viewSize());
-};
-
 if (!first) openHome();
 
 const siteStorage = Object.fromEntries(Object.entries(localStorage)
     .filter(([key]) => key.startsWith(STORAGE))
     .map(([key, value]) => [key.slice(STORAGE.length), value]));
 
-const relay = await findRelay();
+const relay = await settings.findRelay();
 const { width, height } = viewSize();
 canvas.width = width;
 canvas.height = height;
@@ -645,7 +684,7 @@ if (served) handlers.gpu = served.receive;
 const offscreen = served ? null : canvas.transferControlToOffscreen();
 worker.postMessage({
   type: 'start', canvas: offscreen, gpu: served?.description, siteStorage, width, height, scale,
-  relay, packed: isStatic, compositor,
+  relay, packed: isStatic, compositor, mediaTypes: media.playableTypes(),
   fonts: ['./dist/fonts/Arimo.ttf', './dist/fonts/Arimo-Italic.ttf',
           './dist/fonts/Tinos.ttf', './dist/fonts/Cousine.ttf',
           './dist/fonts/NotoSansSC.ttf', './dist/fonts/NotoColorEmoji.ttf'],
