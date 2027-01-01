@@ -337,6 +337,34 @@ const checks = {
     return app;
   },
 
+  // What the engine uploads goes through buffers that it gets back once the GPU
+  // is done. Were they lost, the page would end for want of memory.
+  async buffers(name) {
+    const app = await App.open(name, { '/': `<style>@keyframes a { to {
+      margin-left: 300px } } p { width: 50px; height: 50px; background: teal;
+      animation: a 1s linear infinite }</style><p></p>${READY}` },
+      { hash: '&gpu=page' });
+    await app.rest(1500);
+    const { page } = app;
+    await page.evaluate(() => {
+      window.made = window.submitted = 0;
+      const { createBuffer } = GPUDevice.prototype;
+      GPUDevice.prototype.createBuffer = function(...args) {
+        ++made;
+        return createBuffer.apply(this, args);
+      };
+      const { submit } = GPUQueue.prototype;
+      GPUQueue.prototype.submit = function(...args) {
+        ++submitted;
+        return submit.apply(this, args);
+      };
+    });
+    await app.until('100 frames', () => page.evaluate(() => submitted > 100), 60000);
+    const made = await page.evaluate(() => window.made);
+    if (made > 20) throw new Error(`${made} new buffers for 100 frames`);
+    return app;
+  },
+
   // A long script whose layouts would fill the memory: what they leave has to go
   // while it runs, and nothing else. See v8/include/manganese-heap.h.
   async garbage(name) {

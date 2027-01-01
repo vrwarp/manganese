@@ -206,7 +206,9 @@ executable("engine") {
     # memory cannot be shared; shell/engine-worker.js repeats the memory's sizes.
     "-pthread",
     "-sPTHREAD_POOL_SIZE=0",
-    "-sINCOMING_MODULE_JS_API=instantiateWasm,print,printErr,wasmMemory",
+    # Without noExitRuntime, the program counts as over after the first callback
+    # from WebGPU, and every later one is dropped.
+    "-sINCOMING_MODULE_JS_API=instantiateWasm,noExitRuntime,print,printErr,wasmMemory",
     "-sENVIRONMENT=web,worker,node",
     "-sSTACK_SIZE=8388608",
     "-sINITIAL_MEMORY=268435456",
