@@ -14,11 +14,17 @@
 #include <vector>
 
 #include "base/functional/callback.h"
+#include "base/memory/scoped_refptr.h"
 #include "base/memory/weak_ptr.h"
 #include "third_party/blink/renderer/manganese/blob_store.h"
+#include "third_party/blink/renderer/manganese/cookies.h"
 #include "third_party/blink/public/platform/web_url_response.h"
 #include "third_party/blink/renderer/platform/loader/fetch/url_loader/url_loader.h"
 #include "url/gurl.h"
+
+namespace network {
+class ResourceRequestBody;
+}
 
 namespace manganese {
 
@@ -30,17 +36,26 @@ struct HostResponse {
   GURL url;
   std::vector<std::pair<std::string, std::string>> headers;
   std::vector<uint8_t> body;
+  // Of the last hop.
+  std::string method;
+  GURL referrer;
 };
 
 using HostFetchCallback = base::OnceCallback<void(HostResponse)>;
 
-// Starts a request on the host. `body` may be empty. Returns its id.
+// Starts a request on the host. `body` may be empty. `context` says what
+// cookies it may use, and gives its Referer and Origin. Returns its id.
 int StartHostFetch(const GURL& url,
                    const std::string& method,
                    const std::string& headers,
                    const std::string& body,
-                   HostFetchCallback callback);
+                   HostFetchCallback callback,
+                   RequestContext context);
 void CancelHostFetch(int id);
+
+// Gathers a request's body, which may be null.
+void ReadRequestBody(scoped_refptr<network::ResourceRequestBody> body,
+                     base::OnceCallback<void(std::string)> callback);
 
 // Builds Blink's response, without a type (basic, cors, opaque).
 blink::WebURLResponse ToWebURLResponse(const HostResponse& response);
@@ -85,6 +100,11 @@ class FetchLoader final : public blink::URLLoader {
             blink::URLLoaderClient* client,
             std::string headers,
             std::string body);
+  void OnPreflight(std::unique_ptr<network::ResourceRequest> request,
+                   blink::URLLoaderClient* client,
+                   std::string headers,
+                   std::string body,
+                   bool allowed);
   void OnBlob(std::unique_ptr<network::ResourceRequest> request,
               blink::URLLoaderClient* client,
               std::optional<BlobContents> blob);
@@ -93,6 +113,7 @@ class FetchLoader final : public blink::URLLoader {
                   HostResponse response);
 
   int fetch_id_ = 0;
+  RequestContext context_;
   base::WeakPtrFactory<FetchLoader> weak_factory_{this};
 };
 

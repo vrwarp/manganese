@@ -99,8 +99,27 @@ Chromium.
 
 ## What is missing
 
-- One frame, one tab: no iframes, pop-ups, workers, IndexedDB or cookies
-  available to scripts.
+- One frame, one tab: no iframes, pop-ups, workers or IndexedDB available to
+  scripts.
+- Cookies work, and persistent ones are kept in this page's IndexedDB. **Any
+  page served from the same origin as manganese can read them, `HttpOnly` ones
+  too** (on GitHub Pages that is every site of the same user), so host it on an
+  origin of its own before logging in anywhere that matters. The settings
+  can clear them. With manganese open in two tabs, the last to save wins. There is
+  no setting to block third-party cookies.
+- A reloaded page that came from a form's POST is asked for with GET: there is
+  no prompt to confirm sending it again.
+- CORS: preflights are sent but their answers are not cached, and redirects in
+  between are not checked.
+- Copy and paste carry plain text, HTML and PNG images, and files pasted in.
+  Pages' custom formats, SVG and rich text stay behind. A page that asks to
+  read the clipboard gets a button that the user has to press, each time. Where
+  the browser will not write without one, a button asks there too.
+- The context menu has no spelling suggestions, no "Save link as" and nothing
+  for video or audio. Selected text has no touch handles: a long press selects
+  a word, and a selection cannot be dragged wider with a finger.
+- None of the clipboard or the menu has been tried in Safari. There, copying by
+  a page's own button depends on starting the write during the tap.
 - No sound, video or WebRTC.
 - Dragging and dropping within a page: a drag that starts there ends at once,
   so the page gets `dragstart` and `dragend` and nothing between. Dropping

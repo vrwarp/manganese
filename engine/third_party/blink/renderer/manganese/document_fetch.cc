@@ -1,0 +1,131 @@
+// Copyright 2026 The Manganese Authors
+// Use of this source code is governed by a BSD-style license that can be
+// found in the LICENSE file.
+
+#include "third_party/blink/renderer/manganese/document_fetch.h"
+
+#include <utility>
+
+#include "base/functional/bind.h"
+#include "base/memory/ptr_util.h"
+#include "base/strings/string_util.h"
+#include "services/network/public/cpp/resource_request.h"
+#include "services/network/public/cpp/resource_request_body.h"
+#include "third_party/blink/public/platform/web_url_request.h"
+#include "third_party/blink/public/web/web_local_frame.h"
+#include "third_party/blink/public/web/web_navigation_params.h"
+#include "third_party/blink/renderer/core/dom/document.h"
+#include "third_party/blink/renderer/core/frame/local_frame.h"
+#include "third_party/blink/renderer/core/frame/web_local_frame_impl.h"
+#include "third_party/blink/renderer/platform/loader/fetch/resource_request.h"
+#include "third_party/blink/renderer/platform/network/encoded_form_data.h"
+#include "third_party/blink/renderer/platform/loader/fetch/url_loader/request_conversion.h"
+#include "third_party/blink/public/common/loader/referrer_utils.h"
+#include "third_party/blink/renderer/platform/weborigin/security_origin.h"
+
+namespace manganese {
+
+namespace {
+
+constexpr char kAccept[] =
+    "Accept: text/html,application/xhtml+xml,*/*;q=0.8\n";
+
+}  // namespace
+
+DocumentFetch::DocumentFetch(HostFetchCallback callback)
+    : callback_(std::move(callback)) {
+  context_.credentials = network::mojom::CredentialsMode::kInclude;
+  context_.main_frame_navigation = true;
+}
+
+DocumentFetch::~DocumentFetch() {
+  if (fetch_id_) {
+    CancelHostFetch(fetch_id_);
+  }
+}
+
+std::unique_ptr<DocumentFetch> DocumentFetch::FromPage(
+    blink::WebLocalFrame* web_frame,
+    const blink::WebNavigationInfo& info,
+    HostFetchCallback callback) {
+  auto fetch = base::WrapUnique(new DocumentFetch(std::move(callback)));
+  RequestContext& context = fetch->context_;
+  const blink::ResourceRequest& request = info.url_request.ToResourceRequest();
+  const GURL url(request.Url());
+  context.method = request.HttpMethod().Utf8();
+  const bool resubmission =
+      (info.frame_load_type == blink::WebFrameLoadType::kReload ||
+       info.frame_load_type == blink::WebFrameLoadType::kReloadBypassingCache) &&
+      context.method == "POST";
+  if (resubmission) {
+    context.method = "GET";
+  }
+  if (request.RequestorOrigin()) {
+    context.initiator = request.RequestorOrigin()->ToUrlOrigin();
+  }
+  context.referrer = GURL(blink::KURL(request.ReferrerString()));
+  context.referrer_policy = network::ReferrerPolicyForUrlRequest(
+      blink::ReferrerUtils::MojoReferrerPolicyResolveDefault(
+          request.GetReferrerPolicy()));
+
+  // A subframe's cookies are judged by the page it is in.
+  blink::LocalFrame* frame =
+      blink::To<blink::WebLocalFrameImpl>(web_frame)->GetFrame();
+  if (frame && !frame->IsMainFrame()) {
+    context.main_frame_navigation = false;
+    if (auto* parent = blink::DynamicTo<blink::LocalFrame>(
+            frame->Tree().Parent())) {
+      context.site_for_cookies = parent->GetDocument()->SiteForCookies();
+      context.top_frame_origin =
+          parent->GetDocument()->TopFrameOrigin()->ToUrlOrigin();
+    }
+  }
+
+  std::string headers = kAccept;
+  for (const auto& field : request.HttpHeaderFields()) {
+    const std::string name = field.key.Latin1();
+    if (base::EqualsCaseInsensitiveASCII(name, "accept") ||
+        (resubmission && base::StartsWith(name, "content-",
+                                          base::CompareCase::INSENSITIVE_ASCII))) {
+      continue;
+    }
+    headers += name + ": " + field.value.Latin1() + "\n";
+  }
+
+  scoped_refptr<network::ResourceRequestBody> body;
+  if (!resubmission) {
+    body = blink::NetworkResourceRequestBodyFor(
+        blink::ResourceRequestBody(request.HttpBody()));
+  }
+  // A form's files are blobs, which take a while to read.
+  ReadRequestBody(std::move(body),
+                  base::BindOnce(&DocumentFetch::Start,
+                                 fetch->weak_factory_.GetWeakPtr(), url,
+                                 std::move(headers)));
+  return fetch;
+}
+
+std::unique_ptr<DocumentFetch> DocumentFetch::FromHost(
+    const GURL& url,
+    HostFetchCallback callback) {
+  auto fetch = base::WrapUnique(new DocumentFetch(std::move(callback)));
+  fetch->Start(url, kAccept, std::string());
+  return fetch;
+}
+
+void DocumentFetch::Start(const GURL& url,
+                          std::string headers,
+                          std::string body) {
+  fetch_id_ = StartHostFetch(
+      url, context_.method, headers, body,
+      base::BindOnce(&DocumentFetch::OnResponse, weak_factory_.GetWeakPtr()),
+      context_);
+}
+
+void DocumentFetch::OnResponse(HostResponse response) {
+  fetch_id_ = 0;
+  // May delete `this`.
+  std::move(callback_).Run(std::move(response));
+}
+
+}  // namespace manganese

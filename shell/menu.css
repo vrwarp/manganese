@@ -1,0 +1,21 @@
+/* The context menu and the clipboard's prompts. */
+#view { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+#relay { -webkit-user-select: text; user-select: text; }
+.prompt button:disabled { opacity: .5; }
+.prompt.notice { white-space: normal; padding: 10px 14px; }
+.menu-backdrop { position: fixed; inset: 0; z-index: 10; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+.menu { position: absolute; display: flex; flex-direction: column; min-width: 220px; max-width: calc(100% - 8px); overflow: auto; padding: 5px; border: 1px solid #c8c8cc; border-radius: 11px; background: #fbfbfd; color: #1c1c1e; box-shadow: 0 6px 24px #0004; outline: none; }
+.menu button { display: flex; flex: none; gap: 24px; justify-content: space-between; align-items: center; height: 32px; padding: 0 12px; border-radius: 6px; font-size: 15px; text-align: left; white-space: nowrap; }
+.menu button:hover, .menu button:focus-visible { background: #0a62d0; color: #fff; outline: none; }
+.menu button[aria-disabled] { opacity: .35; }
+.menu button[aria-disabled]:hover { background: none; color: inherit; }
+.menu kbd { font: 13px system-ui, sans-serif; opacity: .6; }
+.menu [role=separator] { flex: none; height: 1px; margin: 5px 8px; background: #d8d8dc; }
+@media (pointer: coarse) {
+  .menu button { height: 44px; font-size: 17px; }
+  .menu kbd { display: none; }
+}
+@media (prefers-color-scheme: dark) {
+  .menu { border-color: #48484a; background: #2c2c2e; color: #f2f2f7; }
+  .menu [role=separator] { background: #48484a; }
+}

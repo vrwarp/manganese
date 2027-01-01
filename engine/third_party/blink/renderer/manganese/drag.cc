@@ -74,6 +74,19 @@ EMSCRIPTEN_KEEPALIVE void manganese_drag_file(const char* name,
                                               double last_modified_ms,
                                               const uint8_t* bytes,
                                               int size) {
+  manganese::Data().AddItem(
+      manganese::MakeHostFile(name, type, last_modified_ms, bytes, size));
+}
+
+}  // extern "C"
+
+namespace manganese {
+
+blink::WebDragData::FileSystemFileItem MakeHostFile(const char* name,
+                                                    const char* type,
+                                                    double last_modified_ms,
+                                                    const uint8_t* bytes,
+                                                    int size) {
   // SAFETY: the host passes a buffer it allocated with this length.
   std::vector<uint8_t> data(bytes, UNSAFE_BUFFERS(bytes + size));
   // The number keeps two drops of one name apart: a file input reports no
@@ -85,10 +98,10 @@ EMSCRIPTEN_KEEPALIVE void manganese_drag_file(const char* name,
   item.url = blink::WebURL(blink::KURL(url));
   item.size = size;
   item.blob_info =
-      blink::WebBlobInfo(manganese::CreateBlob(type, std::move(data)));
+      blink::WebBlobInfo(CreateBlob(type, std::move(data)));
   item.modification_time =
       base::Time::FromMillisecondsSinceUnixEpoch(last_modified_ms);
-  manganese::Data().AddItem(item);
+  return item;
 }
 
-}  // extern "C"
+}  // namespace manganese

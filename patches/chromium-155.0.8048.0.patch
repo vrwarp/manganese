@@ -3242,10 +3242,54 @@ index b5ae482..21e31eb 100644
    "system_clipboard.h",
  ]
 diff --git a/third_party/blink/renderer/core/clipboard/data_object.cc b/third_party/blink/renderer/core/clipboard/data_object.cc
-index 145ab62..0d44362 100644
+index 145ab62..bae65dc 100644
 --- a/third_party/blink/renderer/core/clipboard/data_object.cc
 +++ b/third_party/blink/renderer/core/clipboard/data_object.cc
-@@ -422,6 +422,9 @@ DataObject* DataObject::Create(ExecutionContext* context,
+@@ -42,6 +42,7 @@
+ #include "third_party/blink/public/platform/web_drag_data.h"
+ #include "third_party/blink/renderer/core/clipboard/clipboard_utilities.h"
+ #include "third_party/blink/renderer/core/clipboard/dragged_isolated_file_system.h"
++#include "third_party/blink/renderer/core/clipboard/manganese_paste_hook.h"
+ #include "third_party/blink/renderer/core/clipboard/paste_mode.h"
+ #include "third_party/blink/renderer/core/clipboard/system_clipboard.h"
+ #include "third_party/blink/renderer/core/execution_context/execution_context.h"
+@@ -58,6 +59,16 @@
+ 
+ namespace blink {
+ 
++#if defined(__EMSCRIPTEN__)
++namespace {
++ManganesePasteFiles g_manganese_paste_files = nullptr;
++}  // namespace
++
++void SetManganesePasteFiles(ManganesePasteFiles files) {
++  g_manganese_paste_files = files;
++}
++#endif
++
+ // static
+ DataObject* DataObject::CreateFromClipboard(ExecutionContext* context,
+                                             SystemClipboard* system_clipboard,
+@@ -100,6 +111,18 @@ DataObject* DataObject::CreateFromClipboard(ExecutionContext* context,
+     DCHECK(types_seen.insert(type).is_new_entry);
+ #endif
+   }
++#if defined(__EMSCRIPTEN__)
++  // Pasted files have no path for ReadFiles() to name them by.
++  if (paste_mode != PasteMode::kPlainTextOnly && context &&
++      g_manganese_paste_files) {
++    if (const WebDragData* dragged = g_manganese_paste_files()) {
++      DataObject* files = DataObject::Create(context, *dragged);
++      for (const auto& item : files->item_list_) {
++        data_object->item_list_.push_back(item);
++      }
++    }
++  }
++#endif
+   return data_object;
+ }
+ 
+@@ -422,6 +445,9 @@ DataObject* DataObject::Create(ExecutionContext* context,
                has_file_system = true;
                FileMetadata file_metadata;
                file_metadata.length = item.size;
@@ -3276,6 +3320,33 @@ index 0cb1dfd..debf64a 100644
        sequence_number_;    // DataSource::kClipboardSource.
    String file_system_id_;  // Only valid when |file_| is backed by FileEntry.
  
+diff --git b/third_party/blink/renderer/core/clipboard/manganese_paste_hook.h b/third_party/blink/renderer/core/clipboard/manganese_paste_hook.h
+new file mode 100644
+index 0000000..faf1fba
+--- /dev/null
++++ b/third_party/blink/renderer/core/clipboard/manganese_paste_hook.h
+@@ -0,0 +1,21 @@
++// Copyright 2026 The Manganese Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef THIRD_PARTY_BLINK_RENDERER_CORE_CLIPBOARD_MANGANESE_PASTE_HOOK_H_
++#define THIRD_PARTY_BLINK_RENDERER_CORE_CLIPBOARD_MANGANESE_PASTE_HOOK_H_
++
++#include "third_party/blink/renderer/core/core_export.h"
++
++namespace blink {
++
++class WebDragData;
++
++// SystemClipboard names pasted files by path, and the embedder's have none, so
++// it hands them over as dropped files are described. Null when there are none.
++using ManganesePasteFiles = const WebDragData* (*)();
++CORE_EXPORT void SetManganesePasteFiles(ManganesePasteFiles files);
++
++}  // namespace blink
++
++#endif  // THIRD_PARTY_BLINK_RENDERER_CORE_CLIPBOARD_MANGANESE_PASTE_HOOK_H_
 diff --git b/third_party/blink/renderer/core/clipboard/stored_sequence_number.h b/third_party/blink/renderer/core/clipboard/stored_sequence_number.h
 new file mode 100644
 index 0000000..70284de
@@ -4036,6 +4107,89 @@ index 892d245..023028c 100644
    // The font code in FontPlatformData does not have a direct connection to the
    // document, the frame or anything from which we could retrieve the device
    // scale factor. After using zoom for DSF, the GraphicsContext does only ever
+diff --git a/third_party/blink/renderer/core/loader/cookie_jar.cc b/third_party/blink/renderer/core/loader/cookie_jar.cc
+index d876cba..52f2d28 100644
+--- a/third_party/blink/renderer/core/loader/cookie_jar.cc
++++ b/third_party/blink/renderer/core/loader/cookie_jar.cc
+@@ -23,6 +23,9 @@
+ #include "third_party/blink/renderer/core/execution_context/execution_context.h"
+ #include "third_party/blink/renderer/core/frame/local_frame.h"
+ #include "third_party/blink/renderer/core/frame/web_feature.h"
++#if defined(__EMSCRIPTEN__)
++#include "third_party/blink/renderer/core/loader/manganese_cookie_hook.h"
++#endif
+ #include "third_party/blink/renderer/core/probe/core_probes.h"
+ #include "third_party/blink/renderer/platform/heap/persistent.h"
+ #include "third_party/blink/renderer/platform/runtime_enabled_features.h"
+@@ -33,6 +36,17 @@
+ #include "third_party/blink/renderer/platform/wtf/text/wtf_string.h"
+ 
+ namespace blink {
++
++#if defined(__EMSCRIPTEN__)
++namespace {
++ManganeseSetCookieHandler g_manganese_set_cookie_handler = nullptr;
++}  // namespace
++
++void SetManganeseSetCookieHandler(ManganeseSetCookieHandler handler) {
++  g_manganese_set_cookie_handler = handler;
++}
++#endif
++
+ namespace {
+ 
+ enum class CookieCacheLookupResult {
+@@ -84,6 +98,13 @@ bool CookieJar::SetCookie(const String& value) {
+   }
+ 
+   base::ElapsedTimer timer;
++#if defined(__EMSCRIPTEN__)
++  if (g_manganese_set_cookie_handler) {
++    g_manganese_set_cookie_handler(cookie_url, document_->SiteForCookies(),
++                                   document_->TopFrameOrigin().get(), value);
++    return true;
++  }
++#endif
+   RequestRestrictedCookieManagerIfNeeded();
+   bool is_ad_tagged =
+       document_->GetFrame() && document_->GetFrame()->IsAdFrame();
+diff --git b/third_party/blink/renderer/core/loader/manganese_cookie_hook.h b/third_party/blink/renderer/core/loader/manganese_cookie_hook.h
+new file mode 100644
+index 0000000..2979427
+--- /dev/null
++++ b/third_party/blink/renderer/core/loader/manganese_cookie_hook.h
+@@ -0,0 +1,31 @@
++// Copyright 2026 The Manganese Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef THIRD_PARTY_BLINK_RENDERER_CORE_LOADER_MANGANESE_COOKIE_HOOK_H_
++#define THIRD_PARTY_BLINK_RENDERER_CORE_LOADER_MANGANESE_COOKIE_HOOK_H_
++
++#include "third_party/blink/renderer/core/core_export.h"
++#include "third_party/blink/renderer/platform/wtf/forward.h"
++
++namespace net {
++class SiteForCookies;
++}
++
++namespace blink {
++
++class KURL;
++class SecurityOrigin;
++
++// document.cookie's setter sends a message and its getter makes a [Sync] call.
++// With both ends on one thread the call overtakes the message, so the embedder
++// takes what is set directly.
++using ManganeseSetCookieHandler = void (*)(const KURL&,
++                                           const net::SiteForCookies&,
++                                           const SecurityOrigin* top_frame,
++                                           const String& cookie);
++CORE_EXPORT void SetManganeseSetCookieHandler(ManganeseSetCookieHandler);
++
++}  // namespace blink
++
++#endif  // THIRD_PARTY_BLINK_RENDERER_CORE_LOADER_MANGANESE_COOKIE_HOOK_H_
 diff --git a/third_party/blink/renderer/core/page/drag_controller.cc b/third_party/blink/renderer/core/page/drag_controller.cc
 index cdeab8c..5c9ae24 100644
 --- a/third_party/blink/renderer/core/page/drag_controller.cc
@@ -4172,6 +4326,24 @@ index 48e82ae..d14f1ac 100644
    SEQUENCE_CHECKER(sequence_checker_);
  };
  
+diff --git a/third_party/blink/renderer/modules/cookie_store/global_cookie_store.cc b/third_party/blink/renderer/modules/cookie_store/global_cookie_store.cc
+index 0264792..73aa26c 100644
+--- a/third_party/blink/renderer/modules/cookie_store/global_cookie_store.cc
++++ b/third_party/blink/renderer/modules/cookie_store/global_cookie_store.cc
+@@ -45,10 +45,13 @@ class GlobalCookieStoreImpl final
+   CookieStore* GetCookieStore(T& scope) {
+     if (!cookie_store_) {
+       ExecutionContext* execution_context = scope.GetExecutionContext();
++#if !defined(__EMSCRIPTEN__)
++      // manganese's frames have only the empty broker, which serves this.
+       if (&execution_context->GetBrowserInterfaceBroker() ==
+           &GetEmptyBrowserInterfaceBroker()) {
+         return nullptr;
+       }
++#endif
+ 
+       HeapMojoRemote<network::mojom::blink::RestrictedCookieManager> backend(
+           execution_context);
 diff --git a/third_party/blink/renderer/modules/media_capabilities/BUILD.gn b/third_party/blink/renderer/modules/media_capabilities/BUILD.gn
 index 830b332..195b276 100644
 --- a/third_party/blink/renderer/modules/media_capabilities/BUILD.gn

@@ -13,6 +13,7 @@
 <link rel="stylesheet" href="home.css">
 <link rel="stylesheet" href="settings.css">
 <script type="module" src="window.js"></script>
+<link rel="stylesheet" href="menu.css">
 </head>
 <body>
 <header>
@@ -84,6 +85,10 @@
         <p>Any Wisp server works. Manganese has <a href="https://github.com/vrwarp/manganese#using-a-hosted-page" target="_blank" rel="noopener">one of its own</a>, which needs a password or <code>ALLOW_ORIGIN=<span id="relay-origin"></span></code>.</p>
       </fieldset>
       <p id="relay-problem" role="status"></p>
+    </div>
+    <div class="setting">
+      <span>Cookies<small id="cookies-state" role="status">Keep you signed in to sites</small></span>
+      <button id="clear-cookies" type="button">Clear</button>
     </div>
     <div id="version-row" class="setting" hidden>
       <span>App version<small id="version" role="status">Checking…</small></span>

@@ -9,7 +9,9 @@ import createEngine from './dist/manganese.mjs';
 import createTls from './dist/tls.mjs';
 import { openDevice } from './gpu-device.js';
 import { receive, remoteDevice } from './gpu-remote.js';
+import { clipboardWorker } from './clipboard-worker.js';
 import { HttpClient } from './http.js';
+import { loadCookies, saveCookies } from './cookie-jar.js';
 
 Error.stackTraceLimit = 40;  // The engine's calls nest deeply.
 
@@ -72,6 +74,36 @@ async function openHttp(relay) {
   return new HttpClient(relay, tls);
 }
 
+// "Name: value" lines, and back.
+const toPairs = (lines) => lines.split('\n').filter(Boolean).map((line) => {
+  const colon = line.indexOf(':');
+  return [line.slice(0, colon), line.slice(colon + 1).trim()];
+});
+const toLines = (pairs) => pairs.map(([n, v]) => `${n}: ${v}`).join('\n');
+
+// A header value is bytes, one to a character here; a cookie's may be UTF-8.
+const fromBytes = (value) =>
+    new TextDecoder().decode(Uint8Array.from(value, (c) => c.charCodeAt(0)));
+
+// What the engine, which holds the cookies, says about each hop of a request.
+const hops = (id) => ({
+  send(url, method) {
+    const pointer = withString(url, (u) => withString(method, (m) =>
+        engine._manganese_hop_request(id, u, m)));
+    if (!pointer) return [];
+    const lines = engine.UTF8ToString(pointer >>> 0);
+    engine._free(pointer);
+    return toPairs(lines);
+  },
+  receive(status, headers) {
+    const lines = toLines(headers
+        .filter(([name]) => /^(set-cookie|referrer-policy|date)$/i.test(name))
+        .map(([name, value]) => [name, fromBytes(value)]));
+    withString(lines, (l) => engine._manganese_hop_response(id, status, l));
+    schedule(0);
+  },
+});
+
 function answer(id, status, url, headers, body) {
   withString(url, (u) => withString(headers, (h) => withBytes(body, (b) =>
       engine._manganese_response(id, status, u, h, b, body.length))));
@@ -83,15 +115,10 @@ const host = {
     const controller = new AbortController();
     let response;
     inFlight.set(id, controller);
-    const pairs = headers.split('\n').filter(Boolean).map((line) => {
-      const colon = line.indexOf(':');
-      return [line.slice(0, colon), line.slice(colon + 1).trim()];
-    });
     try {
-      const reply = await http.fetch(url, method, pairs, body, controller.signal);
-      response = [reply.status, reply.url,
-                  reply.headers.map(([n, v]) => `${n}: ${v}`).join('\n'),
-                  reply.body];
+      const reply = await http.fetch(url, method, toPairs(headers), body,
+                                     controller.signal, hops(id));
+      response = [reply.status, reply.url, toLines(reply.headers), reply.body];
       failed.delete(url);
     } catch (error) {
       if (!inFlight.has(id)) return;  // Cancelled.
@@ -115,6 +142,10 @@ const host = {
   storageSave(origin, json) {
     storage[origin] = json;
     postMessage({ type: 'storage', origin, json });
+  },
+  cookiesSave(json) {
+    saveCookies(json).catch((error) =>
+        host.console(2, `Cookies were not saved: ${error.message}`));
   },
   canvasTexture() {
     return remote ? remote.canvasTexture(size.width, size.height)
@@ -321,6 +352,10 @@ const commands = {
     storage = siteStorage;
     size = { width, height };
     const opening = openHttp(relay);
+    const cookies = loadCookies().catch((error) => {
+      host.console(2, `Cookies were not loaded: ${error.message}`);
+      return null;
+    });
     let device;
     if (gpu) {
       device = remote = remoteDevice(gpu, postMessage.bind(self));
@@ -350,10 +385,16 @@ const commands = {
     }
     http = await opening;
     engine._manganese_start(width, height, scale);
+    // Before anything is loaded.
+    const jar = await cookies;
+    if (jar) withString(jar, (p) => engine._manganese_cookies_load(p));
     started = true;
     if (earlyResize) commands.resize(earlyResize);
     postMessage({ type: 'ready', gpu: !!device });
     schedule(0);
+  },
+  clearCookies() {
+    engine._manganese_cookies_clear();
   },
   navigate({ url }) {
     withString(url, (p) => engine._manganese_navigate(p));
@@ -418,6 +459,11 @@ const commands = {
     withString(script, (p) => engine._manganese_execute(p));
   },
 };
+
+const clipboard = clipboardWorker(
+    { engine: () => engine, withString, withBytes, withFile });
+Object.assign(host, clipboard.host);
+Object.assign(commands, clipboard.commands);
 
 self.onmessage = async ({ data }) => {
   if (data.type === 'gpu') return receive(data);

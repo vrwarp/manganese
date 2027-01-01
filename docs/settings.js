@@ -65,7 +65,8 @@ function segments(element, choices, onchange = () => {}) {
 }
 
 // Nothing changes before Save. `restart` loads the app again.
-export function createSettings({ isStatic, token, scale, setScale, restart }) {
+export function createSettings({ isStatic, token, scale, setScale, clearCookies,
+                                 restart }) {
   const dialog = $('settings');
   // The relay that served this page is the one it uses. A static copy of the
   // page (tools/build_site.sh) has none, so its user picks one.
@@ -99,6 +100,8 @@ export function createSettings({ isStatic, token, scale, setScale, restart }) {
     kind.value = show ?? (isPublic ? 'public' : 'own');
     $('relay-problem').textContent = problem ?? '';
     $('settings-save').disabled = false;
+    resetClear();
+    $('cookies-state').textContent = 'Keep you signed in to sites';
     dialog.showModal();
   }
 
@@ -145,6 +148,23 @@ export function createSettings({ isStatic, token, scale, setScale, restart }) {
     if (starting) starting(relay);
     else if (changed) restart();
   };
+  // The second tap does it, at once: there is no taking it back.
+  const clear = $('clear-cookies');
+  const resetClear = () => {
+    delete clear.dataset.sure;
+    clear.textContent = 'Clear';
+  };
+  clear.onclick = () => {
+    if (!clear.dataset.sure) {
+      clear.dataset.sure = 'yes';
+      clear.textContent = 'Tap again to clear';
+      return;
+    }
+    resetClear();
+    $('cookies-state').textContent = clearCookies()
+        ? 'Cleared for all sites' : 'Not cleared: the engine has not started';
+  };
+  clear.onblur = resetClear;
   $('settings-cancel').onclick = () => dialog.close();
 
   // Resolves once there is a relay to try, even one that did not answer: it may

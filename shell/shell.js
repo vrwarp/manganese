@@ -9,6 +9,8 @@ import { createHome } from './home.js';
 import { keepUpdated } from './updates.js';
 import { createKeyboard } from './keyboard.js';
 import { createSettings } from './settings.js';
+import { appleHost, createClipboard } from './clipboard.js';
+import { createMenu } from './menu.js';
 
 const $ = (id) => document.getElementById(id);
 const canvas = $('page');
@@ -37,7 +39,8 @@ let first = parameters.get('url') ?? sessionStorage.getItem(RESUME);
 sessionStorage.removeItem(RESUME);
 
 const worker = new Worker('engine-worker.js', { type: 'module' });
-const send = (type, values = {}) => worker.postMessage({ type, ...values });
+// Through the clipboard, which keeps input behind a paste it is gathering.
+const send = (type, values = {}) => clipboard.send({ type, ...values });
 const status = (text) => { $('status').textContent = text; };
 const keyboard = createKeyboard({ keys, view: $('view'), send });
 const home = createHome({
@@ -219,6 +222,15 @@ function showFrames() {
   frames = [];
 }
 
+const focusPage = keyboard.focus;
+const clipboard = createClipboard(
+    { worker, keys, prompts: document.querySelector('.prompts'), focusPage });
+const menu = createMenu({
+  view: $('view'), getScale: () => scale, clipboard, navigate, step, focusPage,
+  reload: () => $('reload').onclick(),
+  canGo: (by) => history[position + by] !== undefined,
+});
+
 const handlers = {
   ready() {
     ready = true;
@@ -228,6 +240,8 @@ const handlers = {
   committed({ url, failed }) {
     const again = moving || url === history[position];
     keyboard.committed();
+    menu.close();
+    clipboard.reset();
     if (moving) {
       moving = false;
       history[position] = url;  // It may have redirected.
@@ -253,6 +267,9 @@ const handlers = {
   keyboard: keyboard.change,
   chooseFiles,
   download,
+  clipboardWrite: clipboard.write,
+  clipboardAsk: clipboard.ask,
+  contextMenu({ menu: data }) { menu.show(data); },
   dragEffect({ id, effect }) {
     if (drag?.id === id) drag.effect = DROP_EFFECTS[effect] ?? 'none';
   },
@@ -279,6 +296,10 @@ const settings = createSettings({
     scale = value;
     localStorage.setItem(SCALE, scale);
     send('resize', viewSize());
+  },
+  clearCookies() {
+    if (ready) send('clearCookies');
+    return ready;
   },
   restart() {
     if (!home.isOpen && history[position]) {
@@ -328,24 +349,42 @@ function clickCount(p) {
   return clicks.count;
 }
 keepFastDuringInput(canvas);
+// A finger held still asks for a context menu, as on a touch screen.
+const LONG_PRESS = 500;
+let lastRight = 0;  // When the secondary button last went down.
+let lastPointer = 'mouse';
+let controlClick = false;  // A Mac's other way to click the secondary button.
+function endTouch() {
+  if (!touch) return;
+  clearTimeout(touch.timer);
+  if (touch.held) send('longPress', { x: touch.startX, y: touch.startY, down: 0 });
+  touch = null;
+}
 canvas.addEventListener('pointerdown', (e) => {
   canvas.setPointerCapture(e.pointerId);
   const p = point(e);
+  lastPointer = e.pointerType;
   if (e.pointerType === 'touch') {
+    endTouch();
     fingers.set(e.pointerId, p);
-    if (fingers.size > 1) {
-      touch = null;
-      return;
-    }
+    if (fingers.size > 1) return;
     touch = { id: e.pointerId, ...p, startX: p.x, startY: p.y, moved: false };
+    touch.timer = setTimeout(() => {
+      if (!touch || touch.moved) return;
+      touch.held = true;
+      send('longPress', { x: touch.startX, y: touch.startY, down: 1 });
+    }, LONG_PRESS);
   } else {
-    send('mouse', { kind: 0, ...p, button: e.button, clicks: clickCount(p), modifiers: modifiers(e) });
+    controlClick = appleHost && e.ctrlKey && e.button === 0;
+    const button = controlClick ? 2 : e.button;
+    if (button === 2) lastRight = performance.now();
+    send('mouse', { kind: 0, ...p, button, clicks: clickCount(p), modifiers: modifiers(e) });
   }
 });
 canvas.addEventListener('pointermove', (e) => {
   const p = point(e);
   if (e.pointerType !== 'touch') {
-    send('mouse', { kind: 2, ...p, button: e.buttons & 1 ? 0 : -1, clicks: 0, modifiers: modifiers(e) });
+    send('mouse', { kind: 2, ...p, button: e.buttons & 1 && !controlClick ? 0 : -1, clicks: 0, modifiers: modifiers(e) });
   } else if (fingers.size > 1 && fingers.has(e.pointerId)) {
     const before = between();
     fingers.set(e.pointerId, p);
@@ -353,10 +392,11 @@ canvas.addEventListener('pointermove', (e) => {
     const now = between();
     send('pinch', { x: now.x, y: now.y, dx: now.x - before.x,
                     dy: now.y - before.y, factor: now.apart / before.apart });
-  } else if (touch?.id === e.pointerId) {
+  } else if (touch?.id === e.pointerId && !touch.held) {
     fingers.set(e.pointerId, p);
     touch.moved ||= Math.hypot(p.x - touch.startX, p.y - touch.startY) > 8 * scale;
     if (touch.moved) {
+      clearTimeout(touch.timer);
       send('wheel', { x: touch.startX, y: touch.startY, dx: touch.x - p.x, dy: touch.y - p.y, modifiers: 0 });
       touch.x = p.x;
       touch.y = p.y;
@@ -371,23 +411,27 @@ canvas.addEventListener('pointerup', (e) => {
       return;
     }
     fingers.delete(e.pointerId);
-    if (touch && !touch.moved) {
+    if (touch && !touch.moved && !touch.held) {
       const count = clickCount(p);
+      clipboard.activated();
       send('mouse', { kind: 2, ...p, button: -1, clicks: 0, modifiers: 0 });
       send('mouse', { kind: 0, ...p, button: 0, clicks: count, modifiers: 1 << 6 });
       send('mouse', { kind: 1, ...p, button: 0, clicks: count, modifiers: 0 });
     }
-    touch = null;
+    endTouch();
   } else {
-    send('mouse', { kind: 1, ...p, button: e.button, clicks: clicks.count, modifiers: modifiers(e) });
+    const button = controlClick ? 2 : e.button;
+    if (button === 0) clipboard.activated();
+    send('mouse', { kind: 1, ...p, button, clicks: clicks.count, modifiers: modifiers(e) });
+    controlClick = false;
   }
   keyboard.tapped();
-  keyboard.focus();
+  if (!menu.isOpen) focusPage();
 });
 // The finger that stays down after a pinch scrolls.
 function endFinger(e) {
   fingers.delete(e.pointerId);
-  touch = null;
+  endTouch();
   if (fingers.size !== 1) return;
   const [[id, p]] = fingers;
   touch = { id, ...p, startX: p.x, startY: p.y, moved: true };
@@ -416,12 +460,25 @@ canvas.addEventListener('wheel', (e) => {
   const unit = e.deltaMode === 1 ? 40 : 1;
   send('wheel', { ...point(e), dx: e.deltaX * unit * scale, dy: e.deltaY * unit * scale, modifiers: modifiers(e) });
 }, { passive: false });
-canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+// This browser's menu is never wanted. Where it asks for one without having
+// pressed the secondary button, the page's engine is told that it was.
+canvas.addEventListener('contextmenu', (e) => {
+  e.preventDefault();
+  if (lastPointer === 'touch' || performance.now() - lastRight < 1500) return;
+  const p = point(e);
+  for (const kind of [0, 1]) {
+    send('mouse', { kind, ...p, button: 2, clicks: 1, modifiers: modifiers(e) });
+  }
+});
+keys.addEventListener('contextmenu', (e) => e.preventDefault());
 // Else this browser would take the focus from `keys`, after a tap too.
 canvas.addEventListener('mousedown', (e) => e.preventDefault());
 
 keys.addEventListener('keydown', (e) => {
-  if (e.isComposing || e.metaKey) return;
+  if (e.isComposing) return;
+  if (clipboard.keydown(e, modifiers(e))) return;
+  if (e.metaKey) return;
+  if (e.key === 'Enter' || e.key === ' ') clipboard.activated();
   const common = { key: e.key, code: e.code, keyCode: e.keyCode, modifiers: modifiers(e) };
   send('key', { kind: 0, ...common, text: '' });
   const text = e.key === 'Enter' ? '\r' : e.key.length === 1 && !e.ctrlKey ? e.key : '';

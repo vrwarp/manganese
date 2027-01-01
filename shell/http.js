@@ -338,25 +338,34 @@ export class HttpClient {
   }
 
   // Follows redirects. `headers` and the answer's are [name, value] pairs.
-  async fetch(url, method, headers, body, signal) {
+  // `hop` knows what the request's history decides: `send` gives the Cookie,
+  // Referer and Origin headers of each request in turn, and `receive` takes
+  // each answer's headers. Set-Cookie goes no further than that.
+  async fetch(url, method, headers, body, signal, hop) {
+    await undefined;  // The caller may be in the engine, which `hop` calls.
     for (let i = 0; i <= MAX_REDIRECTS; ++i) {
       const target = new URL(url);
       if (!['http:', 'https:'].includes(target.protocol)) {
         throw new Error(`${target.protocol} is not supported`);
       }
-      const reply = await this.#once(target, method, headers, body, signal);
+      signal.throwIfAborted();
+      const sent = [...headers.filter(([name]) =>
+          !/^(cookie|referer|origin)$/i.test(name)),
+          ...hop.send(target.href, method)];
+      const reply = await this.#once(target, method, sent, body, signal);
+      hop.receive(reply.status, reply.headers);
       const location =
           reply.headers.find(([n]) => n.toLowerCase() === 'location')?.[1];
       if (![301, 302, 303, 307, 308].includes(reply.status) || !location) {
         return { status: reply.status, url, body: reply.body,
                  headers: reply.headers.filter(([name]) =>
-                     !/^(content-encoding|content-length|transfer-encoding)$/i
+                     !/^(content-encoding|content-length|transfer-encoding|set-cookie2?)$/i
                          .test(name)) };
       }
       const next = new URL(location, url);
       if (next.origin !== target.origin) {
         headers = headers.filter(([name]) =>
-            !['authorization', 'cookie'].includes(name.toLowerCase()));
+            name.toLowerCase() !== 'authorization');
       }
       url = next.href;
       if ((reply.status === 303 && method !== 'HEAD') ||

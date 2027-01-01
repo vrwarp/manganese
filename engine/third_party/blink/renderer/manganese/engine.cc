@@ -68,6 +68,8 @@
 #include "third_party/blink/renderer/core/paint/paint_layer_scrollable_area.h"
 #include "third_party/blink/renderer/manganese/blob_store.h"
 #include "third_party/blink/renderer/manganese/browser_interfaces.h"
+#include "third_party/blink/renderer/manganese/context_menu.h"
+#include "third_party/blink/renderer/manganese/document_fetch.h"
 #include "third_party/blink/renderer/manganese/downloads.h"
 #include "third_party/blink/renderer/manganese/drag.h"
 #include "third_party/blink/renderer/manganese/fetch_loader.h"
@@ -126,20 +128,15 @@ class FrameClient final : public blink::WebLocalFrameClient {
 
   // Fetches `url` and commits what comes back.
   void Navigate(std::unique_ptr<blink::WebNavigationInfo> info) {
-    if (fetch_id_) {
-      CancelHostFetch(fetch_id_);
-      fetch_id_ = 0;
-    }
+    fetch_.reset();
     const blink::KURL url = info->url_request.Url();
     if (blink::DocumentLoader::WillLoadUrlAsEmpty(url) ||
         !url.ProtocolIsInHttpFamily()) {
       Commit(blink::WebNavigationParams::CreateFromInfo(*info));
       return;
     }
-    const std::string method = info->url_request.HttpMethod().Utf8();
-    fetch_id_ = StartHostFetch(
-        GURL(url), method,
-        "Accept: text/html,application/xhtml+xml,*/*;q=0.8\n", std::string(),
+    fetch_ = DocumentFetch::FromPage(
+        static_cast<blink::WebLocalFrame*>(frame_), *info,
         base::BindOnce(&FrameClient::OnDocument, weak_factory_.GetWeakPtr(),
                        blink::WebNavigationParams::CreateFromInfo(*info)));
   }
@@ -148,14 +145,9 @@ class FrameClient final : public blink::WebLocalFrameClient {
     auto params = std::make_unique<blink::WebNavigationParams>();
     params->url = blink::WebURL(blink::KURL(url));
     params->is_browser_initiated = true;
-    if (fetch_id_) {
-      CancelHostFetch(fetch_id_);
-    }
-    fetch_id_ = StartHostFetch(
-        url, "GET", "Accept: text/html,application/xhtml+xml,*/*;q=0.8\n",
-        std::string(),
-        base::BindOnce(&FrameClient::OnDocument, weak_factory_.GetWeakPtr(),
-                       std::move(params)));
+    fetch_ = DocumentFetch::FromHost(
+        url, base::BindOnce(&FrameClient::OnDocument,
+                            weak_factory_.GetWeakPtr(), std::move(params)));
   }
 
   // blink::WebLocalFrameClient:
@@ -163,9 +155,7 @@ class FrameClient final : public blink::WebLocalFrameClient {
     frame_ = frame;
   }
   void FrameDetached(blink::DetachReason reason) override {
-    if (fetch_id_) {
-      CancelHostFetch(fetch_id_);
-    }
+    fetch_.reset();
     frame_->Close(reason);
     frame_ = nullptr;
     if (owned_by_frame_) {
@@ -211,6 +201,13 @@ class FrameClient final : public blink::WebLocalFrameClient {
       manganese_js_title(title.Utf8().c_str());
     }
   }
+  // Named for tests, but the one call Blink makes here with a context menu
+  // that the page did not cancel.
+  void UpdateContextMenuDataForTesting(
+      const blink::ContextMenuData& data,
+      const std::optional<gfx::Point>&) override {
+    ShowHostContextMenu(frame_, data);
+  }
   bool IsPluginHandledExternally(const blink::WebElement&,
                                  const blink::WebURL&,
                                  const blink::WebString&) override {
@@ -220,7 +217,7 @@ class FrameClient final : public blink::WebLocalFrameClient {
  private:
   void OnDocument(std::unique_ptr<blink::WebNavigationParams> params,
                   HostResponse host) {
-    fetch_id_ = 0;
+    fetch_.reset();
     if (!frame_) {
       return;
     }
@@ -242,6 +239,13 @@ class FrameClient final : public blink::WebLocalFrameClient {
     }
     const blink::WebURLResponse response = ToWebURLResponse(host);
     params->url = blink::WebURL(blink::KURL(host.url));
+    // What a redirect, or a reload, made of the request.
+    params->referrer = blink::WebString::FromUtf8(
+        host.referrer.is_valid() ? host.referrer.spec() : std::string());
+    params->http_method = blink::WebString::FromUtf8(host.method);
+    if (host.method != "POST") {
+      params->http_body.Reset();
+    }
     blink::WebString mime_type = response.MimeType();
     blink::WebNavigationParams::FillStaticResponse(
         params.get(), mime_type, blink::WebString::FromUtf8("UTF-8"),
@@ -268,7 +272,7 @@ class FrameClient final : public blink::WebLocalFrameClient {
 
   blink::WebNavigationControl* frame_ = nullptr;
   bool owned_by_frame_ = false;
-  int fetch_id_ = 0;
+  std::unique_ptr<DocumentFetch> fetch_;
   base::WeakPtrFactory<FrameClient> weak_factory_{this};
 };
 

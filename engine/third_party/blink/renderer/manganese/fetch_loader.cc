@@ -6,6 +6,8 @@
 #include "third_party/blink/renderer/manganese/fetch_loader.h"
 
 #include <algorithm>
+#include <stdlib.h>
+#include <string.h>
 #include <emscripten/emscripten.h>
 
 #include <map>
@@ -31,6 +33,7 @@
 #include "third_party/blink/public/platform/platform.h"
 #include "third_party/blink/public/platform/resource_load_info_notifier_wrapper.h"
 #include "third_party/blink/public/platform/web_url_error.h"
+#include "third_party/blink/renderer/manganese/preflight.h"
 #include "third_party/blink/renderer/platform/weborigin/security_origin.h"
 #include "third_party/blink/renderer/platform/loader/fetch/url_loader/url_loader_client.h"
 #include "third_party/blink/renderer/platform/blob/blob_data.h"
@@ -58,8 +61,13 @@ namespace manganese {
 
 namespace {
 
-std::map<int, HostFetchCallback>& Pending() {
-  static base::NoDestructor<std::map<int, HostFetchCallback>> pending;
+struct Fetch {
+  HostFetchCallback callback;
+  RequestContext context;
+};
+
+std::map<int, Fetch>& Pending() {
+  static base::NoDestructor<std::map<int, Fetch>> pending;
   return *pending;
 }
 
@@ -69,11 +77,11 @@ class BodyReader final : public mojo::DataPipeDrainer::Client {
  public:
   using Callback = base::OnceCallback<void(std::string)>;
 
-  static void Read(const network::ResourceRequest& request, Callback callback) {
+  static void Read(const network::ResourceRequestBody* body,
+                   Callback callback) {
     auto* reader = new BodyReader(std::move(callback));
-    if (request.request_body) {
-      for (const network::DataElement& element :
-           *request.request_body->elements()) {
+    if (body) {
+      for (const network::DataElement& element : *body->elements()) {
         Part part;
         if (element.type() == network::DataElement::Tag::kBytes) {
           part.bytes = element.As<network::DataElementBytes>().AsStringView();
@@ -137,6 +145,22 @@ class BodyReader final : public mojo::DataPipeDrainer::Client {
   std::unique_ptr<mojo::DataPipeDrainer> drainer_;
 };
 
+HeaderList ParseHeaderLines(std::string_view lines) {
+  HeaderList headers;
+  for (std::string_view line : base::SplitStringPiece(
+           lines, "\n", base::TRIM_WHITESPACE, base::SPLIT_WANT_NONEMPTY)) {
+    const size_t colon = line.find(':');
+    if (colon == std::string_view::npos) {
+      continue;
+    }
+    headers.emplace_back(
+        std::string(line.substr(0, colon)),
+        std::string(base::TrimWhitespaceASCII(line.substr(colon + 1),
+                                              base::TRIM_ALL)));
+  }
+  return headers;
+}
+
 std::optional<std::string> HeaderOf(const HostResponse& response,
                                     std::string_view name) {
   for (const auto& [key, value] : response.headers) {
@@ -171,8 +195,11 @@ std::optional<network::mojom::FetchResponseType> ResponseTypeFor(
       HeaderOf(response, "access-control-allow-origin");
   const bool credentials =
       request.credentials_mode == network::mojom::CredentialsMode::kInclude;
-  if (allowed && ((*allowed == "*" && !credentials) ||
-                  *allowed == request.request_initiator->Serialize())) {
+  if (allowed &&
+      ((*allowed == "*" && !credentials) ||
+       (*allowed == request.request_initiator->Serialize() &&
+        (!credentials ||
+         HeaderOf(response, "access-control-allow-credentials") == "true")))) {
     return Type::kCors;
   }
   return std::nullopt;
@@ -184,10 +211,11 @@ int StartHostFetch(const GURL& url,
                    const std::string& method,
                    const std::string& headers,
                    const std::string& body,
-                   HostFetchCallback callback) {
+                   HostFetchCallback callback,
+                   RequestContext context) {
   static int next_id = 0;
   const int id = ++next_id;
-  Pending()[id] = std::move(callback);
+  Pending()[id] = {std::move(callback), std::move(context)};
   // Blink names the browser in what pages load, but not in what the embedder
   // asks for: documents and downloads.
   std::string all_headers = headers;
@@ -212,6 +240,11 @@ void CancelHostFetch(int id) {
   if (Pending().erase(id)) {
     manganese_js_cancel(id);
   }
+}
+
+void ReadRequestBody(scoped_refptr<network::ResourceRequestBody> body,
+                     base::OnceCallback<void(std::string)> callback) {
+  BodyReader::Read(body.get(), std::move(callback));
 }
 
 blink::WebURLResponse ToWebURLResponse(const HostResponse& host) {
@@ -276,14 +309,18 @@ void FetchLoader::LoadAsynchronously(
   for (const auto& header : request->headers.GetHeaderVector()) {
     headers += header.key + ": " + header.value + "\n";
   }
-  if (request->referrer.is_valid()) {
-    headers += "Referer: " + request->referrer.spec() + "\n";
+  RequestContext context;
+  context.method = request->method;
+  context.mode = request->mode;
+  context.credentials = request->credentials_mode;
+  context.site_for_cookies = request->site_for_cookies;
+  context.initiator = request->request_initiator;
+  if (top_frame_origin) {
+    context.top_frame_origin = top_frame_origin->ToUrlOrigin();
   }
-  if (request->request_initiator &&
-      request->mode != network::mojom::RequestMode::kNoCors &&
-      !request->request_initiator->IsSameOriginWith(request->url)) {
-    headers += "Origin: " + request->request_initiator->Serialize() + "\n";
-  }
+  context.referrer = request->referrer;
+  context.referrer_policy = request->referrer_policy;
+  context_ = std::move(context);
   const GURL url = request->url;
   if (url.SchemeIsBlob() &&
       request->method == net::HttpRequestHeaders::kGetMethod) {
@@ -301,8 +338,8 @@ void FetchLoader::LoadAsynchronously(
                        std::move(request), client, std::move(failed)));
     return;
   }
-  // The request is moved into the callback, but stays where it is.
-  const network::ResourceRequest& body_source = *request;
+  // The request is moved into the callback, but its body stays where it is.
+  const network::ResourceRequestBody* body_source = request->request_body.get();
   BodyReader::Read(
       body_source,
       base::BindOnce(&FetchLoader::Send, weak_factory_.GetWeakPtr(),
@@ -313,12 +350,39 @@ void FetchLoader::Send(std::unique_ptr<network::ResourceRequest> request,
                        blink::URLLoaderClient* client,
                        std::string headers,
                        std::string body) {
+  if (!context_.preflighted && NeedsPreflight(*request)) {
+    // Read now: binding moves `request`.
+    const network::ResourceRequest& asked = *request;
+    fetch_id_ = StartPreflight(
+        asked, context_,
+        base::BindOnce(&FetchLoader::OnPreflight, weak_factory_.GetWeakPtr(),
+                       std::move(request), client, std::move(headers),
+                       std::move(body)));
+    return;
+  }
   const GURL url = request->url;
   const std::string method = request->method;
   fetch_id_ = StartHostFetch(
       url, method, headers, body,
       base::BindOnce(&FetchLoader::OnResponse, weak_factory_.GetWeakPtr(),
-                     std::move(request), client));
+                     std::move(request), client),
+      context_);
+}
+
+void FetchLoader::OnPreflight(std::unique_ptr<network::ResourceRequest> request,
+                              blink::URLLoaderClient* client,
+                              std::string headers,
+                              std::string body,
+                              bool allowed) {
+  fetch_id_ = 0;
+  if (!allowed) {
+    HostResponse failed;
+    failed.url = request->url;
+    OnResponse(std::move(request), client, std::move(failed));
+    return;
+  }
+  context_.preflighted = true;
+  Send(std::move(request), client, std::move(headers), std::move(body));
 }
 
 // Answers as a browser's blob URL loader would, ranges included.
@@ -417,6 +481,31 @@ void FetchLoader::OnResponse(std::unique_ptr<network::ResourceRequest> request,
 
 extern "C" {
 
+// Called by the host before it sends each hop of a request. The result is
+// header lines to send, which the host frees.
+EMSCRIPTEN_KEEPALIVE char* manganese_hop_request(int id,
+                                                 const char* url,
+                                                 const char* method) {
+  auto it = manganese::Pending().find(id);
+  if (it == manganese::Pending().end()) {
+    return nullptr;
+  }
+  return strdup(manganese::RequestHopHeaders(it->second.context, GURL(url),
+                                             method)
+                    .c_str());
+}
+
+// And with each hop's answer, Set-Cookie headers included.
+EMSCRIPTEN_KEEPALIVE void manganese_hop_response(int id,
+                                                 int status,
+                                                 const char* headers) {
+  auto it = manganese::Pending().find(id);
+  if (it != manganese::Pending().end()) {
+    manganese::HandleHopResponse(it->second.context, status,
+                                 manganese::ParseHeaderLines(headers));
+  }
+}
+
 // The host's answer. `headers` is "Name: value" lines; a zero status is a
 // failure to get one. `body` is the caller's to free.
 EMSCRIPTEN_KEEPALIVE void manganese_response(int id,
@@ -429,25 +518,16 @@ EMSCRIPTEN_KEEPALIVE void manganese_response(int id,
   if (it == manganese::Pending().end()) {
     return;
   }
-  manganese::HostFetchCallback callback = std::move(it->second);
+  manganese::HostFetchCallback callback = std::move(it->second.callback);
+  manganese::HostResponse response;
+  response.method = it->second.context.method;
+  response.referrer = it->second.context.referrer;
   manganese::Pending().erase(it);
 
-  manganese::HostResponse response;
   response.ok = status != 0;
   response.status = status;
   response.url = GURL(url);
-  for (std::string_view line :
-       base::SplitStringPiece(headers, "\n", base::TRIM_WHITESPACE,
-                              base::SPLIT_WANT_NONEMPTY)) {
-    const size_t colon = line.find(':');
-    if (colon == std::string_view::npos) {
-      continue;
-    }
-    response.headers.emplace_back(
-        std::string(line.substr(0, colon)),
-        std::string(base::TrimWhitespaceASCII(line.substr(colon + 1),
-                                              base::TRIM_ALL)));
-  }
+  response.headers = manganese::ParseHeaderLines(headers);
   // SAFETY: the host passes a buffer it allocated with this length.
   response.body.assign(body, UNSAFE_BUFFERS(body + body_length));
   base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
