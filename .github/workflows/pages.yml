@@ -5,7 +5,7 @@ name: Pages
 on:
   push:
     branches: [main]
-    paths: [docs/**, .github/workflows/pages.yml]
+    paths: [docs/**, tools/list_files.py, .github/workflows/pages.yml]
   workflow_dispatch:
 
 permissions:
