@@ -30,7 +30,8 @@
 .ends button { padding: 0 20px; font-size: 16px; }
 .ends button:last-child, #welcome button { background: #0a62d0; color: #fff; }
 .ends button:first-child { color: #0a62d0; }
-#welcome { position: absolute; inset: 0; overflow: auto; padding: 6vh max(20px, calc(50% - 380px)) 32px; background: #fff; line-height: 1.45; }
+/* Above the start page, which comes later in the document. */
+#welcome { position: absolute; z-index: 1; inset: 0; overflow: auto; padding: 6vh max(20px, calc(50% - 380px)) 32px; background: #fff; line-height: 1.45; }
 #welcome[hidden] { display: none; }
 #welcome h1 { margin: 0; font-size: 26px; }
 #welcome h2 { margin: 0; font-size: 18px; }

@@ -54,6 +54,7 @@
 #include "third_party/blink/renderer/manganese/stack.h"
 #include "third_party/blink/renderer/manganese/tab.h"
 #include "third_party/blink/renderer/manganese/touch_input.h"
+#include "third_party/blink/renderer/platform/graphics/paint/paint_record_builder.h"
 #include "third_party/abseil-cpp/absl/strings/str_format.h"
 #include "third_party/blink/renderer/platform/heap/process_heap.h"
 #include "third_party/blink/renderer/platform/heap/thread_state.h"
@@ -510,10 +511,18 @@ class Engine final {
   static void Paint(Tab& tab, cc::PaintCanvas& canvas) {
     const blink::VisualViewport& viewport =
         tab.view()->GetPage()->GetVisualViewport();
+    canvas.save();
     canvas.scale(viewport.Scale(), viewport.Scale());
     const blink::ScrollOffset offset = viewport.GetScrollOffset();
     canvas.translate(-offset.x(), -offset.y());
     tab.view()->PaintContent(&canvas, gfx::Rect(tab.size()));
+    canvas.restore();
+    // That leaves out what goes over the page: the developer tools' highlights.
+    if (tab.MainFrame()->HasDevToolsOverlays()) {
+      blink::PaintRecordBuilder builder;
+      tab.MainFrame()->PaintDevToolsOverlays(builder.Context());
+      builder.EndRecording(canvas, blink::PropertyTreeState::Root());
+    }
   }
 
   // Scrolls the nearest box under `point` that can move that way, going out

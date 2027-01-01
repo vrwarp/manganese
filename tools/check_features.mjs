@@ -16,7 +16,7 @@
 // Needs dist/ and Playwright. Exits with 1 if something failed.
 
 import { spawn } from 'node:child_process';
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
 import path from 'node:path';
@@ -232,6 +232,13 @@ const checks = {
     await app.page.mouse.wheel(0, 2 * Math.floor(height / 2));
     await app.rest(800);
     await inspects(20, 5 * 20 + 10, 'l5');
+    // The element pointed at in the tree is marked in the page.
+    const marked = { x: 200, y: 47 + 5 * 20, width: 300, height: 160 };
+    const before = await app.page.screenshot({ clip: marked });
+    await app.page.frameLocator('#devtools iframe')
+        .locator('.elements-tree-outline li', { hasText: '<body' }).first().hover();
+    await app.until('highlight', async () =>
+        !before.equals(await app.page.screenshot({ clip: marked })));
     await app.button('Close developer tools').click();
     await app.page.mouse.move(300, 400);
     await app.page.mouse.wheel(0, 9000);
@@ -330,6 +337,57 @@ const checks = {
   },
 
   // img.decode(), which the compositor does apart from drawing.
+  // Layout makes garbage that only a collection between tasks can free. Others
+  // must not be tried for it: there were 15 and more for each layout here.
+  async collect(name) {
+    const app = await App.open(name, { '/': `<div id=d></div>${READY}<script>
+      addEventListener('load', async () => {
+        d.innerHTML = '<div><b>Some</b> words <i>that may wrap</i></div>'.repeat(400);
+        await new Promise((done) => setTimeout(done, 2500));
+        for (let i = 0; i < 100; ++i) {
+          d.style.width = 100 + i + 'px';
+          d.offsetHeight;
+          if (i % 10 === 0) await new Promise((done) => setTimeout(done));
+        }
+        console.log('T laid out');
+      });</script>` });
+    await app.page.click('#settings-button');
+    await app.page.click('#timing-start');
+    await app.hears('laid out');
+    await app.page.click('text=Stop and show');
+    const report = app.page.locator('dialog.timing textarea');
+    await report.waitFor();
+    const count = Number(/^collect.*?(\d+)$/m.exec(await report.inputValue())[1]);
+    if (count > 40) throw new Error(`${count} collections for 100 layouts`);
+    return app;
+  },
+  // A first visit to the published site: nothing starts until this is answered.
+  async welcome() {
+    const site = createServer((request, reply) => {
+      const file = request.url.split('?')[0].slice(1) || 'index.html';
+      try {
+        let body = readFileSync(path.join(ROOT, 'shell', file));
+        if (file === 'index.html') {
+          body = String(body).replace('data-site="relay"', 'data-site="static"');
+        }
+        const type = { '.js': 'text/javascript', '.css': 'text/css', '.html': 'text/html' };
+        reply.writeHead(200, { 'content-type': type[path.extname(file)] ?? '' }).end(body);
+      } catch {
+        reply.writeHead(404).end();
+      }
+    });
+    const port = await listen(site);
+    const browser = await chromium.launch();
+    try {
+      const page = await browser.newPage();
+      await page.goto(`http://127.0.0.1:${port}/`);
+      await page.click('#welcome-public', { trial: true, timeout: 8000 });
+      await page.click('#welcome-own', { trial: true, timeout: 8000 });
+    } finally {
+      await browser.close();
+      site.close();
+    }
+  },
   async decode(name) {
     const app = await App.open(name, { '/': `<canvas id=c></canvas>${READY}<script>
       addEventListener('load', async () => {
@@ -361,7 +419,7 @@ for (const name of positionals.length ? positionals : Object.keys(checks)) {
   App.open = async (...args) => (app = await open.apply(App, args));
   try {
     await checks[name](name);
-    if (app.problems.length) problem = app.problems[0];
+    if (app?.problems.length) problem = app.problems[0];
   } catch (error) {
     problem = error.message.split('\n')[0];
   }
