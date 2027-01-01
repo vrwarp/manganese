@@ -17,6 +17,7 @@
 //   --quiet S          unchanged this long counts as settled, default 5
 //   --reference DIR    native screenshots (home.png, <name>.png) for the sheet
 //   --no-gpu           run without WebGPU
+//   --compositor       draw through Chromium's compositor
 //   --page-gpu         draw from the page, as in Safari
 //   --fake             replace the engine with testdata/fake_engine.mjs
 
@@ -56,6 +57,7 @@ const { values: options, positionals } = parseArgs({
     reference: { type: 'string' },
     'no-gpu': { type: 'boolean', default: false },
     'page-gpu': { type: 'boolean', default: false },
+    compositor: { type: 'boolean', default: false },
     fake: { type: 'boolean', default: false },
   },
 });
@@ -243,7 +245,8 @@ async function checkPage(browser, checker, origin, name) {
   let committed = null;
   try {
     await page.goto(`${origin}/#url=${encodeURIComponent(url)}&scale=${scale}` +
-                    (options['page-gpu'] ? '&gpu=page' : ''),
+                    (options['page-gpu'] ? '&gpu=page' : '') +
+                    (options.compositor ? '&compositor=1' : ''),
                     { timeout });
     while (Date.now() - started < timeout && !result.crash) {
       await sleep(500);

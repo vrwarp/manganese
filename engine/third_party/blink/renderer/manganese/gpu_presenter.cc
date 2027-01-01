@@ -159,4 +159,20 @@ void EndGpuFrame() {
   g_gpu->texture = nullptr;
 }
 
+sk_sp<SkSurface> MakeGpuSurface(int width, int height) {
+  if (!g_gpu) {
+    return nullptr;
+  }
+  const SkSurfaceProps props(0, kUnknown_SkPixelGeometry);
+  return SkSurfaces::RenderTarget(
+      g_gpu->recorder.get(),
+      SkImageInfo::Make(width, height, kRGBA_8888_SkColorType,
+                        kPremul_SkAlphaType, SkColorSpace::MakeSRGB()),
+      skgpu::Mipmapped::kNo, &props);
+}
+
+sk_sp<SkImage> ImageOfGpuSurface(const sk_sp<SkSurface>& surface) {
+  return surface ? SkSurfaces::AsImage(surface) : nullptr;
+}
+
 }  // namespace manganese

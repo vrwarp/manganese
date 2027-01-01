@@ -348,7 +348,7 @@ const commands = {
       withBytes(bytes, (p) => engine._manganese_add_font(p, bytes.length));
     }
     http = await opening;
-    engine._manganese_start(width, height, scale);
+    engine._manganese_start(width, height, scale, site.compositor ? 1 : 0);
     started = true;
     if (earlyResize) commands.resize(earlyResize);
     postMessage({ type: 'ready', gpu: !!device });

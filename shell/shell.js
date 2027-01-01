@@ -347,6 +347,16 @@ $('go').addEventListener('submit', (event) => {
   keyboard.focus();
   navigate(url);
 });
+const COMPOSITOR = 'manganese:compositor';
+const compositor = parameters.has('compositor')
+    ? parameters.get('compositor') === '1'
+    : localStorage.getItem(COMPOSITOR) === 'on';
+$('compositor').checked = compositor;
+$('compositor').onchange = () => {
+  localStorage.setItem(COMPOSITOR, $('compositor').checked ? 'on' : 'off');
+  location.reload();
+};
+
 $('settings-button').onclick = () => $('settings').showModal();
 if (isStatic) {
   $('version-row').hidden = false;
@@ -635,7 +645,7 @@ if (served) handlers.gpu = served.receive;
 const offscreen = served ? null : canvas.transferControlToOffscreen();
 worker.postMessage({
   type: 'start', canvas: offscreen, gpu: served?.description, siteStorage, width, height, scale,
-  relay, packed: isStatic,
+  relay, packed: isStatic, compositor,
   fonts: ['./dist/fonts/Arimo.ttf', './dist/fonts/Arimo-Italic.ttf',
           './dist/fonts/Tinos.ttf', './dist/fonts/Cousine.ttf',
           './dist/fonts/NotoSansSC.ttf', './dist/fonts/NotoColorEmoji.ttf'],

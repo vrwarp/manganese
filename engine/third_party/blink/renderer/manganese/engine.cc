@@ -64,6 +64,12 @@
 #include "third_party/blink/renderer/core/page/focus_controller.h"
 #include "third_party/blink/renderer/core/page/page.h"
 #include "third_party/blink/renderer/core/paint/paint_layer_scrollable_area.h"
+#include "cc/trees/layer_tree_settings.h"
+#include "components/viz/common/surfaces/parent_local_surface_id_allocator.h"
+#include "third_party/blink/renderer/manganese/compositor.h"
+#include "ui/display/screen_info.h"
+#include "ui/display/screen_infos.h"
+#include "ui/gfx/geometry/rect_conversions.h"
 #include "third_party/blink/renderer/manganese/blob_store.h"
 #include "third_party/blink/renderer/manganese/browser_interfaces.h"
 #include "third_party/blink/renderer/manganese/downloads.h"
@@ -278,14 +284,18 @@ class Engine final : public blink::WebViewClient,
     return *engine;
   }
 
-  void Start(int width, int height, float scale) {
+  void Start(int width, int height, float scale, bool use_compositor) {
     blink::scheduler::WebThreadScheduler* scheduler = InitializeRuntime();
     has_gpu_ = InitializeGpu();
+    composited_ = use_compositor && has_gpu_;
+    if (composited_) {
+      UseCompositor();
+    }
     agent_group_scheduler_ = scheduler->CreateWebAgentGroupScheduler();
     web_view_ = blink::To<blink::WebViewImpl>(blink::WebView::Create(
         this, /*is_hidden=*/false, /*prerender_param=*/nullptr,
-        /*fenced_frame_mode=*/std::nullopt, /*compositing_enabled=*/false,
-        /*widgets_never_composited=*/true, /*opener=*/nullptr,
+        /*fenced_frame_mode=*/std::nullopt, /*compositing_enabled=*/composited_,
+        /*widgets_never_composited=*/!composited_, /*opener=*/nullptr,
         mojo::NullAssociatedReceiver(), *agent_group_scheduler_,
         /*session_storage_namespace_id=*/"manganese",
         /*page_base_background_color=*/std::nullopt,
@@ -310,7 +320,7 @@ class Engine final : public blink::WebViewClient,
         web_view_, &main_client_, nullptr, mojo::NullRemote(),
         blink::LocalFrameToken(), blink::DocumentToken(),
         blink::InitiatorStateToken(), /*policy_container=*/nullptr);
-    InitializeWidget(frame);
+    InitializeWidget(frame, gfx::Size(width, height), scale);
     web_view_->DidAttachLocalMainFrame();
     Resize(width, height, scale);
     web_view_->GetPage()->GetFocusController().SetActive(true);
@@ -326,6 +336,13 @@ class Engine final : public blink::WebViewClient,
     size_ = gfx::Size(width, height);
     web_view_->SetZoomFactorForDeviceScaleFactor(scale,
                                                  /*text_scale_multiplier=*/1);
+    if (composited_) {
+      // The compositor draws nothing for a surface without an id.
+      surface_ids_.GenerateId();
+      Widget()->UpdateSurfaceAndScreenInfo(
+          surface_ids_.GetCurrentLocalSurfaceId(), gfx::Rect(size_),
+          ScreenOf(size_, scale));
+    }
     Widget()->Resize(size_);
     web_view_->GetPage()->GetVisualViewport();
     needs_frame_ = true;
@@ -343,6 +360,12 @@ class Engine final : public blink::WebViewClient,
   static constexpr uintptr_t kNoFrame = 0;
   static constexpr uintptr_t kPresented = 1;
   uintptr_t Frame() {
+    if (composited_) {
+      // One may have been finished by a timer since the last call.
+      BeginCompositorFrame();
+      Tick();
+      return TakeCompositorFrameDrawn() ? kPresented : kNoFrame;
+    }
     if (!needs_frame_) {
       return kNoFrame;
     }
@@ -569,6 +592,14 @@ class Engine final : public blink::WebViewClient,
   void ScheduleNonCompositedAnimation() override { needs_frame_ = true; }
 
  private:
+  static display::ScreenInfos ScreenOf(const gfx::Size& size, float scale) {
+    display::ScreenInfo screen;
+    screen.device_scale_factor = scale;
+    screen.rect = gfx::ScaleToEnclosingRect(gfx::Rect(size), 1 / scale);
+    screen.available_rect = screen.rect;
+    return display::ScreenInfos(screen);
+  }
+
   blink::WebLocalFrameImpl* MainFrame() {
     return web_view_ ? web_view_->MainFrameImpl() : nullptr;
   }
@@ -634,7 +665,9 @@ class Engine final : public blink::WebViewClient,
     return area->GetScrollOffset() != before;
   }
 
-  void InitializeWidget(blink::WebLocalFrame* frame) {
+  void InitializeWidget(blink::WebLocalFrame* frame,
+                        const gfx::Size& size,
+                        float scale) {
     mojo::AssociatedRemote<manganese::FrameWidget> frame_widget;
     auto frame_widget_receiver =
         frame_widget.BindNewEndpointAndPassDedicatedReceiver();
@@ -647,7 +680,13 @@ class Engine final : public blink::WebViewClient,
     blink::WebFrameWidget* frame_widget_impl = frame->InitializeFrameWidget(
         frame_widget_host.Unbind(), std::move(frame_widget_receiver),
         widget_host.Unbind(), std::move(widget_receiver), NextFrameSinkId());
-    frame_widget_impl->InitializeNonCompositing(this);
+    if (composited_) {
+      const cc::LayerTreeSettings settings = CompositorSettings(size, scale);
+      frame_widget_impl->InitializeCompositing(ScreenOf(size, scale),
+                                               &settings);
+    } else {
+      frame_widget_impl->InitializeNonCompositing(this);
+    }
     frame_widget_remote_ = std::move(frame_widget);
     widget_remote_ = std::move(widget);
   }
@@ -662,6 +701,8 @@ class Engine final : public blink::WebViewClient,
   float scale_ = 1;
   bool needs_frame_ = true;
   bool has_gpu_ = false;
+  viz::ParentLocalSurfaceIdAllocator surface_ids_;
+  bool composited_ = false;  // Draws through Chromium's compositor.
   SkBitmap bitmap_;
 };
 
@@ -679,8 +720,11 @@ EMSCRIPTEN_KEEPALIVE int manganese_add_font(const uint8_t* bytes, int length) {
       UNSAFE_BUFFERS(base::span(bytes, static_cast<size_t>(length))));
 }
 
-EMSCRIPTEN_KEEPALIVE void manganese_start(int width, int height, float scale) {
-  Engine::Get().Start(width, height, scale);
+EMSCRIPTEN_KEEPALIVE void manganese_start(int width,
+                                          int height,
+                                          float scale,
+                                          int use_compositor) {
+  Engine::Get().Start(width, height, scale, use_compositor);
 }
 
 EMSCRIPTEN_KEEPALIVE void manganese_resize(int width, int height, float scale) {

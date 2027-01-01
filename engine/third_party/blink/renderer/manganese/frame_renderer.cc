@@ -1,0 +1,281 @@
+// Copyright 2027 The Manganese Authors
+// Copyright 2012 The Chromium Authors
+// Use of this source code is governed by a BSD-style license that can be
+// found in the LICENSE file.
+
+#include "third_party/blink/renderer/manganese/frame_renderer.h"
+
+#include <optional>
+#include <utility>
+
+#include "cc/base/math_util.h"
+#include "cc/paint/paint_filter.h"
+#include "cc/paint/render_surface_filters.h"
+#include "components/viz/common/quads/solid_color_draw_quad.h"
+#include "components/viz/common/quads/texture_draw_quad.h"
+#include "components/viz/common/quads/tile_draw_quad.h"
+#include "components/viz/common/resources/transferable_resource.h"
+#include "third_party/blink/renderer/manganese/gpu_presenter.h"
+#include "third_party/skia/include/core/SkColorFilter.h"
+#include "third_party/skia/include/core/SkImageFilter.h"
+#include "third_party/skia/include/core/SkMaskFilter.h"
+#include "third_party/skia/include/core/SkPath.h"
+#include "third_party/skia/include/core/SkRRect.h"
+#include "third_party/skia/include/core/SkShader.h"
+#include "third_party/skia/include/effects/SkImageFilters.h"
+#include "third_party/skia/include/effects/SkShaderMaskFilter.h"
+#include "ui/gfx/geometry/rect_conversions.h"
+#include "ui/gfx/geometry/rrect_f.h"
+#include "ui/gfx/geometry/skia_conversions.h"
+
+namespace manganese {
+
+namespace {
+
+// The part of `source`, which fills the quad, that its visible part shows.
+SkRect VisibleSource(const viz::DrawQuad& quad, const gfx::RectF& source) {
+  return gfx::RectFToSkRect(cc::MathUtil::ScaleRectProportional(
+      source, gfx::RectF(quad.rect), gfx::RectF(quad.visible_rect)));
+}
+
+}  // namespace
+
+FrameRenderer::FrameRenderer(ImageLookup images) : images_(std::move(images)) {}
+
+FrameRenderer::~FrameRenderer() = default;
+
+bool FrameRenderer::Draw(const viz::CompositorFrame& frame) {
+  for (const viz::TransferableResource& resource : frame.resource_list) {
+    mailboxes_[resource.id] = resource.mailbox();
+  }
+  for (const auto& pass : frame.render_pass_list) {
+    passes_[pass->id] = pass.get();
+  }
+  std::erase_if(surfaces_, [this](const auto& entry) {
+    return !passes_.contains(entry.first);
+  });
+
+  // The last one goes to the screen. The host's texture is asked for only then.
+  const viz::CompositorRenderPass* root = frame.render_pass_list.back().get();
+  for (const auto& pass : frame.render_pass_list) {
+    if (pass.get() == root || pass->output_rect.IsEmpty()) {
+      continue;
+    }
+    sk_sp<SkSurface>& surface = surfaces_[pass->id];
+    const gfx::Size size = pass->output_rect.size();
+    if (!surface || surface->width() != size.width() ||
+        surface->height() != size.height()) {
+      surface = MakeGpuSurface(size.width(), size.height());
+    }
+    if (surface) {
+      surface->getCanvas()->clear(SK_ColorTRANSPARENT);
+      DrawPass(*pass, surface->getCanvas());
+    }
+  }
+  SkCanvas* canvas = BeginGpuFrame();
+  if (canvas) {
+    canvas->clear(SK_ColorWHITE);
+    DrawPass(*root, canvas);
+    EndGpuFrame();
+  }
+  mailboxes_.clear();
+  passes_.clear();
+  return canvas;
+}
+
+void FrameRenderer::DrawPass(const viz::CompositorRenderPass& pass,
+                             SkCanvas* canvas) {
+  SkAutoCanvasRestore restore(canvas, /*doSave=*/true);
+  canvas->translate(-pass.output_rect.x(), -pass.output_rect.y());
+  for (auto it = pass.quad_list.BackToFrontBegin();
+       it != pass.quad_list.BackToFrontEnd(); ++it) {
+    DrawQuad(**it, canvas);
+  }
+}
+
+void FrameRenderer::DrawQuad(const viz::DrawQuad& quad, SkCanvas* canvas) {
+  const viz::SharedQuadState& state = *quad.shared_quad_state;
+  if (quad.visible_rect.IsEmpty() || state.opacity <= 0) {
+    return;
+  }
+  SkAutoCanvasRestore restore(canvas, /*doSave=*/true);
+  if (state.clip_rect) {
+    canvas->clipRect(gfx::RectToSkRect(*state.clip_rect));
+  }
+  if (state.mask_filter_info.HasRoundedCorners()) {
+    canvas->clipRRect(
+        SkRRect(state.mask_filter_info.rounded_corner_bounds()),
+        /*doAntiAlias=*/true);
+  }
+  gfx::Transform transform = state.quad_to_target_transform;
+  transform.Flatten();
+  canvas->concat(gfx::TransformToSkM44(transform));
+
+  SkPaint paint;
+  // Only outer edges: between two tiles, smoothing would leave a seam.
+  paint.setAntiAlias(!transform.IsIdentityOrIntegerTranslation() &&
+                     quad.IsTopEdge() && quad.IsLeftEdge() &&
+                     quad.IsBottomEdge() && quad.IsRightEdge());
+  if (quad.ShouldDrawWithBlending() ||
+      state.blend_mode != SkBlendMode::kSrcOver) {
+    paint.setAlphaf(state.opacity);
+    paint.setBlendMode(state.blend_mode);
+  } else {
+    paint.setBlendMode(SkBlendMode::kSrc);
+  }
+
+  switch (quad.material) {
+    case viz::DrawQuad::Material::kSolidColor: {
+      SkColor4f color = viz::SolidColorDrawQuad::MaterialCast(&quad)->color;
+      color.fA *= state.opacity;
+      paint.setColor4f(color);
+      canvas->drawRect(gfx::RectToSkRect(quad.visible_rect), paint);
+      break;
+    }
+    case viz::DrawQuad::Material::kTiledContent: {
+      const auto& tile = *viz::TileDrawQuad::MaterialCast(&quad);
+      DrawImageQuad(quad, ImageOf(tile.resource_id),
+                    VisibleSource(quad, tile.tex_coord_rect),
+                    tile.nearest_neighbor, paint, canvas);
+      break;
+    }
+    case viz::DrawQuad::Material::kTextureContent: {
+      const auto& texture = *viz::TextureDrawQuad::MaterialCast(&quad);
+      sk_sp<SkImage> image = ImageOf(texture.resource_id);
+      if (!image) {
+        break;
+      }
+      if (texture.background_color != SkColors::kTransparent) {
+        SkPaint background = paint;
+        SkColor4f color = texture.background_color;
+        color.fA *= state.opacity;
+        background.setColor4f(color);
+        canvas->drawRect(gfx::RectToSkRect(quad.visible_rect), background);
+        paint.setBlendMode(SkBlendMode::kSrcOver);
+      }
+      const gfx::RectF source = texture.GetUnnormalizedTexCoords(
+          gfx::Size(image->width(), image->height()));
+      DrawImageQuad(quad, std::move(image), VisibleSource(quad, source),
+                    texture.nearest_neighbor, paint, canvas);
+      break;
+    }
+    case viz::DrawQuad::Material::kCompositorRenderPass:
+      DrawPassQuad(*viz::CompositorRenderPassDrawQuad::MaterialCast(&quad),
+                   paint, canvas);
+      break;
+    default:
+      // Borders are a debugging aid, and the rest is video or other processes'.
+      break;
+  }
+}
+
+void FrameRenderer::DrawImageQuad(const viz::DrawQuad& quad,
+                                  sk_sp<SkImage> image,
+                                  const SkRect& source,
+                                  bool nearest,
+                                  const SkPaint& paint,
+                                  SkCanvas* canvas) {
+  // Without an image the tile was not drawn in time: what is below shows.
+  if (!image) {
+    return;
+  }
+  canvas->drawImageRect(
+      image, source, gfx::RectToSkRect(quad.visible_rect),
+      SkSamplingOptions(nearest ? SkFilterMode::kNearest
+                                : SkFilterMode::kLinear),
+      &paint, SkCanvas::kStrict_SrcRectConstraint);
+}
+
+void FrameRenderer::DrawPassQuad(
+    const viz::CompositorRenderPassDrawQuad& quad,
+    const SkPaint& base_paint,
+    SkCanvas* canvas) {
+  const auto pass = passes_.find(quad.render_pass_id);
+  if (pass == passes_.end()) {
+    return;
+  }
+  if (!pass->second->backdrop_filters.IsEmpty()) {
+    DrawBackdrop(quad, *pass->second, canvas);
+  }
+  const auto surface = surfaces_.find(quad.render_pass_id);
+  if (surface == surfaces_.end() || !surface->second) {
+    return;
+  }
+  sk_sp<SkImage> image = ImageOfGpuSurface(surface->second);
+  if (!image) {
+    return;
+  }
+
+  SkPaint paint = base_paint;
+  // It may be transparent in places, whatever the quad says.
+  if (paint.getBlendMode_or(SkBlendMode::kSrcOver) == SkBlendMode::kSrc) {
+    paint.setBlendMode(SkBlendMode::kSrcOver);
+  }
+  if (sk_sp<SkImage> mask = ImageOf(quad.mask_resource_id())) {
+    const SkRect mask_source = gfx::RectFToSkRect(
+        gfx::ScaleRect(quad.mask_uv_rect, quad.mask_texture_size.width(),
+                       quad.mask_texture_size.height()));
+    const SkMatrix matrix = SkMatrix::RectToRectOrIdentity(
+        mask_source, gfx::RectToSkRect(quad.rect));
+    paint.setMaskFilter(SkShaderMaskFilter::Make(
+        mask->makeShader(SkSamplingOptions(SkFilterMode::kLinear), matrix)));
+  }
+
+  sk_sp<SkImageFilter> filter;
+  if (!pass->second->filters.IsEmpty()) {
+    sk_sp<cc::PaintFilter> built =
+        cc::RenderSurfaceFilters::BuildImageFilter(pass->second->filters);
+    filter = built ? built->cached_sk_filter_ : nullptr;
+  }
+  if (filter) {
+    // Filters count in the element's own pixels, before the page's scale.
+    SkMatrix local = SkMatrix::Translate(quad.filters_origin.x(),
+                                         quad.filters_origin.y());
+    local.postScale(quad.filters_scale.x(), quad.filters_scale.y());
+    paint.setImageFilter(filter->makeWithLocalMatrix(local));
+    canvas->drawImage(image, quad.rect.x(), quad.rect.y(),
+                      SkSamplingOptions(SkFilterMode::kLinear), &paint);
+    return;
+  }
+  DrawImageQuad(
+      quad, image,
+      VisibleSource(quad, gfx::RectF(image->width(), image->height())),
+      /*nearest=*/false, paint, canvas);
+}
+
+// Draws what is already there again, filtered, within the element's bounds.
+void FrameRenderer::DrawBackdrop(
+    const viz::CompositorRenderPassDrawQuad& quad,
+    const viz::CompositorRenderPass& pass,
+    SkCanvas* canvas) {
+  SkMatrix local =
+      SkMatrix::Translate(quad.filters_origin.x(), quad.filters_origin.y());
+  local.postScale(quad.filters_scale.x(), quad.filters_scale.y());
+
+  SkAutoCanvasRestore restore(canvas, /*doSave=*/true);
+  gfx::Rect bounds = quad.visible_rect;
+  if (pass.backdrop_filter_bounds) {
+    const SkPath path = pass.backdrop_filter_bounds->makeTransform(local);
+    canvas->clipPath(path, /*doAntiAlias=*/true);
+    bounds = gfx::SkIRectToRect(path.getBounds().roundOut());
+  }
+  sk_sp<cc::PaintFilter> built = cc::RenderSurfaceFilters::BuildImageFilter(
+      pass.backdrop_filters, bounds);
+  if (!built || !built->cached_sk_filter_) {
+    return;
+  }
+  const sk_sp<SkImageFilter> filter =
+      built->cached_sk_filter_->makeWithLocalMatrix(local);
+  SkPaint paint;
+  paint.setAlphaf(quad.shared_quad_state->opacity);
+  const SkRect layer = gfx::RectToSkRect(bounds);
+  canvas->saveLayer(SkCanvas::SaveLayerRec(&layer, &paint, filter.get(), 0));
+  canvas->restore();
+}
+
+sk_sp<SkImage> FrameRenderer::ImageOf(viz::ResourceId id) const {
+  const auto mailbox = mailboxes_.find(id);
+  return mailbox == mailboxes_.end() ? nullptr : images_.Run(mailbox->second);
+}
+
+}  // namespace manganese
