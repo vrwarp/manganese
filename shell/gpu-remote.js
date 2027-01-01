@@ -260,10 +260,11 @@ class Device extends Remote {
   }
   popErrorScope() { return ask(this, 'popErrorScope', []); }
 
-  // Not WebGPU's. The next frame's texture, from a canvas of this size...
-  canvasTexture(width, height) {
+  // Not WebGPU's. The next frame's texture, from a canvas made this size, the
+  // one of that number...
+  canvasTexture(width, height, number) {
     const texture = new Texture({ ...this.#canvas, size: [width, height] });
-    call(this, 'canvasTexture', [width, height], texture.id);
+    call(this, 'canvasTexture', [width, height, number], texture.id);
     return texture;
   }
   // ...and a promise of when the page has put what came before on the screen.
@@ -302,15 +303,18 @@ export function receive({ reply, value, error }) {
 // These are of no use after the call.
 const USED_UP = new Set(['end', 'finish']);
 
-// Draws into `canvas` what the Worker that `post` reaches asks for. Returns
+// Draws into `canvases` what the Worker that `post` reaches asks for. Returns
 // what describes `device` to it, and what takes its messages.
-export function servePage(device, canvas, post, report) {
+export function servePage(device, canvases, post, report) {
   const format = navigator.gpu.getPreferredCanvasFormat();
   const usage = GPUTextureUsage.RENDER_ATTACHMENT |
       GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_SRC |
       GPUTextureUsage.COPY_DST;
-  const context = canvas.getContext('webgpu');
-  context.configure({ device, format, usage, alphaMode: 'opaque' });
+  const contexts = canvases.map((canvas) => {
+    const context = canvas.getContext('webgpu');
+    context.configure({ device, format, usage, alphaMode: 'opaque' });
+    return context;
+  });
   const objects = new Map([[1, device], [2, device.queue]]);
 
   const unpack = (value) => {
@@ -326,11 +330,12 @@ export function servePage(device, canvas, post, report) {
 
   // The calls that are not simply WebGPU's.
   const special = {
-    canvasTexture(_, width, height) {
+    canvasTexture(_, width, height, number) {
+      const canvas = canvases[number];
       // Here, so that a resized canvas is never shown without its new frame.
       if (canvas.width !== width) canvas.width = width;
       if (canvas.height !== height) canvas.height = height;
-      return context.getCurrentTexture();
+      return contexts[number].getCurrentTexture();
     },
     copyExternalImageToTexture(queue, source, target, size) {
       try {

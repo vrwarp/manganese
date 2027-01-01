@@ -27,6 +27,10 @@ let engine;
 // GPUCanvasContext, or 2D where there is no GPU. Neither if the page has both the
 // canvas and the device, and `remote` stands in for that.
 let context;
+let popupContext;  // Of the canvas that pop-ups are drawn to.
+const popups = new Set();  // The tabs that are.
+let shown = 0;  // The tab that the next frame is of.
+let popupDrawn = false;  // Since the page was last told of a frame.
 let remote = null;
 let gpuQueue;
 let http;  // HttpClient
@@ -144,6 +148,8 @@ const host = {
     postMessage({ type: 'askPermission', id, origin, name });
   },
   devtools(message) { postMessage({ type: 'devtools', message }); },
+  icon(url, bytes) { postMessage({ type: 'icon', url, bytes }, [bytes.buffer]); },
+  tabShown(tab) { shown = tab; },
   location(id, on, high) { postMessage({ type: 'location', id, on, high }); },
   fullscreen: (on) => postMessage({ type: 'fullscreen', on }),
   async fetch(id, url, method, headers, body) {
@@ -219,12 +225,15 @@ const host = {
   },
   // Of the frame's own size: a resized canvas would be blank until the next.
   canvasTexture(width, height) {
-    if (remote) return remote.canvasTexture(width, height);
-    const canvas = context?.canvas;
+    const number = popups.has(shown) ? 1 : 0;
+    popupDrawn ||= !!number;
+    if (remote) return remote.canvasTexture(width, height, number);
+    const from = number ? popupContext : context;
+    const canvas = from?.canvas;
     if (!canvas) return undefined;
     if (canvas.width !== width) canvas.width = width;
     if (canvas.height !== height) canvas.height = height;
-    return context.getCurrentTexture();
+    return from.getCurrentTexture();
   },
   download(name, mime, bytes, handle) {
     postMessage({ type: 'download', name, mime, handle, bytes: bytes.buffer },
@@ -242,20 +251,22 @@ Object.assign(host, webSocketHost({
   wake: () => schedule(0),
 }));
 
-async function openGpu(canvas) {
+async function openGpu(canvas, popupCanvas) {
   const device = await openDevice(
       (text) => host.console(3, text),
       (text) => postMessage({ type: 'crash', text }));
   if (!device) return null;
-  const gpuContext = canvas.getContext('webgpu');
-  gpuContext.configure({
+  const configuration = {
     device,
     format: navigator.gpu.getPreferredCanvasFormat(),
     usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING |
            GPUTextureUsage.COPY_SRC | GPUTextureUsage.COPY_DST,
     alphaMode: 'opaque',
-  });
-  context = gpuContext;
+  };
+  context = canvas.getContext('webgpu');
+  context.configure(configuration);
+  popupContext = popupCanvas.getContext('webgpu');
+  popupContext.configure(configuration);
   gpuQueue = device.queue;
   return device;
 }
@@ -420,7 +431,8 @@ async function tickOnce() {
       }
       const end = performance.now();
       addCosts(end - began, gpuTime ?? 0);
-      postMessage({ type: 'frame', time: end - now, gpu: gpuTime });
+      postMessage({ type: 'frame', time: end - now, gpu: gpuTime, popupDrawn });
+      popupDrawn = false;
     } else {
       ++idleTicks;
     }
@@ -464,7 +476,7 @@ async function showDialog(kind, origin, message, initial) {
 const commands = {
   ...mediaCommands,
   dialogAnswer({ answer }) { answerDialog(answer); },
-  async start({ canvas, gpu, width, height, scale, fonts, relay, siteStorage,
+  async start({ canvas, popupCanvas, gpu, width, height, scale, fonts, relay, siteStorage,
                 mediaTypes, touchScreen, ...site }) {
     ({ packed } = site);
     storage = siteStorage;
@@ -480,7 +492,7 @@ const commands = {
       gpuQueue = device.queue;
       fewest = refreshes = 2;
     } else {
-      device = await openGpu(canvas);
+      device = await openGpu(canvas, popupCanvas);
       context ??= canvas.getContext('2d', { alpha: false });
     }
     let instance;
@@ -544,9 +556,20 @@ const commands = {
   clearCookies() {
     engine._manganese_cookies_clear();
   },
-  activateTab({ id }) {
-    engine._manganese_activate_tab(id);
+  // With the size of where it is shown, which the tab before it may not get.
+  // `beside` is the other one that stays to be seen: {id, width, height}.
+  activateTab({ id, popup, width, height, scale, beside }) {
+    if (popup) popups.add(id);
+    else popups.delete(id);
+    size = { width, height };
+    if (beside) {
+      engine._manganese_place_tab(beside.id, beside.width, beside.height, scale);
+    }
+    engine._manganese_activate_tab(id, width, height, scale, beside?.id ?? 0);
     keyboard = null;  // To be told again, of this tab.
+  },
+  placeTab({ id, width, height, scale }) {
+    engine._manganese_place_tab(id, width, height, scale);
   },
   closeTab({ id }) { engine._manganese_close_tab(id); },
   leave({ id, proceed }) { engine._manganese_leave(id, proceed ? 1 : 0); },

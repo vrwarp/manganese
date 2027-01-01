@@ -1,9 +1,10 @@
-#devtools { position: relative; flex: none; display: flex; flex-direction: column; min-width: 0; min-height: 0; background: #f2f2f4; }
+/* Above what a pop-up dims. */
+#devtools { position: relative; z-index: 4; flex: none; display: flex; flex-direction: column; min-width: 0; min-height: 0; background: #f2f2f4; }
 #devtools[hidden] { display: none; }
 #devtools[data-dock=bottom] { margin: 0 env(safe-area-inset-right, 0px) 0 env(safe-area-inset-left, 0px); border-top: 1px solid #c8c8cc; }
 #devtools[data-dock=left] { order: -1; padding-left: env(safe-area-inset-left, 0px); border-right: 1px solid #c8c8cc; }
 #stage.beside { flex-direction: row; }
-#stage.beside #view { margin-left: 0; }
+#stage.beside #pane { margin-left: 0; }
 #devtools iframe { flex: 1; min-height: 0; width: 100%; border: 0; background: #fff; }
 body.fullscreen #devtools { display: none; }
 .devtools-edge { position: absolute; z-index: 1; touch-action: none; }
