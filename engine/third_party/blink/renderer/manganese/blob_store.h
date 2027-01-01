@@ -49,6 +49,11 @@ void ProvideBlobUrlStore(blink::WebLocalFrame* frame);
 void ReadBlobUrl(const GURL& url,
                  base::OnceCallback<void(std::optional<BlobContents>)> callback);
 
+// The same for the blob with this UUID, once all its bytes are there.
+void ReadBlobByUuid(
+    const std::string& uuid,
+    base::OnceCallback<void(std::optional<BlobContents>)> callback);
+
 // A blob of `type` holding `bytes`, ready to be read.
 scoped_refptr<blink::BlobDataHandle> CreateBlob(const std::string& type,
                                                 std::vector<uint8_t> bytes);

@@ -67,6 +67,8 @@ executable("engine") {
   output_name = "manganese"
 
   sources = [
+    "autofill.cc",
+    "autofill.h",
     "blob_store.cc",
     "blob_store.h",
     "body_pipe.cc",
@@ -100,6 +102,8 @@ executable("engine") {
     "frame_policy.h",
     "host_fonts.cc",
     "host_fonts.h",
+    "indexed_db.cc",
+    "indexed_db.h",
     "host_audio_device.cc",
     "host_audio_device.h",
     "media_player.cc",

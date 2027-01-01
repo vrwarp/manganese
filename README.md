@@ -99,7 +99,11 @@ Chromium.
 
 ## What is missing
 
-- One tab: no pop-ups, workers or IndexedDB available to scripts.
+- One tab: no pop-ups or workers available to scripts.
+- IndexedDB is kept in the IndexedDB of the browser the page runs in, and all
+  sites share that browser's quota for this page, and its rules for evicting it
+  (Safari may delete it after seven days unused, except from the Home Screen).
+  It has not been tried in Safari.
 - Frames work, cross-origin ones included, but all in one process: Blink's own
   origin checks are all that keeps them apart, so a bug in Blink or V8 that a
   browser would contain in one process exposes every frame. What a browser
@@ -125,6 +129,16 @@ Chromium.
 - The context menu has no spelling suggestions, no "Save link as" and nothing
   for video or audio. Selected text has no touch handles: a long press selects
   a word, and a selection cannot be dragged wider with a finger.
+- AutoFill: while a page's field is for a user name, password, one-time code,
+  e-mail, name, phone or address, a hidden field of the same kind takes the
+  focus, so that your browser offers its passwords and contact details. **To it,
+  every site is this one page**: it cannot suggest by site, so you pick from the
+  whole list, and nothing stops you from picking one site's password on another.
+  Only the field you are in gets contact details. Manganese does not save
+  logins, and your browser cannot save them for sites. A strong password your
+  browser suggests goes into the page, but may not be saved anywhere: check your
+  passwords before you rely on it. Tried in Chromium only, with AutoFill
+  imitated, not in Safari.
 - None of the clipboard or the menu has been tried in Safari. There, copying by
   a page's own button depends on starting the write during the tap.
 - No WebRTC. `<video>`, `<audio>` and Web Audio's output are played by your

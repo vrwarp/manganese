@@ -24,7 +24,9 @@
 #include "base/task/single_thread_task_runner.h"
 #include "base/unguessable_token.h"
 #include "cc/paint/skia_paint_canvas.h"
+#include "cc/trees/layer_tree_settings.h"
 #include "components/viz/common/surfaces/frame_sink_id.h"
+#include "components/viz/common/surfaces/parent_local_surface_id_allocator.h"
 #include "mojo/public/cpp/bindings/associated_receiver.h"
 #include "mojo/public/cpp/bindings/associated_remote.h"
 #include "net/base/data_url.h"
@@ -79,14 +81,10 @@
 #include "third_party/blink/renderer/core/page/page.h"
 #include "third_party/blink/renderer/core/page/page_animator.h"
 #include "third_party/blink/renderer/core/paint/paint_layer_scrollable_area.h"
-#include "cc/trees/layer_tree_settings.h"
-#include "components/viz/common/surfaces/parent_local_surface_id_allocator.h"
-#include "third_party/blink/renderer/manganese/compositor.h"
-#include "ui/display/screen_info.h"
-#include "ui/display/screen_infos.h"
-#include "ui/gfx/geometry/rect_conversions.h"
+#include "third_party/blink/renderer/manganese/autofill.h"
 #include "third_party/blink/renderer/manganese/blob_store.h"
 #include "third_party/blink/renderer/manganese/browser_interfaces.h"
+#include "third_party/blink/renderer/manganese/compositor.h"
 #include "third_party/blink/renderer/manganese/context_menu.h"
 #include "third_party/blink/renderer/manganese/document_fetch.h"
 #include "third_party/blink/renderer/manganese/downloads.h"
@@ -104,9 +102,12 @@
 #include "third_party/blink/renderer/platform/weborigin/security_origin.h"
 #include "third_party/skia/include/core/SkBitmap.h"
 #include "third_party/skia/include/core/SkCanvas.h"
+#include "ui/display/screen_info.h"
+#include "ui/display/screen_infos.h"
 #include "ui/events/keycodes/dom/dom_code.h"
 #include "ui/events/keycodes/dom/dom_key.h"
 #include "ui/events/keycodes/dom/keycode_converter.h"
+#include "ui/gfx/geometry/rect_conversions.h"
 
 EM_JS(void, manganese_js_console, (int level, const char* text), {
   Module["host"]["console"](level, UTF8ToString(text));
@@ -914,6 +915,13 @@ class Engine final : public blink::WebViewClient,
     }
   }
 
+  // What the focused field is for, and what the host filled in (autofill.h).
+  const char* Autofill() { return manganese::AutofillKind(FocusedFrame()); }
+  void CommitAutofill() {
+    manganese::CommitAutofill(FocusedFrame());
+    needs_frame_ = true;
+  }
+
   // Moves the field being typed in out from behind the keyboard.
   void ShowFocus() {
     if (!MainFrame()) {
@@ -970,6 +978,15 @@ class Engine final : public blink::WebViewClient,
   }
   blink::WebFrameWidgetImpl* Widget() {
     return MainFrame()->FrameWidgetImpl();
+  }
+  // The one with the keyboard's focus, laid out.
+  blink::LocalFrame* FocusedFrame() {
+    if (!MainFrame()) {
+      return nullptr;
+    }
+    Widget()->UpdateLifecycle(blink::WebLifecycleUpdate::kLayout,
+                              blink::DocumentUpdateReason::kInput);
+    return web_view_->GetPage()->GetFocusController().FocusedFrame();
   }
 
   blink::WebInputEventResult Send(const blink::WebInputEvent& event) {
@@ -1156,6 +1173,19 @@ EMSCRIPTEN_KEEPALIVE void manganese_collect_garbage() {
 
 EMSCRIPTEN_KEEPALIVE const char* manganese_keyboard() {
   return Engine::Get().Keyboard();
+}
+
+EMSCRIPTEN_KEEPALIVE const char* manganese_autofill_kind() {
+  return Engine::Get().Autofill();
+}
+
+EMSCRIPTEN_KEEPALIVE void manganese_autofill(const char* token,
+                                             const char* value) {
+  manganese::AddAutofillValue(token, value);
+}
+
+EMSCRIPTEN_KEEPALIVE void manganese_autofill_commit() {
+  Engine::Get().CommitAutofill();
 }
 
 EMSCRIPTEN_KEEPALIVE void manganese_show_focus() {

@@ -14,6 +14,7 @@ import { HttpClient } from './http.js';
 import { loadCookies, saveCookies } from './cookie-jar.js';
 import { webSocketHost } from './websocket.js';
 import { mediaCommands, mediaHost, startMedia } from './media-worker.js';
+import { createIndexedDb } from './indexed-db.js';
 
 Error.stackTraceLimit = 40;  // The engine's calls nest deeply.
 
@@ -113,8 +114,22 @@ function respond(id, status, url, headers, length) {
   schedule(0);
 }
 
+// The pages' databases. Its events are the engine's to free.
+const idb = createIndexedDb((data) => {
+  const pointer = engine._malloc(data.length);
+  if (!pointer) {
+    host.console(3, 'indexedDB: out of memory');
+    return;
+  }
+  engine.HEAPU8.set(data, pointer >>> 0);
+  engine._manganese_idb_event(pointer, data.length);
+  idleTicks = 0;
+  schedule(0);
+});
+
 const host = {
   ...mediaHost,
+  indexedDb(data) { idb.message(data); },
   async fetch(id, url, method, headers, body) {
     const controller = new AbortController();
     const { signal } = controller;
@@ -275,13 +290,15 @@ function addCosts(engineCost, gpuCost) {
     patience = 2;
   }
 }
-// Which on-screen keyboard the engine wants. See keyboard.js.
-let keyboard = 'none';
+// Which on-screen keyboard the engine wants, and what its focused field is for
+// (an autocomplete token). See keyboard.js and autofill.js.
+let keyboard = 'none ';
 function reportKeyboard(tapped) {
-  const mode = engine.UTF8ToString(engine._manganese_keyboard());
-  if (mode === keyboard && !tapped) return;
-  keyboard = mode;
-  postMessage({ type: 'keyboard', mode, tapped });
+  const mode = engine.UTF8ToString(engine._manganese_keyboard() >>> 0);
+  const kind = engine.UTF8ToString(engine._manganese_autofill_kind() >>> 0);
+  if (`${mode} ${kind}` === keyboard && !tapped) return;
+  keyboard = `${mode} ${kind}`;
+  postMessage({ type: 'keyboard', mode, kind, tapped });
 }
 
 let idleTicks = 0;
@@ -502,6 +519,15 @@ const commands = {
     engine._manganese_pinch(x, y, dx, dy, factor);
   },
   showFocus() { engine._manganese_show_focus(); },
+  // What the host browser's AutoFill put into the page's fields for it: pairs of
+  // autocomplete token and value, some of them passwords.
+  autofill({ values }) {
+    for (const [token, value] of values) {
+      withString(token, (t) => withString(value, (v) =>
+          engine._manganese_autofill(t, v)));
+    }
+    engine._manganese_autofill_commit();
+  },
   execute({ script }) {
     withString(script, (p) => engine._manganese_execute(p));
   },
@@ -511,6 +537,19 @@ const clipboard = clipboardWorker(
     { engine: () => engine, withString, withBytes, withFile });
 Object.assign(host, clipboard.host);
 Object.assign(commands, clipboard.commands);
+
+// Tells the page what went wrong, with what there is to go by. `dead` if the
+// engine cannot go on: its own code stopped in the middle of something.
+function crash(error, doing) {
+  const dead = error instanceof WebAssembly.RuntimeError ||
+      error instanceof RangeError || !started;
+  let memory = null;
+  try {
+    memory = engine.HEAPU8.length >> 20;
+  } catch {}
+  postMessage({ type: 'crash', dead, doing, memory,
+                text: `${error?.name}: ${error?.message}\n${error?.stack}` });
+}
 
 self.onmessage = async ({ data }) => {
   if (data.type === 'gpu') return receive(data);
@@ -527,7 +566,8 @@ self.onmessage = async ({ data }) => {
       answering = true;
     } else {
       sendMove();  // Keeps the order.
-      answering ||= data.type === 'mouse' || data.type === 'key';
+      answering ||= data.type === 'mouse' || data.type === 'key' ||
+          data.type === 'autofill';
       await commands[data.type](data);
       if (data.type === 'mouse' && data.kind === 1) reportKeyboard(true);
     }
@@ -536,12 +576,12 @@ self.onmessage = async ({ data }) => {
       schedule(0);
     }
   } catch (error) {
-    postMessage({ type: 'crash', text: `${error.message}\n${error.stack}` });
+    crash(error, data.type);
   }
 };
 self.addEventListener('error', (event) => {
-  postMessage({ type: 'crash', text: `${event.message}\n${event.error?.stack}` });
+  crash(event.error ?? new Error(event.message), 'script');
 });
 self.addEventListener('unhandledrejection', ({ reason }) => {
-  postMessage({ type: 'crash', text: `${reason?.message}\n${reason?.stack}` });
+  crash(reason, 'promise');
 });

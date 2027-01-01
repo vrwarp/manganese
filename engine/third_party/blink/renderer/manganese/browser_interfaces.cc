@@ -43,6 +43,7 @@
 #include "third_party/blink/renderer/manganese/cookies.h"
 #include "third_party/blink/renderer/manganese/downloads.h"
 #include "third_party/blink/renderer/manganese/file_chooser.h"
+#include "third_party/blink/renderer/manganese/indexed_db.h"
 #include "third_party/blink/renderer/manganese/websocket.h"
 #include "third_party/blink/renderer/platform/storage/blink_storage_key.h"
 #include "third_party/blink/renderer/platform/weborigin/security_origin.h"
@@ -369,6 +370,8 @@ void ProvideStorageAreas(blink::WebLocalFrame* frame) {
   if (!window || window->GetSecurityOrigin()->IsOpaque()) {
     return;
   }
+
+  ProvideIndexedDb(window, MainTaskRunner());
 
   // A third-party context gets an area of its own, as in a browser.
   std::string name = window->GetSecurityOrigin()->ToString().Utf8();

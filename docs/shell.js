@@ -7,8 +7,10 @@ import { openDevice } from './gpu-device.js';
 import { servePage } from './gpu-remote.js';
 import { createHome } from './home.js';
 import { keepUpdated } from './updates.js';
+import { createFields } from './autofill.js';
 import { createKeyboard } from './keyboard.js';
 import { createSettings } from './settings.js';
+import { createCrashReport } from './crash.js';
 import { appleHost, createClipboard } from './clipboard.js';
 import { createMenu } from './menu.js';
 import * as media from './media.js';
@@ -43,7 +45,13 @@ const worker = new Worker('engine-worker.js', { type: 'module' });
 // Through the clipboard, which keeps input behind a paste it is gathering.
 const send = (type, values = {}) => clipboard.send({ type, ...values });
 const status = (text) => { $('status').textContent = text; };
-const keyboard = createKeyboard({ keys, view: $('view'), send });
+// `keys`, and the fields for this browser's AutoFill.
+const typing = $('fields');
+const fields = createFields({
+  container: typing, keys,
+  fill: (values) => send('autofill', { values }),
+});
+const keyboard = createKeyboard({ keys, fields, view: $('view'), send });
 const home = createHome({
   element: $('home'),
   open(url) {
@@ -228,11 +236,22 @@ function showFrames() {
 
 const focusPage = keyboard.focus;
 const clipboard = createClipboard(
-    { worker, keys, prompts: document.querySelector('.prompts'), focusPage });
+    { worker, keys: typing, prompts: document.querySelector('.prompts'),
+      focusPage });
 const menu = createMenu({
   view: $('view'), getScale: () => scale, clipboard, navigate, step, focusPage,
   reload: () => $('reload').onclick(),
   canGo: (by) => (by < 0 ? going.back : going.forward),
+});
+
+const crashReport = createCrashReport({
+  view: $('view'),
+  about: () => ({ page: shown, scale, size: viewSize(),
+                  version: $('version').textContent }),
+  reload() {
+    if (shown) sessionStorage.setItem(RESUME, shown);
+    location.reload();
+  },
 });
 
 const handlers = {
@@ -285,9 +304,13 @@ const handlers = {
   },
   frame: countFrame,
   console({ level, text }) {
+    crashReport.note(level, text);
     (level >= 3 ? console.error : level === 2 ? console.warn : console.log)(text);
   },
-  crash({ text }) { status('Crashed'); console.error(text); },
+  crash(data) {
+    if (data.dead !== false) status('Crashed');
+    crashReport.show(data);
+  },
 };
 worker.onmessage = ({ data }) => handlers[data.type]?.(data);
 worker.onerror = (event) =>
@@ -480,12 +503,13 @@ canvas.addEventListener('contextmenu', (e) => {
     send('mouse', { kind, ...p, button: 2, clicks: 1, modifiers: modifiers(e) });
   }
 });
-keys.addEventListener('contextmenu', (e) => e.preventDefault());
+typing.addEventListener('contextmenu', (e) => e.preventDefault());
 // Else this browser would take the focus from `keys`, after a tap too.
 canvas.addEventListener('mousedown', (e) => e.preventDefault());
 
-keys.addEventListener('keydown', (e) => {
+typing.addEventListener('keydown', (e) => {
   if (e.isComposing) return;
+  fields.flush();
   if (clipboard.keydown(e, modifiers(e))) return;
   if (e.metaKey) return;
   if (e.key === 'Enter' || e.key === ' ') clipboard.activated();
@@ -495,19 +519,21 @@ keys.addEventListener('keydown', (e) => {
   if (text) send('key', { kind: 1, ...common, text });
   if (e.key !== 'Unidentified') e.preventDefault();
 });
-keys.addEventListener('keyup', (e) => {
+typing.addEventListener('keyup', (e) => {
   send('key', { kind: 2, key: e.key, code: e.code, keyCode: e.keyCode, modifiers: modifiers(e), text: '' });
 });
 // Software keyboards and input methods report text, not keys.
-function sendText() {
-  for (const character of keys.value) {
+function sendText({ target }) {
+  for (const character of target.value) {
     send('key', { kind: 1, key: character, code: '', keyCode: 0, modifiers: 0, text: character });
   }
-  keys.value = '';
+  target.value = '';
 }
-keys.addEventListener('input', (e) => { if (!e.isComposing) sendText(); });
+typing.addEventListener('input', (e) => {
+  if (!e.isComposing && !fields.filled(e)) sendText(e);
+});
 // Not every browser sends an input event after composing ends.
-keys.addEventListener('compositionend', sendText);
+typing.addEventListener('compositionend', sendText);
 
 // Dragging files, text and links in from outside. The engine answers each
 // dragover with what a drop would do, which this page's next one shows. While
@@ -596,9 +622,10 @@ async function readDrop(transfer) {
   return items;
 }
 
-const overPage = (e) => e === canvas || e === keys;
+const overPage = (e) => e === canvas || fields.contains(e);
 // This page's own text fields take dragged text as usual.
 const ownTextDrag = (e) => e.target instanceof HTMLInputElement &&
+    !fields.contains(e.target) &&
     !e.dataTransfer.types.includes('Files');
 
 // Everywhere in this page: a file dropped beside the site's page must not make
@@ -660,6 +687,9 @@ if (!first) openHome();
 const siteStorage = Object.fromEntries(Object.entries(localStorage)
     .filter(([key]) => key.startsWith(STORAGE))
     .map(([key, value]) => [key.slice(STORAGE.length), value]));
+
+// Ask this browser not to clear what sites store here when it runs low on space.
+navigator.storage?.persist?.().catch(() => {});
 
 const relay = await settings.findRelay();
 const { width, height } = viewSize();

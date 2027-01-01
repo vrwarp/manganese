@@ -12,6 +12,7 @@
 <link rel="stylesheet" href="shell.css">
 <link rel="stylesheet" href="home.css">
 <link rel="stylesheet" href="settings.css">
+<link rel="stylesheet" href="crash.css">
 <script type="module" src="window.js"></script>
 <link rel="stylesheet" href="menu.css">
 </head>
@@ -27,7 +28,9 @@
 </header>
 <main id="view">
   <canvas id="page"></canvas>
-  <textarea id="keys" aria-label="Page input" autocapitalize="off" autocorrect="off" spellcheck="false" inputmode="none"></textarea>
+  <div id="fields">
+    <textarea id="keys" aria-label="Page input" autocapitalize="off" autocorrect="off" spellcheck="false" inputmode="none"></textarea>
+  </div>
   <section id="home" aria-label="Start page" hidden></section>
   <section id="welcome" aria-labelledby="welcome-title" hidden>
     <h1 id="welcome-title">How should manganese connect?</h1>
