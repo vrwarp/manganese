@@ -7,9 +7,11 @@ declare_args() {
 }
 
 group("manganese") {
-  deps = [ ":d8" ]
+  # V8's own shell is for trying V8 alone, so the engine's build leaves it out.
   if (manganese_blink) {
-    deps += [ ":blink" ]
+    deps = [ ":blink" ]
+  } else {
+    deps = [ ":d8" ]
   }
 }
 
