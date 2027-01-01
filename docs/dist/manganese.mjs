@@ -5263,7 +5263,7 @@ var stringToUTF8Array = (str, heap, outIdx, maxBytesToWrite) => {
   
       // Only cache full string reads (when maxBytesToRead is omitted).
       // We use `== null` here since its shorter than `=== undefined`
-      var useCache = maxBytesToRead == null && ptr >= 1024 && ptr < 21564528;
+      var useCache = maxBytesToRead == null && ptr >= 1024 && ptr < 21564592;
       if (useCache) {
         var rtn = UTF8ToString_cache[ptr];
         if (rtn != null) {
@@ -10578,6 +10578,7 @@ function manganese_js_media_upload(player,texture) { const host = Module["host"]
 var _free,
   _malloc,
   _manganese_storage_clear,
+  _manganese_timing_switch,
   _manganese_clipboard_begin,
   _manganese_clipboard_set,
   _manganese_clipboard_file,
@@ -10648,6 +10649,7 @@ var _free,
   _manganese_close_tab,
   _manganese_leave,
   _manganese_page_drag_cancel,
+  _manganese_timing,
   _manganese_touch_configure,
   _manganese_touch,
   _manganese_websocket_open,
@@ -11256,6 +11258,7 @@ function assignWasmExports(wasmExports) {
   _free = Module['_free'] = wasmExports['free'];
   _malloc = Module['_malloc'] = wasmExports['malloc'];
   _manganese_storage_clear = Module['_manganese_storage_clear'] = wasmExports['manganese_storage_clear'];
+  _manganese_timing_switch = Module['_manganese_timing_switch'] = wasmExports['manganese_timing_switch'];
   _manganese_clipboard_begin = Module['_manganese_clipboard_begin'] = wasmExports['manganese_clipboard_begin'];
   _manganese_clipboard_set = Module['_manganese_clipboard_set'] = wasmExports['manganese_clipboard_set'];
   _manganese_clipboard_file = Module['_manganese_clipboard_file'] = wasmExports['manganese_clipboard_file'];
@@ -11326,6 +11329,7 @@ function assignWasmExports(wasmExports) {
   _manganese_close_tab = Module['_manganese_close_tab'] = wasmExports['manganese_close_tab'];
   _manganese_leave = Module['_manganese_leave'] = wasmExports['manganese_leave'];
   _manganese_page_drag_cancel = Module['_manganese_page_drag_cancel'] = wasmExports['manganese_page_drag_cancel'];
+  _manganese_timing = Module['_manganese_timing'] = wasmExports['manganese_timing'];
   _manganese_touch_configure = Module['_manganese_touch_configure'] = wasmExports['manganese_touch_configure'];
   _manganese_touch = Module['_manganese_touch'] = wasmExports['manganese_touch'];
   _manganese_websocket_open = Module['_manganese_websocket_open'] = wasmExports['manganese_websocket_open'];

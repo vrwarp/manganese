@@ -22,6 +22,7 @@ import { createSiteSettings } from './site-settings.js';
 import { createDevTools } from './devtools.js';
 import { createPopups } from './popups.js';
 import { addIcon } from './favicons.js';
+import { createTiming } from './timing.js';
 import { ask, askFor } from './dialog.js';
 import { createFullscreen } from './fullscreen.js';
 import { TOUCH, createTouch, isTouch, touchScreen } from './touch.js';
@@ -485,6 +486,7 @@ const handlers = {
   },
   askPermission: (data) => permissions.ask(data),
   icon: addIcon,
+  timing: (data) => timing.show(data),
   devtools: ({ message }) => devtools.message(message),
   cookies({ id, cookies }) {
     cookieAsks.get(id)(cookies);
@@ -606,6 +608,19 @@ const siteSettings = createSiteSettings({
   },
 });
 $('sites').onclick = () => siteSettings.open();
+const timing = createTiming({
+  send, focusPage, prompts: document.querySelector('.prompts'),
+  about() {
+    const { width, height } = viewSize();
+    return `manganese: ${$('version').textContent}. View: ${width}x${height} at ` +
+        `${scale}. Compositor: ${compositor ? 'on' : 'off'}\n` +
+        `Browser: ${navigator.userAgent}`;
+  },
+});
+$('timing-start').onclick = () => {
+  $('settings').close();
+  if (ready) timing.start();
+};
 $('devtools-open').onclick = () => {
   $('settings').close();
   if (ready) devtools.open();
