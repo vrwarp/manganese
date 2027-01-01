@@ -51,7 +51,7 @@ const freePort = async () => {
 // One run of the app. `pages` maps paths to HTML, or to [type, body]; the page
 // at / is opened. Pages say things with console.log('T ...').
 class App {
-  static async open(name, pages, { hash = '', flags = [], context = {} } = {}) {
+  static async open(name, pages, { hash = '', flags = [], context = {}, init } = {}) {
     const app = new App();
     app.name = name;
     app.said = [];
@@ -77,6 +77,7 @@ class App {
       '--use-angle=swiftshader', ...flags] });
     const page = app.page = await (await app.browser.newContext(
         { viewport: { width: 1024, height: 768 }, ...context })).newPage();
+    if (init) await page.addInitScript(init);
     page.on('pageerror', (error) => app.problems.push(error.message));
     page.on('console', (message) => {
       const text = message.text();
@@ -334,6 +335,104 @@ const checks = {
   },
 
   // img.decode(), which the compositor does apart from drawing.
+  // A second window has tabs of its own, and leaves those of the first alone.
+  async windows(name) {
+    const app = await App.open(name, { '/': `<title>first</title>${READY}` });
+    const tabs = (page) => page.locator('#strip [role=tab]').count();
+    await app.page.keyboard.press('Control+t');
+    await app.until('a second tab', async () => await tabs(app.page) === 2);
+    const opens = app.page.context().waitForEvent('page');
+    await app.page.keyboard.press('Control+n');
+    const second = await opens;
+    await second.waitForFunction(() =>
+        /ms|Ready/.test(document.getElementById('status').textContent), null,
+        { timeout: 20000 });
+    const saved = () => app.page.evaluate(() => JSON.stringify(localStorage));
+    await app.rest(1500);
+    const before = await saved();
+    await second.keyboard.press('Control+t');
+    await app.until('two tabs in the second', async () => await tabs(second) === 2);
+    await app.rest(1500);
+    equal(await saved(), before, 'what the first window keeps');
+    equal(await tabs(app.page), 2, 'tabs of the first');
+    await second.keyboard.press('Control+w');
+    await app.until('one tab in the second', async () => await tabs(second) === 1);
+    const closes = second.waitForEvent('close', { timeout: 5000 });
+    await second.keyboard.press('Control+w').catch(() => {});  // It is gone then.
+    await closes;
+    return app;
+  },
+  // A file input: at once, as in WebKit too; next to the click when the page is
+  // late with it; and not at all when the user clicks elsewhere.
+  async files(name) {
+    const app = await App.open(name, { '/': `<body style="margin:0">
+      <input id=f type=file hidden><button id=a ${BUTTON}>now</button>
+      <button id=b ${BUTTON}>later</button>${READY}<script>
+      a.onclick = () => f.click();
+      b.onclick = () => setTimeout(() => f.click(), 1500);
+      f.onchange = () => console.log('T got ' + f.files[0].name);
+      f.oncancel = () => console.log('T canceled');</script>` },
+      { init: () => Object.defineProperty(Navigator.prototype, 'vendor',
+                                          { get: () => 'Apple Computer, Inc.' }) });
+    const file = { name: 'a.txt', mimeType: 'text/plain', buffer: Buffer.from('a') };
+    const opens = () => app.page.waitForEvent('filechooser', { timeout: 4000 });
+    const button = app.page.locator('#choose');
+    let chooser = opens();
+    await app.click(100, 30);
+    await (await chooser).setFiles(file);
+    await app.hears('got a.txt');
+    equal(await button.isVisible(), false, 'button');
+    await app.click(100, 90);
+    await button.waitFor({ timeout: 4000 });
+    const page = await app.page.locator('#page').boundingBox();
+    const box = await button.boundingBox();
+    if (Math.abs(box.x + box.width / 2 - page.x - 100) > 40 ||
+        Math.abs(box.y - page.y - 90) > 50) {
+      throw new Error(`the button is at ${JSON.stringify(box)}`);
+    }
+    if (options.shots) {
+      await app.page.screenshot({ path: path.join(options.shots, 'files-button.png') });
+    }
+    await app.click(500, 300);  // Elsewhere.
+    await app.hears('canceled');
+    await app.click(100, 90);
+    await button.waitFor({ timeout: 4000 });
+    chooser = opens();
+    await button.click();
+    await (await chooser).setFiles({ ...file, name: 'b.txt' });
+    await app.hears('got b.txt');
+    return app;
+  },
+  async cursor(name) {
+    const dot = '<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20">' +
+        '<rect width="20" height="20" fill="red"/></svg>';
+    const box = (style) => `<div style="height:50px;cursor:${style}"></div>`;
+    const app = await App.open(name, { '/': `<body style="margin:0">
+      <a href=/ style="display:block;height:50px">link</a>${box('col-resize')}
+      <div style="height:50px"><span style="font:40px serif">words</span></div>
+      ${box(`url(data:image/svg+xml,${encodeURIComponent(dot)}) 5 6, auto`)}
+      ${box('none')}${box('default')}${READY}` });
+    const { x, y } = await app.page.locator('#page').boundingBox();
+    const shows = async (row, wanted) => {
+      await app.page.mouse.move(x + 30, y + row * 50 + 25, { steps: 3 });
+      let now;
+      await app.until(`cursor ${wanted} but ${now}`, async () => {
+        now = await app.page.locator('#page').evaluate(
+            (element) => getComputedStyle(element).cursor);
+        return wanted.test(now);
+      }, 4000);
+    };
+    await shows(0, /^pointer$/);
+    await shows(1, /^col-resize$/);
+    await shows(2, /^text$/);
+    await shows(3, /^url\("data:image\/png.*\) 5 6, auto$/);
+    await shows(4, /^none$/);
+    await shows(5, /^default$/);
+    await shows(0, /^pointer$/);
+    await app.button('New tab').first().click();
+    await shows(5, /^default$/);
+    return app;
+  },
   // Layout makes garbage that only a collection between tasks can free. Others
   // must not be tried for it: there were 15 and more for each layout here.
   async collect(name) {
