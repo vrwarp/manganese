@@ -1,0 +1,220 @@
+# Design: V8's ARM code as WebAssembly
+
+Status, 2027-01-01: proposed. Nothing of it is built. It answers
+"JavaScript engine brief.md", and waits for a run of `shell/jit-bench.html` on the
+iPad and for the user's word.
+
+## In short
+
+Translate the ARM code that V8 makes into WebAssembly, and leave the rest of V8 as
+it is. First V8's built-in functions, when manganese is built; then the code that
+V8's compilers make, in the browser. The simulator stays for everything that is not
+translated, and can take over at any instruction.
+
+| | Share of simulated instructions | Expected score on the iPad, from 1.65 |
+| --- | --- | --- |
+| Stage 1: built-in functions | 69% | 2.3 to 2.6 |
+| Stage 2: compiled code as well | nearly all | 2.6 to 3.4 |
+
+**A score of 3 needs both stages.** Stage 1 alone cannot reach it: if the built-in
+functions took no time at all, the score would be 2.9.
+
+## What was measured
+
+On x86 in Chromium, with software drawing, at commit b4041fa. Speedometer 3.1, one
+iteration, 0.97 on an otherwise idle machine. The counts are one sample of every
+1009 simulated instructions, and repeat to within 0.3%.
+
+An iteration is 4.0 thousand million ARM instructions:
+
+| Share | |
+| --- | --- |
+| 38% | Built-in functions: inline caches |
+| 19% | Built-in functions: others |
+| 8% | Built-in functions: assembly, such as calls and entries to C++ |
+| 4% | Built-in functions: bytecode handlers |
+| 14% | Maglev's code |
+| 7% | Sparkplug's code |
+| 7% | TurboFan's code |
+| 2% | Regular expressions |
+
+- **The built-in functions are concentrated.** 50 pieces of code, among them each
+  compiler's as one, have 85% of all instructions, and 200 have 98%. There are
+  2207 built-in functions.
+- **Pages' functions are not.** With what they call, the first 10 have 21%, the
+  first 200 have 67% and the first 1000 have 88%, of 10,300.
+- Between one call or return and the next there are 41 instructions, which is
+  plenty to pay for loading and storing registers.
+- 1.5% of the instructions take the simulator's slow path.
+- The built-in functions are 2.2 MB of ARM code with 135,000 basic blocks. Some 80
+  mnemonics make up 99.9% of it.
+
+V8's compilers, each by leaving some out, in a build that counts, which is slower:
+
+| | Score | Instructions |
+| --- | --- | --- |
+| All of them, twice | 0.80, 0.77 | 4.0 thousand million |
+| Without TurboFan | 0.81 | 4.1 |
+| Without TurboFan and Maglev | 0.52 | 9.7 |
+| All, and Sparkplug from the first call | 0.81 | 3.8 |
+
+**Maglev is worth a great deal and TurboFan nothing**, on Speedometer and with one
+iteration. So stage 2 can begin without TurboFan, which is one compiler fewer to get
+right. Other pages may differ; that is to be measured before it is left out.
+
+A CPU profile of the same gives the simulator 57% and garbage collection 19%, where
+the brief's has 63% and 8%. The simulator took some 5 ns for an instruction there,
+with the profiler's own cost, against 3 in the small loops below.
+
+The same few instructions, simulated and as WebAssembly (`jit-bench.html`, in
+Chromium; **Safari's numbers are still missing**, and decide the points below that
+are marked with *):
+
+| | ns per ARM instruction |
+| --- | --- |
+| Simulated | 3.1 to 3.4 |
+| A loop, registers in locals, in globals or in memory | 0.4 |
+| Calls that nest, within and between modules | 0.3 to 0.5 |
+| Tail calls, within and between modules | 0.5 and 1.7 |
+| Back to a loop that calls the next function | 2.5 |
+
+A module of one function of 1 KB takes 57 us to make, one of a hundred takes 3 us
+for each. A function of 2048 blocks runs as fast as one of four.
+
+### What that rules out
+
+- **A compiler from bytecode, as the first step.** Bytecode handlers are 4%. Code
+  made from bytecode would call the same inline caches, in the simulator.
+- **A way to call that leaves the WebAssembly stack empty**, by tail calls or by
+  going back to a loop. It loses most of the gain between modules.*
+- **One module per function.***
+
+## How it works
+
+**The state stays where it is.** Registers, flags and the stack of the simulated
+machine are in linear memory today. Translated code loads the registers it uses into
+locals, and stores those it changed before it calls or returns. So V8's stack walks,
+garbage collector, exceptions, deoptimizer and debugger see what they see now, and
+no pointer is hidden in a local across a call.
+
+**A function in, an address out.** Each translated function returns the address at
+which the simulated machine goes on. A call stores the return address as ARM does,
+calls the translation, and compares what it returns:
+
+- It is the return address, as nearly always: go on.
+- It is another, and the stack pointer shows that this frame is still there: a tail
+  call. Run that, translated or simulated, and compare again.
+- It is another, and the frame is gone: an exception or a deoptimization. Return
+  the address to the caller, which does the same.
+
+V8 deoptimizes a function that is waiting for a call by replacing its return address
+on the stack, so the comparison finds that too.
+
+**Calls nest, up to a limit.** That uses the browser's stack, of which an iPad has
+little. Translated calls count in `manganese_stack_level`. At the limit, all of them
+return to the simulator's loop, which goes on with an empty stack. Nothing is
+suspended for it, and since V8 checks the simulated stack as before, a runaway
+recursion stays a `RangeError`.
+
+**The simulator can take over anywhere.** An instruction or jump that the translator
+does not know ends the translation there with its address.
+
+**Switching it off** empties the map from addresses to translations. It is a
+setting, off until the checks pass with it on.
+
+### Stage 1: built-in functions
+
+They never change after the build. A build step reads them from `embedded.S`, writes
+C++ with one function for each and a local variable for each register, and clang
+compiles that into the engine. Clang then arranges the jumps, drops flags nobody
+reads, and optimizes, which matters in Safari, whose first compiler does little of
+that. Nothing is made in the browser.
+
+The simulator looks up the target of each call and return among them.
+
+First the 20 that run most, then, if the iPad confirms it, those that matter across
+several sites, not only in Speedometer. All of them might add 4 to 6 MB before
+compression; a few hundred, well under 1 MB. These are guesses.
+
+### Stage 2: compiled code
+
+The same translator in the engine, writing WebAssembly itself, as clang is not
+there.
+
+- **What:** code that the simulator has entered or looped in often enough. The
+  count is kept by piece of code. The threshold comes from the iPad.*
+- **When:** in batches, between tasks or once enough has gathered.* Instances share
+  the engine's memory and table.
+- **Change:** `FlushICache()` is called for all code that V8 writes, moves or
+  patches. It drops the translations there. A function that is running checks after
+  each call whether it has been dropped, and if so returns its address to the
+  simulator.
+- **Release:** translations go when their code is collected, or when there are too
+  many; the table's places are used again.
+
+V8's thresholds for its own compilers are then set again by measurement.
+
+## Alternatives
+
+- **A WebAssembly back end for Turboshaft.** Better code, as it would know types and
+  need no flags. But hand-written assembly is not covered, every built-in function
+  would need two forms while the simulator remains, and it is some ten thousand
+  lines. It can replace stage 1's translator later, function by function, with the
+  same way to call.
+- **Smaller things.** `Redirection::Get()` searches a list at each use and takes
+  1.8% of the Worker's time here; a map mends that. Garbage collection took 19%
+  here, and `main` has stopped needless collections since. Both are worth having,
+  and neither comes near 3.
+
+## What it should gain
+
+From the brief's profile, in which the simulator has 63% of the time, and taking
+each instruction to cost the same:
+
+| | Built-in functions | Compiled code | Score |
+| --- | --- | --- | --- |
+| Stage 1, three times as fast | 3x | 1x | 2.3 |
+| Stage 1, five times | 5x | 1x | 2.5 |
+| Stage 1, without limit | | 1x | 2.9 |
+| Stage 2, three times, 5% for translating | 3x | 3x | 2.6 |
+| Stage 2, five times, 5% for translating | 5x | 5x | 3.0 |
+| Stage 2, eight times, 3% for translating | 8x | 8x | 3.4 |
+
+So **3 is within reach but without much to spare**: it takes about five times the
+speed in practice. The loops above reach eight, but are kinder than real code.
+
+### How we would notice being wrong
+
+| Assumption | Seen by | If it is wrong |
+| --- | --- | --- |
+| Safari runs such code at least 5 times as fast as the simulator | `jit-bench.html` | Stop, and reconsider |
+| Nested calls are cheap in Safari, and enough of them fit | the same | Inline small built-in functions |
+| The 20 hottest gain at least 3 times | their own counts and times, after the first week's work | Stop before the rest |
+| Safari optimizes the large ones | time by function on the iPad | Split them |
+| New code gets fast soon enough | the curve in `jit-bench.html` | Higher threshold; less from stage 2 |
+| The memory for compiled code suffices | Speedometer with ten iterations | Fewer translations |
+
+## Checking
+
+- **Each instruction against the simulator:** random registers, flags and operands,
+  the same result from both.
+- **Whole functions against it:** a build that runs a translated leaf function twice,
+  from a copy of the state, and compares registers and stack.
+- V8's `mjsunit` in `d8`, on and off, with the same failures. `d8` has yet to be
+  built for this.
+- All of AGENTS.md's checks on and off, also with `#stack=40`, and Speedometer.
+
+## Where each decision comes from
+
+| Decision | From |
+| --- | --- |
+| Translate ARM code rather than bytecode | The counts above |
+| State in linear memory | `simulator-arm.h`; `docs/runtime/stack-walking.md` of V8 |
+| Comparing the returned address | `deoptimizer.cc`, which replaces it on the stack; `isolate.cc` for exceptions |
+| `FlushICache()` as the one place for changes | its callers in `src/` |
+| Calls that nest | `jit-bench.html`, in Chromium |
+| A limit by `manganese_stack_level` | `v8/include/manganese-stack.h` |
+| C++ as the form of stage 1 | The built-in functions are fixed at the build |
+
+None of it comes from v8-wasm or orivon. The files that the brief excludes were not
+opened, and neither project was looked up.

@@ -11,8 +11,8 @@
 //   --iterations N    default 1
 //   --suites A,B      only these
 //   --hash TEXT       more for the address, such as stack=40&compositor=1
-//   --dist DIR        another build than dist/
-//   --v8-flags TEXT   for a build that reads globalThis.manganeseV8Flags
+//   --dist DIR        another build than dist/, on the disk of /tmp
+//   --v8-flags=TEXT   for a build that reads globalThis.manganeseV8Flags
 //   --counts FILE     what globalThis.simProfile() of the Worker returns, in a
 //                     build that has it
 //   --native          in Chromium itself, without the engine
@@ -24,10 +24,11 @@
 // The times of a software GPU and a busy machine are only good for comparing.
 
 import { spawn } from 'node:child_process';
-import { createReadStream, existsSync, readFileSync, statSync, writeFileSync }
-  from 'node:fs';
+import { cpSync, createReadStream, existsSync, linkSync, mkdtempSync, readFileSync,
+  rmSync, statSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
@@ -112,7 +113,22 @@ await new Promise((resolve) => spare.close(resolve));
 const env = { ...process.env, HOST: '127.0.0.1', PORT: String(port),
               ALLOW_PRIVATE: '1' };
 delete env.NODE_USE_ENV_PROXY;
-const relay = spawn('node', [path.join(ROOT, 'relay/relay.mjs')],
+// The relay serves what is beside it: another build gets a tree of its own.
+let root = ROOT;
+if (options.dist || options['v8-flags']) {
+  root = mkdtempSync(path.join(tmpdir(), 'speedometer-'));
+  cpSync(path.join(ROOT, 'relay'), path.join(root, 'relay'), { recursive: true });
+  cpSync(path.join(ROOT, 'shell'), path.join(root, 'shell'), { recursive: true });
+  cpSync(path.join(ROOT, 'dist'), path.join(root, 'dist'), { recursive: true,
+    filter: (file) => !/manganese\.(mjs|wasm)$/.test(file) });
+  for (const file of ['manganese.mjs', 'manganese.wasm']) {
+    linkSync(path.join(options.dist ?? path.join(ROOT, 'dist'), file), path.join(root, 'dist', file));
+  }
+  const worker = path.join(root, 'shell/engine-worker.js');
+  writeFileSync(worker, `globalThis.manganeseV8Flags = ` +
+      `${JSON.stringify(options['v8-flags'] ?? '')};${readFileSync(worker, 'utf8')}`);
+}
+const relay = spawn('node', [path.join(root, 'relay/relay.mjs')],
                     { env, stdio: 'ignore' });
 await new Promise((resolve) => setTimeout(resolve, 700));
 const browser = await playwright.chromium.launch({ args: [
@@ -124,22 +140,6 @@ const STALLED = 40000;
 async function run() {
   const page = await (await browser.newContext(
       { viewport: { width: 1024, height: 860 } })).newPage();
-  if (options.dist) {
-    await page.route('**/dist/*', async (route) => {
-      const file = path.join(options.dist,
-                             path.basename(new URL(route.request().url()).pathname));
-      if (!existsSync(file)) return route.continue();
-      await route.fulfill({ path: file, contentType:
-          TYPES[path.extname(file).slice(1)] ?? 'application/octet-stream' });
-    });
-  }
-  if (options['v8-flags']) {
-    await page.route('**/engine-worker.js*', async (route) => {
-      const response = await route.fetch();
-      await route.fulfill({ response, body: 'globalThis.manganeseV8Flags = ' +
-          `${JSON.stringify(options['v8-flags'])};\n${await response.text()}` });
-    });
-  }
   const errors = [];
   const begun = Date.now();
   let lively = begun;
@@ -232,6 +232,7 @@ try {
   relay.kill();
   site.close();
   site.closeAllConnections();
+  if (root !== ROOT) rmSync(root, { recursive: true });
 }
 if (options.json) writeFileSync(options.json, JSON.stringify(values, null, 1));
 for (const [name, ms] of Object.entries(values.tests ?? {})
