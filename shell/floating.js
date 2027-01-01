@@ -34,49 +34,93 @@ export function dragBy(element, begin) {
   });
 }
 
-// `label()` names what is in it, and `icon` is the bubble's element. `place` is
-// where it was last, from place().
-export function createFloating({ panel, bar, label, icon, size, place, changed }) {
-  let on = false;
-  let small = false;
-  const at = { x: null, y: null, width: size.width, height: size.height,
-               bubbleX: null, bubbleY: null, ...place };
+const headerEnd = () => document.querySelector('header').offsetHeight + EDGE;
 
-  const corner = document.createElement('div');
-  corner.className = 'floating-corner';
-  corner.hidden = true;
-  panel.append(corner);
+// What a window leaves when it is put away. `at` is {x, y}, where it was last,
+// and is kept current. `open` is called when it is tapped.
+export function createBubble({ label, icon, at, open, changed = () => {} }) {
   const bubble = document.createElement('button');
   bubble.type = 'button';
   bubble.className = 'bubble';
   bubble.hidden = true;
   bubble.append(icon);
   document.body.append(bubble);
+  function lay() {
+    at.x = clamp(at.x ?? innerWidth, EDGE, innerWidth - BUBBLE - EDGE);
+    at.y = clamp(at.y ?? innerHeight - 3 * BUBBLE, headerEnd(),
+                 innerHeight - BUBBLE - EDGE);
+    Object.assign(bubble.style, { left: `${at.x}px`, top: `${at.y}px` });
+  }
+  dragBy(bubble, () => {
+    const { x, y } = at;
+    return {
+      move(dx, dy) { at.x = x + dx; at.y = y + dy; lay(); },
+      end(moved) {
+        if (!moved) {
+          open();
+          return;
+        }
+        // To the nearer side, out of the way.
+        at.x = at.x + BUBBLE / 2 < innerWidth / 2 ? 0 : innerWidth;
+        lay();
+        changed();
+      },
+    };
+  });
+  // By keyboard, or VoiceOver.
+  bubble.addEventListener('click', (e) => { if (!e.detail) open(); });
+  addEventListener('resize', lay);
+  return {
+    setIcon(made) { bubble.replaceChildren(made); },
+    show(on) {
+      bubble.hidden = !on;
+      bubble.setAttribute('aria-label', `Open ${label()}`);
+      if (on) lay();
+    },
+    remove() {
+      removeEventListener('resize', lay);
+      bubble.remove();
+    },
+  };
+}
+
+// `bubble` has what createBubble() needs to name and draw one; without it the
+// window is not put away by itself. `place` is where it was last, from place().
+// `laid` is called whenever it was moved or resized.
+export function createFloating({ panel, bar, bubble, size, place, changed,
+                                 laid = () => {} }) {
+  let on = false;
+  let small = false;
+  const at = { x: null, y: null, width: size.width, height: size.height,
+               ...place, bubble: { ...place?.bubble } };
+
+  const corner = document.createElement('div');
+  corner.className = 'floating-corner';
+  corner.hidden = true;
+  panel.append(corner);
+  const away = bubble && createBubble(
+      { ...bubble, at: at.bubble, open: () => self.collapse(false), changed });
 
   // Within the window, whatever its size is now.
   function lay() {
-    const top = document.querySelector('header').offsetHeight + EDGE;
+    const top = headerEnd();
     at.width = clamp(at.width, 240, innerWidth - 2 * EDGE);
     at.height = clamp(at.height, 160, innerHeight - top - EDGE);
     at.x = clamp(at.x ?? innerWidth - at.width - 2 * EDGE, EDGE,
                  innerWidth - at.width - EDGE);
     at.y = clamp(at.y ?? top + EDGE, top, innerHeight - at.height - EDGE);
-    at.bubbleX = clamp(at.bubbleX ?? innerWidth, EDGE, innerWidth - BUBBLE - EDGE);
-    at.bubbleY = clamp(at.bubbleY ?? innerHeight - 3 * BUBBLE, top,
-                       innerHeight - BUBBLE - EDGE);
     if (on) {
       Object.assign(panel.style, { left: `${at.x}px`, top: `${at.y}px`,
                                    width: `${at.width}px`, height: `${at.height}px` });
+      laid();
     }
-    Object.assign(bubble.style, { left: `${at.bubbleX}px`, top: `${at.bubbleY}px` });
   }
 
   function show() {
     panel.classList.toggle('floating', on);
     panel.classList.toggle('collapsed', on && small);
     corner.hidden = !on;
-    bubble.hidden = !on || !small;
-    bubble.setAttribute('aria-label', `Open ${label()}`);
+    away?.show(on && small);
     if (!on) {
       Object.assign(panel.style, { left: '', top: '', width: '', height: '' });
     }
@@ -94,24 +138,6 @@ export function createFloating({ panel, bar, label, icon, size, place, changed }
     return { move(dx, dy) { at.width = width + dx; at.height = height + dy; lay(); },
              end: () => changed() };
   });
-  dragBy(bubble, () => {
-    const { bubbleX, bubbleY } = at;
-    return {
-      move(dx, dy) { at.bubbleX = bubbleX + dx; at.bubbleY = bubbleY + dy; lay(); },
-      end(moved) {
-        if (!moved) {
-          self.collapse(false);
-          return;
-        }
-        // To the nearer side, out of the way.
-        at.bubbleX = at.bubbleX + BUBBLE / 2 < innerWidth / 2 ? 0 : innerWidth;
-        lay();
-        changed();
-      },
-    };
-  });
-  // By keyboard, or VoiceOver.
-  bubble.addEventListener('click', (e) => { if (!e.detail) self.collapse(false); });
   addEventListener('resize', lay);
 
   const self = {
@@ -128,10 +154,16 @@ export function createFloating({ panel, bar, label, icon, size, place, changed }
       show();
       changed();
     },
-    remove() {
-      removeEventListener('resize', lay);
-      bubble.remove();
-      corner.remove();
+    move(to) {
+      Object.assign(at, to);
+      lay();
+    },
+    // To this size, and the middle of the screen.
+    center(width, height) {
+      const top = headerEnd();
+      Object.assign(at, { width, height, x: (innerWidth - width) / 2,
+                          y: top + (innerHeight - top - height) / 2 });
+      lay();
     },
   };
   return self;

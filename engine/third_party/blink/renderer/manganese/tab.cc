@@ -44,6 +44,7 @@
 #include "third_party/blink/renderer/manganese/browser_interfaces.h"
 #include "third_party/blink/renderer/manganese/compositor.h"
 #include "third_party/blink/renderer/manganese/dialogs.h"
+#include "third_party/blink/renderer/manganese/favicon.h"
 #include "third_party/blink/renderer/manganese/frame_client.h"
 #include "third_party/blink/renderer/manganese/touch_input.h"
 #include "third_party/blink/renderer/platform/scheduler/public/thread_scheduler.h"
@@ -57,6 +58,15 @@ EM_JS(void, manganese_js_tab_message, (const char* json), {
   const host = Module["host"];
   if (host && host["tabs"]) {
     host["tabs"](UTF8ToString(json));
+  }
+});
+
+// What is drawn next is this tab's. The host has a canvas for each place that
+// it shows tabs in.
+EM_JS(void, manganese_js_tab_shown, (int tab), {
+  const host = Module["host"];
+  if (host && host["tabShown"]) {
+    host["tabShown"](tab);
   }
 });
 
@@ -166,7 +176,8 @@ void Tab::Initialize(blink::scheduler::WebThreadScheduler* scheduler,
   AgentGroup() = scheduler->CreateWebAgentGroupScheduler();
   blink::SetManganeseHistoryHandler(&OnHistoryRequest);
   blink::SetManganeseWindowHooks(
-      {&OnWindowClose, &OnWindowFocus, &AskConfirmUnload, &AskUser});
+      {&OnWindowClose, &OnWindowFocus, &AskConfirmUnload, &AskUser,
+       &UpdateFavicon});
 }
 
 // static
@@ -188,6 +199,18 @@ Tab* Tab::Of(const blink::WebView* view) {
 // static
 int Tab::Count() {
   return static_cast<int>(Tabs().size());
+}
+
+// static
+Tab* Tab::OfSurface(const viz::LocalSurfaceId& id) {
+  for (const auto& [_, tab] : Tabs()) {
+    if (tab->surface_ids_.HasValidLocalSurfaceId() &&
+        tab->surface_ids_.GetCurrentLocalSurfaceId().embed_token() ==
+            id.embed_token()) {
+      return tab.get();
+    }
+  }
+  return nullptr;
 }
 
 // static
@@ -336,12 +359,20 @@ void Tab::InitializeWidget(blink::WebLocalFrame* frame) {
   widget_remote_ = std::move(widget);
 }
 
+void Tab::SetPlace(const gfx::Size& size, float scale) {
+  place_ = size;
+  place_scale_ = scale;
+}
+
 void Tab::Fit() {
-  if (!MainFrame() || (size_ == ScreenSize() && scale_ == g_screen_scale)) {
+  if (place_.IsEmpty()) {
+    SetPlace(ScreenSize(), g_screen_scale);
+  }
+  if (!MainFrame() || (size_ == place_ && scale_ == place_scale_)) {
     return;
   }
-  size_ = ScreenSize();
-  scale_ = g_screen_scale;
+  size_ = place_;
+  scale_ = place_scale_;
   web_view_->SetZoomFactorForDeviceScaleFactor(scale_,
                                                /*text_scale_multiplier=*/1);
   if (g_composited) {
@@ -367,8 +398,7 @@ void Tab::Show() {
       g_host_visible ? blink::mojom::blink::PageVisibilityState::kVisible
                      : blink::mojom::blink::PageVisibilityState::kHidden,
       /*is_initial_state=*/false);
-  web_view_->GetPage()->GetFocusController().SetActive(true);
-  web_view_->GetPage()->GetFocusController().SetFocused(true);
+  SetFocused(true);
   needs_frame_ = true;
   // The canvas has another tab's page, which the compositor does not know.
   if (g_composited && MainFrame()) {
@@ -377,11 +407,21 @@ void Tab::Show() {
   }
 }
 
+void Tab::SetFocused(bool focused) {
+  blink::FocusController& focus = web_view_->GetPage()->GetFocusController();
+  if (focused) {
+    focus.SetActive(true);
+    focus.SetFocused(true);
+  } else {
+    web_view_->GetPage()->GetContextMenuController().ClearContextMenu();
+    focus.SetFocused(false);
+    focus.SetActive(false);
+  }
+}
+
 void Tab::Hide() {
   shown_ = false;
-  web_view_->GetPage()->GetContextMenuController().ClearContextMenu();
-  web_view_->GetPage()->GetFocusController().SetFocused(false);
-  web_view_->GetPage()->GetFocusController().SetActive(false);
+  SetFocused(false);
   // The page's own scheduler throttles a hidden page's timers.
   web_view_->SetVisibilityState(
       blink::mojom::blink::PageVisibilityState::kHidden,

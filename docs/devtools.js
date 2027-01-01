@@ -24,7 +24,7 @@ const DONE = new Set([
 // `tab()` is the one in front. `cookies(url)` resolves to the cookies for a
 // URL, as the protocol has them, and `deleteCookies(url, filter)` once they are
 // gone.
-export function createDevTools({ view, send, tab, reload, navigate, cookies,
+export function createDevTools({ pane, send, tab, reload, navigate, cookies,
                                  deleteCookies, closed }) {
   const panel = document.createElement('section');
   panel.id = 'devtools';
@@ -52,7 +52,7 @@ export function createDevTools({ view, send, tab, reload, navigate, cookies,
   const close = button('Close developer tools', '<path d="m5 5 10 10M15 5 5 15"/>');
   bar.append(title, ...Object.values(docks), collapse, close);
   panel.append(bar);
-  view.after(panel);
+  pane.after(panel);
 
   // {dock, height, width, place}: how it was left.
   let layout = { dock: 'bottom' };
@@ -65,7 +65,8 @@ export function createDevTools({ view, send, tab, reload, navigate, cookies,
   };
   const icon = button('', '<path d="m7 6-4 4 4 4M13 6l4 4-4 4"/>').firstChild;
   const floating = createFloating({
-    panel, bar, icon, label: () => 'developer tools', place: layout.place,
+    panel, bar, bubble: { icon, label: () => 'developer tools' },
+    place: layout.place,
     size: { width: 620, height: 420 }, changed: () => keep(),
   });
 
@@ -174,7 +175,7 @@ export function createDevTools({ view, send, tab, reload, navigate, cookies,
 
   const arrange = () => {
     const { dock } = layout;
-    const room = view.parentElement;
+    const room = pane.parentElement;
     panel.dataset.dock = dock;
     room.classList.toggle('beside', dock === 'left');
     for (const [name, one] of Object.entries(docks)) {
@@ -226,6 +227,11 @@ export function createDevTools({ view, send, tab, reload, navigate, cookies,
     open(node = 0) {
       if (!panel.hidden) {
         floating.collapse(false);
+        if (tab() !== inspected) {
+          element = node;
+          attach();
+          return;
+        }
         // Before the interface asked for the overlay, it is not yet listening.
         if (node && !element) show(node);
         return;
@@ -236,9 +242,9 @@ export function createDevTools({ view, send, tab, reload, navigate, cookies,
       attach();
     },
     close: hide,
-    // Another tab is in front.
+    // Another tab is in front. A pop-up's page is inspected only if asked for.
     switched() {
-      if (!panel.hidden && tab() !== inspected) attach();
+      if (!panel.hidden && tab() !== inspected && !tab().popup) attach();
     },
     // From the engine's inspector.
     message(message) {

@@ -81,6 +81,8 @@ and restoring a small photo with OpenCV takes up to half a minute.
 
 ## Building it
 
+[AGENTS.md](AGENTS.md) has this in detail, with how to change, check and publish it.
+
 Linux, 16 GB of memory, about 50 GB of disk and some hours:
 
     tools/setup.sh <work dir>
@@ -102,10 +104,12 @@ Chromium.
 
 - No workers available to scripts. reCAPTCHA needs them.
 - Tabs share one thread, so a busy page stalls all of them, and all are in one
-  process. Pop-ups and new windows are tabs, and are blocked without a tap or a
-  click, unless the site is allowed. `alert()`, `confirm()` and `prompt()` stop every
+  process. Pop-ups, which are windows that a page gives a size, lie over the page
+  in a window that can be pinned, put away as a bubble or made a tab; other new
+  windows are tabs. Both are blocked without a tap or a click, unless the site is
+  allowed. `alert()`, `confirm()` and `prompt()` stop every
   tab until they are answered. `Cross-Origin-Opener-Policy` does not cut an opener off,
-  `BroadcastChannel` does not work, tabs have letter badges and no icons, and
+  `BroadcastChannel` does not work, and
   going back in a tab's history does not survive a restart.
 - The engine needs JavaScript Promise Integration (Safari 27, Chrome 137): with
   it, deep recursion goes on from an empty stack, and a dialog can wait. Without

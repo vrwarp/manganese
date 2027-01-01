@@ -16,8 +16,13 @@ function update() {
   // than it by the status bar.
   const [short, long] = [screen.width, screen.height].sort((a, b) => a - b);
   const [across, down] = width > height ? [long, short] : [short, long];
-  document.documentElement.toggleAttribute(
-      'data-windowed', width < across - 1 || height < down - 50);
+  // With the page zoomed out, its pixels are smaller than the screen's, which
+  // the buttons are measured in. It cannot be larger than the screen.
+  const zoom = Math.max(1, width / across, height / down);
+  const { style } = document.documentElement;
+  style.setProperty('--zoom', zoom);
+  document.documentElement.toggleAttribute('data-windowed',
+      width / zoom < across - 1 || height / zoom < down - 50);
 }
 
 if (iPad && navigator.standalone) {

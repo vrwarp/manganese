@@ -1,0 +1,371 @@
+#!/usr/bin/env node
+// Copyright 2027 The Manganese Authors
+// Use of this source code is governed by a BSD-style license that can be
+// found in the LICENSE file.
+
+// Uses manganese as a person would, in headless Chromium, on pages of its own,
+// and says of each feature whether it works:
+//
+//   node tools/check_features.mjs [options] [name ...]
+//
+//   --page-gpu      draw from the page, as in Safari
+//   --compositor    draw through Chromium's compositor
+//   --shots DIR     screenshots of the end of each check
+//
+// Needs dist/ and Playwright. Exits with 1 if something failed.
+
+import { spawn } from 'node:child_process';
+import { mkdirSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { createRequire } from 'node:module';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { parseArgs } from 'node:util';
+
+const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
+const { values: options, positionals } = parseArgs({
+  allowPositionals: true,
+  options: {
+    'page-gpu': { type: 'boolean', default: false },
+    compositor: { type: 'boolean', default: false },
+    shots: { type: 'string' },
+  },
+});
+let playwright;
+try {
+  playwright = createRequire(import.meta.url)('playwright');
+} catch {
+  playwright = createRequire('/')('playwright');
+}
+const { chromium } = playwright;
+
+const listen = (server) => new Promise((resolve) =>
+    server.listen(0, () => resolve(server.address().port)));
+const freePort = async () => {
+  const server = createServer();
+  const port = await listen(server);
+  await new Promise((resolve) => server.close(resolve));
+  return port;
+};
+
+// One run of the app. `pages` maps paths to HTML, or to [type, body]; the page
+// at / is opened. Pages say things with console.log('T ...').
+class App {
+  static async open(name, pages, { hash = '', flags = [], context = {} } = {}) {
+    const app = new App();
+    app.name = name;
+    app.said = [];
+    app.problems = [];
+    app.site = createServer((request, reply) => {
+      const page = pages[request.url.split('?')[0]];
+      if (!page) return reply.writeHead(404).end();
+      const [type, body] = Array.isArray(page) ? page : ['text/html', page];
+      reply.writeHead(200, { 'content-type': type }).end(body);
+    });
+    app.sitePort = await listen(app.site);
+    const port = await freePort();
+    // It must reach these pages directly, and not by way of a proxy.
+    const env = { ...process.env, HOST: '127.0.0.1', PORT: String(port),
+                  ALLOW_PRIVATE: '1' };
+    delete env.NODE_USE_ENV_PROXY;
+    app.relay = spawn('node', [path.join(ROOT, 'relay/relay.mjs')],
+                      { env, stdio: 'ignore' });
+    await new Promise((resolve) => setTimeout(resolve, 700));
+    app.browser = await chromium.launch({ args: [
+      '--enable-unsafe-webgpu', '--use-webgpu-adapter=swiftshader',
+      '--enable-features=Vulkan', '--use-vulkan=swiftshader',
+      '--use-angle=swiftshader', ...flags] });
+    const page = app.page = await (await app.browser.newContext(
+        { viewport: { width: 1024, height: 768 }, ...context })).newPage();
+    page.on('pageerror', (error) => app.problems.push(error.message));
+    page.on('console', (message) => {
+      const text = message.text();
+      if (text.startsWith('T ')) app.said.push(text.slice(2).replace(/ \(http.*/, ''));
+      else if (/FATAL|RangeError|RuntimeError|is not a function/.test(text)) {
+        app.problems.push(text.slice(0, 300));
+      }
+    });
+    const scale = context.deviceScaleFactor ?? 1;
+    await page.goto(`http://127.0.0.1:${port}/#scale=${scale}${hash}` +
+        (options['page-gpu'] ? '&gpu=page' : '') +
+        (options.compositor ? '&compositor=1' : '') +
+        `&url=${encodeURIComponent(app.url('/'))}`);
+    await app.hears('ready', 40000);
+    await app.rest(800);  // To be drawn and take input.
+    return app;
+  }
+
+  url(where) { return `http://127.0.0.1:${this.sitePort}${where}`; }
+  rest(ms) { return this.page.waitForTimeout(ms); }
+  async until(what, test, ms = 15000) {
+    for (const end = Date.now() + ms; Date.now() < end; await this.rest(100)) {
+      if (await test()) return;
+    }
+    throw new Error(`no ${what}; the pages said: ${JSON.stringify(this.said)}`);
+  }
+  // Waits for a page to say `text`, and forgets it.
+  async hears(text, ms) {
+    let found = -1;
+    await this.until(`"${text}"`, () => {
+      found = this.said.findIndex((one) => one.startsWith(text));
+      return found >= 0;
+    }, ms);
+    return this.said.splice(found, 1)[0];
+  }
+  // At a point of the page in front.
+  async click(x, y, how) {
+    const box = await this.page.locator('#page').boundingBox();
+    await this.page.mouse.click(box.x + x, box.y + y, { delay: 40, ...how });
+  }
+  button(label) { return this.page.locator(`[aria-label="${label}"]:visible`); }
+  async close() {
+    if (options.shots) {
+      mkdirSync(options.shots, { recursive: true });
+      await this.page.screenshot(
+          { path: path.join(options.shots, `${this.name}.png`) }).catch(() => {});
+    }
+    await this.browser.close();
+    this.relay.kill();
+    this.site.close();
+    this.site.closeAllConnections();
+  }
+}
+
+function equal(actual, wanted, what) {
+  if (JSON.stringify(actual) !== JSON.stringify(wanted)) {
+    throw new Error(`${what}: ${JSON.stringify(actual)}, not ${JSON.stringify(wanted)}`);
+  }
+}
+const READY = `<script>addEventListener('load',()=>console.log('T ready'))</script>`;
+const BUTTON = 'style="display:block;width:300px;height:60px"';
+
+const checks = {
+  // Deep recursion in layout, style, paint and script, with less stack than
+  // Safari gives: shell/calls.js.
+  async stack(name) {
+    const app = await App.open(name, { '/': `<body>${READY}<script>
+      addEventListener('load', () => {
+        for (const css of ['padding:1px', 'display:flex', 'display:grid',
+                           'float:left', 'overflow:auto;position:relative']) {
+          let root, at;
+          for (let i = 0; i < 60; ++i) {
+            const box = document.createElement('div');
+            box.style.cssText = css;
+            if (at) at.append(box); else root = box;
+            at = box;
+          }
+          at.append('deepest');
+          document.body.append(root);
+          root.offsetHeight;
+          root.style.width = '300px';
+          if (root.cloneNode(true).textContent !== 'deepest') throw 0;
+        }
+        console.log('T ' + eval('('.repeat(80) + '1' + '+1)'.repeat(80)));
+        let runaway;
+        try { (function f() { f() + 1; })(); } catch (e) { runaway = e.name; }
+        console.log('T ' + runaway);
+      });</script>` }, { hash: '&stack=40',
+      flags: ['--js-flags=--wasm-stack-switching-stack-size=64'] });
+    await app.hears('81');
+    await app.hears('RangeError');
+    return app;
+  },
+
+  // alert(), confirm(), prompt(), and being asked for the location.
+  async dialogs(name) {
+    const app = await App.open(name, { '/': `<body style="margin:0">
+      <button id=b ${BUTTON}>ask</button>${READY}<script>
+      b.onclick = () => {
+        alert('one');
+        console.log('T confirm ' + confirm('two') + ' ' + confirm('three'));
+        console.log('T prompt ' + prompt('four', 'x'));
+        navigator.geolocation.getCurrentPosition(
+            ({ coords }) => console.log('T at ' + coords.latitude),
+            ({ code }) => console.log('T refused ' + code));
+      };</script>` }, { context: { permissions: ['geolocation'],
+        geolocation: { latitude: 37.5, longitude: -122 } } });
+    await app.click(100, 30);
+    const answer = async (label, text) => {
+      const dialog = app.page.locator('dialog.ask');
+      await dialog.waitFor();
+      if (text) await dialog.locator('input[type=text]').fill(text);
+      await dialog.getByRole('button', { name: label, exact: true }).click();
+      await app.rest(300);
+    };
+    await answer('OK');
+    await answer('OK');
+    await answer('Cancel');
+    await app.hears('confirm true false');
+    await answer('OK', 'Zoë 你好');
+    await app.hears('prompt Zoë 你好');
+    await answer('Allow');
+    await app.hears('at 37.5');
+    return app;
+  },
+
+  // The context menu's Inspect selects what was under the pointer, also on a
+  // fine screen, in a page that was scrolled, and in a frame.
+  async inspect(name) {
+    const lines = Array.from({ length: 80 },
+        (_, i) => `<p style="margin:0;height:20px"><a id=l${i} href=/>link ${i}</a></p>`);
+    const app = await App.open(name, {
+      '/': `<body style="margin:0"><div style="height:50vh"></div>${lines.join('')}
+        <iframe src=/frame style="display:block;border:0;width:300px;height:60px">
+        </iframe>${READY}`,
+      '/frame': '<body style="margin:0"><a id=inner href=/ ' +
+          'style="display:block;height:60px">in a frame</a>',
+    }, { context: { deviceScaleFactor: 2 } });
+    const inspects = async (x, y, id) => {
+      await app.click(x, y, { button: 'right' });
+      await app.page.locator('.menu >> text=Inspect').click();
+      const chosen = app.page.frameLocator('#devtools iframe')
+          .locator('.elements-tree-outline li.selected').first();
+      await app.until(`${id} selected`, async () => (await chosen
+          .innerText({ timeout: 300 }).catch(() => '')).includes(`"${id}"`), 20000);
+    };
+    const { height } = await app.page.locator('#page').boundingBox();
+    await app.page.mouse.move(300, 400);
+    // Twice as far: with a pixel ratio of 2, Playwright's events say half.
+    await app.page.mouse.wheel(0, 2 * Math.floor(height / 2));
+    await app.rest(800);
+    await inspects(20, 5 * 20 + 10, 'l5');
+    await app.button('Close developer tools').click();
+    await app.page.mouse.move(300, 400);
+    await app.page.mouse.wheel(0, 9000);
+    await app.rest(800);
+    await inspects(20, height - 30, 'inner');
+    for (const dock of ['Dock to left', 'Float over the page']) {
+      await app.button(dock).click();
+      await app.rest(300);
+    }
+    await app.button('Collapse to a bubble').click();
+    await app.page.locator('.bubble:visible').click();
+    await app.button('Close developer tools').click();
+    equal(await app.page.locator('.bubble:visible').count(), 0, 'bubbles left');
+    return app;
+  },
+
+  // A sign-in window: pinned, used next to the page, and closed by itself.
+  async popups(name) {
+    const app = await App.open(name, {
+      '/': `<body style="margin:0"><button id=b ${BUTTON}>open</button>
+        <button id=c ${BUTTON}>count</button>${READY}<script>
+        b.onclick = () => window.open('/signin', 'w', 'width=420,height=400');
+        c.onclick = () => console.log('T counted');
+        onmessage = ({ data }) => console.log('T got ' + data);</script>`,
+      '/signin': `<title>Sign in</title><body style="margin:0"><input id=i ${BUTTON}>
+        <button id=b ${BUTTON}>done</button>${READY}<script>
+        b.onclick = () => { opener.postMessage(i.value, '*'); close(); };</script>`,
+    });
+    const { page } = app;
+    await app.click(100, 30);
+    await app.hears('ready');
+    await app.rest(600);
+    const box = await page.locator('#popup-screen').boundingBox();
+    equal([Math.round(box.width), Math.round(box.height)], [420, 400], 'size');
+    await page.mouse.click(20, 700);  // Beside it.
+    await page.locator('.bubble:visible').click();
+    await app.rest(500);
+    await app.button('Keep open').click();
+    await app.click(50, 30);
+    await page.keyboard.type('an');
+    await page.mouse.click(100, 47 + 90);  // In the page below, at once.
+    await app.hears('counted');
+    await page.mouse.click(box.x + 50, box.y + 30);
+    await page.keyboard.type('na');
+    await app.rest(300);
+    await page.mouse.click(box.x + 50, box.y + 90);
+    await app.hears('got anna');
+    await app.until('end of the window',
+                    async () => !await page.locator('#popup-window').isVisible());
+    return app;
+  },
+
+  // Several tabs, and the icon of the site.
+  async tabs(name) {
+    const app = await App.open(name, {
+      '/': `<title>First</title><link rel=icon href=/icon.svg><body style="margin:0">
+        <a href=/second target=_blank ${BUTTON}>second</a>${READY}`,
+      '/second': `<title>Second</title>${READY}`,
+      '/icon.svg': ['image/svg+xml', '<svg xmlns="http://www.w3.org/2000/svg" ' +
+          'viewBox="0 0 9 9"><circle cx="4" cy="4" r="4"/></svg>'],
+    });
+    const { page } = app;
+    const titles = () => page.locator('.tab:visible .select').allInnerTexts();
+    await app.click(50, 30);
+    await app.hears('ready');
+    await app.until('title', async () => (await titles()).includes('Second'));
+    equal(await titles(), ['First', 'Second'], 'tabs');
+    await app.until('icons', async () =>
+        await page.locator('.tab:visible img.icon').count() === 2);
+    await page.locator('.tab.active .close').click();
+    await app.until('first tab', async () => !await page.locator('#strip').isVisible());
+    equal(await page.inputValue('#address'), app.url('/'), 'address');
+    return app;
+  },
+
+  // Going back finds the page's form as it was left, after a collection.
+  async back(name) {
+    const app = await App.open(name, {
+      '/': `<body style="margin:0"><input id=i ${BUTTON}>${READY}<script>
+        onpageshow = () => setTimeout(() => console.log('T has ' + i.value), 300);
+        </script>`,
+      '/next': READY,
+    });
+    const { page } = app;
+    await app.hears('has ');
+    await app.click(50, 30);
+    await page.keyboard.type('kept');
+    await app.rest(300);
+    await page.fill('#address', app.url('/next'));
+    await page.press('#address', 'Enter');
+    await app.hears('ready');
+    await app.rest(4000);  // Idle, so the engine collects.
+    await page.click('#back');
+    await app.hears('has kept');
+    return app;
+  },
+
+  // img.decode(), which the compositor does apart from drawing.
+  async decode(name) {
+    const app = await App.open(name, { '/': `<canvas id=c></canvas>${READY}<script>
+      addEventListener('load', async () => {
+        const image = new Image();
+        image.src = c.toDataURL();
+        await image.decode();
+        document.body.append(image);
+        const bad = new Image();
+        bad.src = 'data:image/png;base64,AAAA';
+        const error = await bad.decode().catch((e) => e.name);
+        console.log('T decoded ' + image.width + ' ' + error);
+      });</script>` }, { hash: options.compositor ? '' : '&compositor=1' });
+    await app.hears('decoded 300 EncodingError');
+    await app.rest(500);
+    return app;
+  },
+};
+
+const unknown = positionals.filter((name) => !(name in checks));
+if (unknown.length) {
+  console.error(`No check ${unknown.join(', ')}; there are ${Object.keys(checks).join(', ')}`);
+  process.exit(2);
+}
+let failed = 0;
+for (const name of positionals.length ? positionals : Object.keys(checks)) {
+  const began = Date.now();
+  let app, problem;
+  const open = App.open;
+  App.open = async (...args) => (app = await open.apply(App, args));
+  try {
+    await checks[name](name);
+    if (app.problems.length) problem = app.problems[0];
+  } catch (error) {
+    problem = error.message.split('\n')[0];
+  }
+  App.open = open;
+  await app?.close();
+  if (problem) ++failed;
+  console.log(`${name}: ${problem ? `FAILED  ${problem}` : 'ok'}  ` +
+              `${((Date.now() - began) / 1000).toFixed(1)} s`);
+}
+process.exit(failed ? 1 : 0);

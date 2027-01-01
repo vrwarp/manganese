@@ -104,12 +104,22 @@ bool MayOpen(Tab& from,
 
 // Without the address: the host shows only what has committed, or the new tab,
 // which its opener may write into, would seem to be the site it names.
-void AnnounceTab(const Tab& tab, const Tab& from, bool foreground) {
+// `features` are those of a pop-up, which the host shows in a window over the
+// page, or null.
+void AnnounceTab(const Tab& tab,
+                 const Tab& from,
+                 bool foreground,
+                 const blink::WebWindowFeatures* features = nullptr) {
   base::DictValue message;
   message.Set("type", "tabOpened");
   message.Set("tab", tab.id());
   message.Set("opener", from.id());
   message.Set("foreground", foreground);
+  if (features) {
+    message.Set("popup", true);
+    message.Set("width", features->width_set ? features->width : 0);
+    message.Set("height", features->height_set ? features->height : 0);
+  }
   NotifyHost(std::move(message));
 }
 
@@ -188,7 +198,7 @@ blink::WebView* OpenWindow(Tab& from,
   if (foreground) {
     from.set_opened_popup();
   }
-  AnnounceTab(tab, from, foreground);
+  AnnounceTab(tab, from, foreground, features.is_popup ? &features : nullptr);
   return tab.view();
 }
 

@@ -14,6 +14,7 @@
 <link rel="stylesheet" href="settings.css">
 <link rel="stylesheet" href="floating.css">
 <link rel="stylesheet" href="devtools.css">
+<link rel="stylesheet" href="popups.css">
 <link rel="stylesheet" href="crash.css">
 <script type="module" src="window.js"></script>
 <link rel="stylesheet" href="menu.css">
@@ -39,12 +40,13 @@
   </div>
 </header>
 <div id="stage">
+<div id="pane">
+<canvas id="screen"></canvas>
 <main id="view">
-  <canvas id="page"></canvas>
+  <div id="page"></div>
   <div id="fields">
     <textarea id="keys" aria-label="Page input" autocapitalize="off" autocorrect="off" spellcheck="false" inputmode="none"></textarea>
   </div>
-  <section id="home" aria-label="Start page" hidden></section>
   <section id="welcome" aria-labelledby="welcome-title" hidden>
     <h1 id="welcome-title">How should manganese connect?</h1>
     <p>Web pages cannot open connections to other sites by themselves. Manganese sends its traffic through a small server called a <a href="https://github.com/MercuryWorkshop/wisp-protocol" target="_blank" rel="noopener">Wisp</a> relay. Pick one to start. You can change it later in the settings.</p>
@@ -83,7 +85,10 @@
     </div>
   </div>
 </main>
+<section id="home" aria-label="Start page" hidden></section>
 </div>
+</div>
+<div id="popup-window" hidden><canvas id="popup-screen"></canvas></div>
 <dialog id="settings" aria-labelledby="settings-title" autofocus>
   <form id="settings-form" novalidate>
     <h1 id="settings-title">Settings</h1>
@@ -118,6 +123,10 @@
     <div class="setting">
       <span>Developer tools<small>Elements, console, network, and sources</small></span>
       <button id="devtools-open" type="button">Open</button>
+    </div>
+    <div class="setting">
+      <span>Timing report<small>What the engine spends its time on</small></span>
+      <button id="timing-start" type="button">Record</button>
     </div>
     <div id="version-row" class="setting" hidden>
       <span>App version<small id="version" role="status">Checking…</small></span>
