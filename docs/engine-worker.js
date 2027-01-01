@@ -7,12 +7,17 @@
 
 import createEngine from './dist/manganese.mjs';
 import createTls from './dist/tls.mjs';
+import { openDevice } from './gpu-device.js';
+import { receive, remoteDevice } from './gpu-remote.js';
 import { HttpClient } from './http.js';
 
 Error.stackTraceLimit = 40;  // The engine's calls nest deeply.
 
 let engine;
-let context;  // GPUCanvasContext, or 2D where there is no GPU.
+// GPUCanvasContext, or 2D where there is no GPU. Neither if the page has both the
+// canvas and the device, and `remote` stands in for that.
+let context;
+let remote = null;
 let gpuQueue;
 let http;  // HttpClient
 let packed = false;  // The engine and fonts are stored as .gz files.
@@ -106,7 +111,10 @@ const host = {
     storage[origin] = json;
     postMessage({ type: 'storage', origin, json });
   },
-  canvasTexture() { return context?.getCurrentTexture(); },
+  canvasTexture() {
+    return remote ? remote.canvasTexture(size.width, size.height)
+        : context?.getCurrentTexture();
+  },
   download(name, mime, bytes) {
     postMessage({ type: 'download', name, mime, bytes: bytes.buffer },
                 [bytes.buffer]);
@@ -117,26 +125,11 @@ const host = {
   },
 };
 
-// A device with what the adapter offers that Graphite can use, or null.
 async function openGpu(canvas) {
-  const adapter = await navigator.gpu?.requestAdapter(
-      { powerPreference: 'high-performance' });
-  if (!adapter) return null;
-  const wanted = ['float32-filterable', 'texture-compression-astc',
-                  'texture-compression-etc2', 'texture-compression-bc',
-                  'dual-source-blending', 'rg11b10ufloat-renderable'];
-  const device = await adapter.requestDevice({
-    requiredFeatures: wanted.filter((name) => adapter.features.has(name)),
-    requiredLimits: {
-      maxTextureDimension2D: adapter.limits.maxTextureDimension2D,
-      maxBufferSize: adapter.limits.maxBufferSize,
-      maxStorageBufferBindingSize: adapter.limits.maxStorageBufferBindingSize,
-    },
-  });
-  device.addEventListener('uncapturederror', ({ error }) =>
-      host.console(3, `WebGPU: ${error.message}`));
-  device.lost.then(({ reason, message }) =>
-      postMessage({ type: 'crash', text: `WebGPU device lost: ${reason} ${message}` }));
+  const device = await openDevice(
+      (text) => host.console(3, text),
+      (text) => postMessage({ type: 'crash', text }));
+  if (!device) return null;
   const gpuContext = canvas.getContext('webgpu');
   gpuContext.configure({
     device,
@@ -168,6 +161,7 @@ let answering = false;  // There was input since the last frame.
 // than a 90 that is sometimes one refresh and sometimes two.
 const REFRESH = 1000 / 120;
 let refreshes = 1;  // From one frame to the next.
+let fewest = 1;  // 2 where the page shows them, 60 times a second.
 const costs = [];  // What the latest frames took.
 
 function addCost(cost) {
@@ -178,7 +172,7 @@ function addCost(cost) {
   const fits = (count, part) => typical < count * REFRESH * part;
   if (!fits(refreshes, 0.9)) {
     while (refreshes < 4 && !fits(refreshes, 0.9)) ++refreshes;
-  } else if (refreshes > 1 && fits(refreshes - 1, 0.7)) {
+  } else if (refreshes > fewest && fits(refreshes - 1, 0.7)) {
     --refreshes;
   }
 }
@@ -244,10 +238,11 @@ function tick() {
       else {
         ++framesInFlight;
         const submitted = performance.now();
-        gpuQueue.onSubmittedWorkDone().finally(() => {
-          --framesInFlight;
+        const done = gpuQueue.onSubmittedWorkDone().finally(() => {
           gpuTime = performance.now() - submitted;
         });
+        Promise.allSettled([done, remote?.shown()])
+            .then(() => { --framesInFlight; });
       }
       const end = performance.now();
       addCost(Math.max(end - began, gpuTime ?? 0));
@@ -280,13 +275,21 @@ function withFile(name, type, bytes, use) {
 }
 
 const commands = {
-  async start({ canvas, width, height, scale, fonts, relay, siteStorage, ...site }) {
+  async start({ canvas, gpu, width, height, scale, fonts, relay, siteStorage,
+                ...site }) {
     ({ packed } = site);
     storage = siteStorage;
     size = { width, height };
     const opening = openHttp(relay);
-    const device = await openGpu(canvas);
-    context ??= canvas.getContext('2d', { alpha: false });
+    let device;
+    if (gpu) {
+      device = remote = remoteDevice(gpu, postMessage.bind(self));
+      gpuQueue = device.queue;
+      fewest = refreshes = 2;
+    } else {
+      device = await openGpu(canvas);
+      context ??= canvas.getContext('2d', { alpha: false });
+    }
     engine = await createEngine({
       host,
       preinitializedWebGPUDevice: device,
@@ -323,8 +326,10 @@ const commands = {
     }
     if (width === size.width && height === size.height) return;
     size = { width, height };
-    context.canvas.width = width;
-    context.canvas.height = height;
+    if (context) {
+      context.canvas.width = width;
+      context.canvas.height = height;
+    }
     engine._manganese_resize(width, height, scale);
   },
   mouse({ kind, x, y, button, clicks, modifiers }) {
@@ -371,6 +376,7 @@ const commands = {
 };
 
 self.onmessage = async ({ data }) => {
+  if (data.type === 'gpu') return receive(data);
   // Input during startup is dropped.
   if (!started && data.type !== 'start' && data.type !== 'resize') return;
   try {

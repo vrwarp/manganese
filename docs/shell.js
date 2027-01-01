@@ -3,6 +3,8 @@
 // found in the LICENSE file.
 
 import { keepFastDuringInput } from './display-rate.js';
+import { openDevice } from './gpu-device.js';
+import { servePage } from './gpu-remote.js';
 import { Refused, Wisp } from './wisp.js';
 
 const $ = (id) => document.getElementById(id);
@@ -557,11 +559,22 @@ const relay = await findRelay();
 const { width, height } = viewSize();
 canvas.width = width;
 canvas.height = height;
-const offscreen = canvas.transferControlToOffscreen();
+// Who draws: the Worker, except where its frames would be copied. See
+// gpu-remote.js. #gpu=page and #gpu=worker choose for tests.
+const drawsHere = (parameters.get('gpu') ??
+    (navigator.vendor === 'Apple Computer, Inc.' ? 'page' : 'worker')) === 'page';
+const report = (text) => handlers.console({ level: 3, text });
+const device = drawsHere && await openDevice(
+    report, (text) => handlers.crash({ text })).catch(
+    ({ message }) => void report(`WebGPU: ${message}`));
+const served = device && servePage(
+    device, canvas, (...message) => worker.postMessage(...message), report);
+if (served) handlers.gpu = served.receive;
+const offscreen = served ? null : canvas.transferControlToOffscreen();
 worker.postMessage({
-  type: 'start', canvas: offscreen, siteStorage, width, height, scale,
+  type: 'start', canvas: offscreen, gpu: served?.description, siteStorage, width, height, scale,
   relay, packed: isStatic,
   fonts: ['./dist/fonts/Arimo.ttf', './dist/fonts/Arimo-Italic.ttf',
           './dist/fonts/Tinos.ttf', './dist/fonts/Cousine.ttf',
           './dist/fonts/NotoSansSC.ttf', './dist/fonts/NotoColorEmoji.ttf'],
-}, [offscreen]);
+}, offscreen ? [offscreen] : []);

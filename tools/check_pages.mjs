@@ -17,6 +17,7 @@
 //   --quiet S          unchanged this long counts as settled, default 5
 //   --reference DIR    native screenshots (home.png, <name>.png) for the sheet
 //   --no-gpu           run without WebGPU
+//   --page-gpu         draw from the page, as in Safari
 //   --fake             replace the engine with testdata/fake_engine.mjs
 
 import { spawn } from 'node:child_process';
@@ -54,6 +55,7 @@ const { values: options, positionals } = parseArgs({
     quiet: { type: 'string', default: '5' },
     reference: { type: 'string' },
     'no-gpu': { type: 'boolean', default: false },
+    'page-gpu': { type: 'boolean', default: false },
     fake: { type: 'boolean', default: false },
   },
 });
@@ -120,6 +122,7 @@ function watchWorker() {
       super(...args);
       check.worker = this;
       this.addEventListener('message', ({ data }) => {
+        if (data.type === 'gpu') return;
         if (data.type !== 'frame') return record(data);
         ++check.frames;
         check.lastFrame = data.time;
@@ -239,7 +242,8 @@ async function checkPage(browser, checker, origin, name) {
   let changed = started;
   let committed = null;
   try {
-    await page.goto(`${origin}/#url=${encodeURIComponent(url)}&scale=${scale}`,
+    await page.goto(`${origin}/#url=${encodeURIComponent(url)}&scale=${scale}` +
+                    (options['page-gpu'] ? '&gpu=page' : ''),
                     { timeout });
     while (Date.now() - started < timeout && !result.crash) {
       await sleep(500);
