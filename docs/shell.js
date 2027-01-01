@@ -2,6 +2,7 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+import { keepFastDuringInput } from './display-rate.js';
 import { Refused, Wisp } from './wisp.js';
 
 const $ = (id) => document.getElementById(id);
@@ -9,8 +10,11 @@ const canvas = $('page');
 const keys = $('keys');
 const parameters = new URLSearchParams(location.hash.slice(1));
 const START = parameters.get('url') ?? 'https://vibe-grimoire.vrwarp.com/';
-// Laid out in CSS pixels, drawn at this multiple of them.
-const scale = Number(parameters.get('scale') ?? devicePixelRatio);
+// Laid out in CSS pixels, drawn at this multiple of them. What was chosen in
+// the toolbar is remembered, and comes before the address.
+const SCALE = 'manganese:scale';
+let scale = [localStorage.getItem(SCALE), parameters.get('scale')]
+    .map(Number).find((value) => value > 0) ?? devicePixelRatio;
 
 // The address of the Wisp relay that opens connections for the engine. The one
 // that served this page is it, except for a static copy of the page, which
@@ -232,6 +236,25 @@ function chooseFiles({ id, accept, multiple }) {
   else $('chooser').hidden = false;
 }
 
+// Shows how fast frames come, and the time that drawing one takes the engine and
+// then the GPU. Twice a second, as each change makes this page draw as well.
+let frames = [];
+function countFrame(frame) {
+  if (!frames.length) setTimeout(showFrames, 500);
+  frames.push({ ...frame, at: performance.now() });
+}
+function showFrames() {
+  const mean = (values) => values.reduce((a, b) => a + b, 0) / values.length;
+  const gaps = frames.slice(1).map(({ at }, i) => at - frames[i].at)
+      .filter((gap) => gap < 250);  // Longer ones are pauses.
+  const gpu = frames.map((frame) => frame.gpu).filter((time) => time !== null);
+  const times = [mean(frames.map((frame) => frame.time))];
+  if (gpu.length) times.push(mean(gpu));
+  status((gaps.length ? `${Math.round(1000 / mean(gaps))} fps, ` : '') +
+         `${times.map(Math.round).join('+')} ms`);
+  frames = [];
+}
+
 const handlers = {
   ready() {
     ready = true;
@@ -261,7 +284,7 @@ const handlers = {
   dragEffect({ id, effect }) {
     if (drag?.id === id) drag.effect = DROP_EFFECTS[effect] ?? 'none';
   },
-  frame({ time }) { status(`${Math.round(time)} ms`); },
+  frame: countFrame,
   console({ level, text }) {
     (level >= 3 ? console.error : level === 2 ? console.warn : console.log)(text);
   },
@@ -299,6 +322,7 @@ function clickCount(p) {
              count: near && now - clicks.time < 400 ? clicks.count + 1 : 1 };
   return clicks.count;
 }
+keepFastDuringInput(canvas);
 canvas.addEventListener('pointerdown', (e) => {
   canvas.setPointerCapture(e.pointerId);
   const p = point(e);
@@ -510,6 +534,20 @@ addEventListener('drop', (e) => {
 });
 
 new ResizeObserver(() => send('resize', viewSize())).observe($('view'));
+
+const scales = [...new Set([devicePixelRatio, scale, 1.5, 1])]
+    .filter((value) => value <= Math.max(devicePixelRatio, scale))
+    .sort((a, b) => b - a);
+for (const value of scales) {
+  $('scale').add(new Option(`${Number(value.toFixed(2))}×`, value, false,
+                            value === scale));
+}
+$('scale').hidden = scales.length < 2;
+$('scale').onchange = () => {
+  scale = Number($('scale').value);
+  localStorage.setItem(SCALE, scale);
+  send('resize', viewSize());
+};
 
 const siteStorage = Object.fromEntries(Object.entries(localStorage)
     .filter(([key]) => key.startsWith(STORAGE))
