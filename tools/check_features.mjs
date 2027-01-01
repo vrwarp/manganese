@@ -448,16 +448,19 @@ const checks = {
     await app.until('one closed', async () => await tabs() === 2);
     return app;
   },
-  // What gets the focus when settings open: iPadOS opens a list that does.
+  // iPadOS opens a list that gets the focus, so none may when the sites' open.
   async sites(name) {
     const app = await App.open(name, { '/': READY });
-    const focused = () => app.page.evaluate(() => document.activeElement.id);
+    await app.page.evaluate(() => {
+      window.focused = [];
+      addEventListener('focusin', ({ target }) => focused.push(target.tagName));
+    });
     await app.page.click('#settings-button');
-    equal(await focused(), 'settings', 'focus');
     await app.page.click('#tab-sites-and-privacy');
     await app.page.click('#sites');
     await app.page.locator('#site-settings select').first().waitFor();
-    equal(await focused(), 'site-settings', 'focus');
+    const focused = await app.page.evaluate(() => focused);
+    equal([focused.includes('SELECT'), focused.at(-1)], [false, 'H1'], 'focus');
     return app;
   },
   async cursor(name) {

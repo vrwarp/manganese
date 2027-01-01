@@ -59,7 +59,7 @@
 .choice li { margin: 6px 0; }
 #welcome button { height: 42px; padding: 0 16px; border-radius: 10px; font-size: 16px; }
 #site-settings { width: min(460px, calc(100vw - 32px)); max-height: 80vh; padding: 20px; border: 1px solid #c8c8cc; border-radius: 14px; background: #f2f2f4; color: inherit; }
-#site-settings:focus { outline: none; }
+#site-settings h1:focus { outline: none; }
 #site-settings::backdrop { background: #0003; }
 #site-settings h1 { margin: 0 0 8px; font-size: 20px; }
 #site-settings h2 { margin: 16px 0 0; font-size: 15px; overflow-wrap: anywhere; }
