@@ -11,8 +11,8 @@ header { position: fixed; inset: 0 0 auto; z-index: 1; height: var(--bar); displ
 #bookmark[aria-pressed=true] svg { fill: #f5b301; stroke: #b98500; }
 #toolbar { display: flex; gap: 6px; align-items: center; min-width: 0; }
 /* Clear of the window's own buttons, over the top left corner. See window.js. */
-[data-windowed] { --top: max(34px, calc(6px + env(safe-area-inset-top, 0px))); }
-[data-windowed] header { padding-left: 72px; padding-right: 16px; }
+[data-windowed] { --top: max(calc(34px * var(--zoom, 1)), calc(6px + env(safe-area-inset-top, 0px))); }
+[data-windowed] header { padding-left: calc(72px * var(--zoom, 1)); padding-right: 16px; }
 button { min-width: 36px; height: 34px; border: 0; border-radius: 8px; background: none; font-size: 20px; color: inherit; }
 button:disabled { opacity: .3; }
 #go { flex: 1; }
