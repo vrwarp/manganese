@@ -324,8 +324,9 @@ export function createTabs({ element, header, appleHost, another, onActivate,
     else open();
   }
 
-  // Where this browser lets them through. Apple's systems may keep Command with
-  // some of them for themselves, so there Control does as well.
+  // Where this browser lets them through. iPadOS closes an installed app with
+  // Command-W, without a beforeunload event, so on Apple's systems Control does
+  // as well.
   function keydown(e) {
     const mod = e.ctrlKey !== e.metaKey && (e.ctrlKey || appleHost);
     const letter = letterOf(e);

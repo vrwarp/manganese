@@ -451,6 +451,21 @@ const checks = {
     await app.until('one closed', async () => await tabs() === 2);
     return app;
   },
+  // iPadOS opens a list that gets the focus, so none may when the sites' open.
+  async sites(name) {
+    const app = await App.open(name, { '/': READY });
+    await app.page.evaluate(() => {
+      window.focused = [];
+      addEventListener('focusin', ({ target }) => focused.push(target.tagName));
+    });
+    await app.page.click('#settings-button');
+    await app.page.click('#tab-sites-and-privacy');
+    await app.page.click('#sites');
+    await app.page.locator('#site-settings select').first().waitFor();
+    const focused = await app.page.evaluate(() => focused);
+    equal([focused.includes('SELECT'), focused.at(-1)], [false, 'H1'], 'focus');
+    return app;
+  },
   async cursor(name) {
     const dot = '<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20">' +
         '<rect width="20" height="20" fill="red"/></svg>';
