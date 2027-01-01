@@ -160,7 +160,7 @@ export default async function createEngine({ host, preinitializedWebGPUDevice })
       const { width, height } = size;
       if (device) {
         device.queue.copyExternalImageToTexture(
-            { source: layer }, { texture: host.canvasTexture() },
+            { source: layer }, { texture: host.canvasTexture(size.width, size.height) },
             [width, height]);
         return 1;
       }

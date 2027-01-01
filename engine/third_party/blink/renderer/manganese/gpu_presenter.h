@@ -22,9 +22,9 @@ namespace manganese {
 // False if the host gave no device. Call once.
 bool InitializeGpu();
 
-// The canvas for one frame of the host's current canvas texture, or null.
+// The canvas for one frame of this size on the host's canvas, or null.
 // Every BeginGpuFrame() that returns one is followed by EndGpuFrame().
-SkCanvas* BeginGpuFrame();
+SkCanvas* BeginGpuFrame(int width, int height);
 void EndGpuFrame();
 
 // A surface to draw into outside of the frame, or null, and what has been drawn

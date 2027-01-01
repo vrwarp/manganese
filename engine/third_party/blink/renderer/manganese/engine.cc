@@ -709,7 +709,8 @@ class Engine final : public blink::WebViewClient,
       view->DidBeginMainFrame();
       web_view_->GetPage()->Animator().PostAnimate();
     }
-    if (SkCanvas* gpu_canvas = has_gpu_ ? BeginGpuFrame() : nullptr) {
+    if (SkCanvas* gpu_canvas = has_gpu_ ? BeginGpuFrame(size_.width(), size_.height())
+                                    : nullptr) {
       gpu_canvas->clear(SK_ColorWHITE);
       cc::SkiaPaintCanvas canvas(gpu_canvas);
       Paint(canvas);

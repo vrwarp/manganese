@@ -10023,7 +10023,7 @@ index 40ae5ea..81246d9 100644
              isWrite ? wgpu::MapMode::Write : wgpu::MapMode::Read,
              0,
 diff --git a/third_party/skia/src/gpu/graphite/dawn/DawnCaps.cpp b/third_party/skia/src/gpu/graphite/dawn/DawnCaps.cpp
-index 3a39e05..8ab8f58 100644
+index 3a39e05..849f1ea 100644
 --- a/third_party/skia/src/gpu/graphite/dawn/DawnCaps.cpp
 +++ b/third_party/skia/src/gpu/graphite/dawn/DawnCaps.cpp
 @@ -294,10 +294,9 @@ void DawnCaps::initCaps(const DawnBackendContext& backendContext, const ContextO
@@ -10039,8 +10039,30 @@ index 3a39e05..8ab8f58 100644
  #else
      wgpu::CompatibilityModeLimits compatLimits;
      wgpu::Limits limits{.nextInChain = &compatLimits};
+@@ -414,6 +413,13 @@ void DawnCaps::initCaps(const DawnBackendContext& backendContext, const ContextO
+     }
+ #endif
+ 
++#if defined(__EMSCRIPTEN__)
++    // Resolves as the pass ends, straight into the target, which needs attachments of its size.
++    // Emulation would sample a smaller one, reused by many passes, with offsets in the instance
++    // index: Safari on Apple's GPUs then showed other passes' pixels.
++    fEmulateLoadStoreResolve = false;
++    fAttachmentSizePolicy = AttachmentSizePolicy::kExact;
++#else
+     if (!fSupportsPartialLoadResolve &&
+         fSupportedTransientAttachmentUsage == wgpu::TextureUsage::None) {
+         // If the device doesn't support partial resolve nor transient attachments, we will emulate
+@@ -430,6 +436,7 @@ void DawnCaps::initCaps(const DawnBackendContext& backendContext, const ContextO
+         // others).
+         fSupportedResolveTextureLoadOp = std::nullopt;
+     }
++#endif
+ 
+     if (backendContext.fDevice.HasFeature(wgpu::FeatureName::TimestampQuery)) {
+         // Native Dawn has an API for writing timestamps on command buffers. WebGPU only supports
 diff --git a/third_party/skia/src/gpu/graphite/dawn/DawnCommandBuffer.cpp b/third_party/skia/src/gpu/graphite/dawn/DawnCommandBuffer.cpp
-index ccfef80..e4ef534 100644
+index ccfef80..abdf3c6 100644
 --- a/third_party/skia/src/gpu/graphite/dawn/DawnCommandBuffer.cpp
 +++ b/third_party/skia/src/gpu/graphite/dawn/DawnCommandBuffer.cpp
 @@ -27,10 +27,6 @@
@@ -10063,7 +10085,49 @@ index ccfef80..e4ef534 100644
      wgpu::RenderPassTimestampWrites wgpuTimestampWrites;
  #else
      wgpu::PassTimestampWrites wgpuTimestampWrites;
-@@ -1139,7 +1135,7 @@ void DawnCommandBuffer::beginComputePass() {
+@@ -540,6 +536,41 @@ bool DawnCommandBuffer::emulateLoadMSAAFromResolveAndBeginRenderPassEncoder(
+         const DawnTexture* resolveTexture) {
+     SkASSERT(!fActiveRenderPassEncoder);
+ 
++#if defined(__EMSCRIPTEN__)
++    // Only for passes that keep what is in the target. It cannot be sampled in the pass that
++    // resolves to it, so a pass of its own copies it into the samples first.
++    SkASSERT(resolveOffset.isZero() && msaaTexture->dimensions() == resolveTexture->dimensions());
++    RenderPassDesc loadDesc = {};
++    loadDesc.fColorAttachment = intendedRenderPassDesc.fColorAttachment;
++    loadDesc.fSampleCount = intendedRenderPassDesc.fSampleCount;
++
++    wgpu::RenderPassColorAttachment samples = intendedDawnRenderPassDesc.colorAttachments[0];
++    samples.resolveTarget = nullptr;
++    samples.loadOp = wgpu::LoadOp::Clear;
++    samples.storeOp = wgpu::StoreOp::Store;
++    wgpu::RenderPassDescriptor loadPass;
++    loadPass.colorAttachmentCount = 1;
++    loadPass.colorAttachments = &samples;
++    auto loadEncoder = fCommandEncoder.BeginRenderPass(&loadPass);
++    const bool loaded = this->doBlitWithDraw(loadEncoder,
++                                             loadDesc,
++                                             resolveTexture->renderTextureView(),
++                                             SampleCount::k1,
++                                             /*srcOffset=*/{0, 0},
++                                             SkIRect::MakeSize(msaaTexture->dimensions()));
++    loadEncoder.End();
++    if (!loaded) {
++        return false;
++    }
++
++    wgpu::RenderPassColorAttachment color = intendedDawnRenderPassDesc.colorAttachments[0];
++    color.loadOp = wgpu::LoadOp::Load;
++    wgpu::RenderPassDescriptor pass = intendedDawnRenderPassDesc;
++    pass.colorAttachments = &color;
++    fActiveRenderPassEncoder = fCommandEncoder.BeginRenderPass(&pass);
++    return true;
++#endif
++
+     const bool loadResolve =
+             intendedRenderPassDesc.fColorResolveAttachment.fLoadOp == LoadOp::kLoad;
+ 
+@@ -1139,7 +1170,7 @@ void DawnCommandBuffer::beginComputePass() {
      SkASSERT(!fActiveComputePassEncoder);
      wgpu::ComputePassDescriptor wgpuComputePassDescriptor = {};
  #if WGPU_TIMESTAMP_WRITES_DEFINED

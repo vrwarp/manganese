@@ -10539,7 +10539,7 @@ function manganese_js_websocket_close(id,code,reason) { Module["host"]["websocke
 function manganese_js_websocket_abort(id) { Module["host"]["websocketAbort"](id); }
 function manganese_js_websocket_consumed(id,bytes) { Module["host"]["websocketConsumed"](id, bytes); }
 function manganese_js_has_gpu() { return Module["preinitializedWebGPUDevice"] ? 1 : 0; }
-function manganese_js_canvas_texture() { const texture = Module["host"]["canvasTexture"](); return texture ? WebGPU.importJsTexture(texture) : 0; }
+function manganese_js_canvas_texture(width,height) { const texture = Module["host"]["canvasTexture"](width, height); return texture ? WebGPU.importJsTexture(texture) : 0; }
 function manganese_js_media_upload(player,texture) { const host = Module["host"]; return host["mediaUpload"](player, WebGPU.getJsObject(texture)) ? 1 : 0; }
 
 // Imports from the Wasm binary.

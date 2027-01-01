@@ -33,8 +33,8 @@ EM_JS_DEPS(manganese_gpu, "$WebGPU,emscripten_webgpu_get_device");
 EM_JS(int, manganese_js_has_gpu, (), {
   return Module["preinitializedWebGPUDevice"] ? 1 : 0;
 });
-EM_JS(WGPUTexture, manganese_js_canvas_texture, (), {
-  const texture = Module["host"]["canvasTexture"]();
+EM_JS(WGPUTexture, manganese_js_canvas_texture, (int width, int height), {
+  const texture = Module["host"]["canvasTexture"](width, height);
   return texture ? WebGPU.importJsTexture(texture) : 0;
 });
 EM_JS(int, manganese_js_media_upload, (int player, WGPUTexture texture), {
@@ -169,12 +169,12 @@ bool InitializeGpu() {
   return true;
 }
 
-SkCanvas* BeginGpuFrame() {
+SkCanvas* BeginGpuFrame(int width, int height) {
   if (!g_gpu) {
     return nullptr;
   }
   g_gpu->context->checkAsyncWorkCompletion();
-  g_gpu->texture = wgpu::Texture::Acquire(manganese_js_canvas_texture());
+  g_gpu->texture = wgpu::Texture::Acquire(manganese_js_canvas_texture(width, height));
   if (!g_gpu->texture) {
     return nullptr;
   }
