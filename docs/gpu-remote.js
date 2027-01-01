@@ -12,6 +12,8 @@
 // that does is kept here. Only what Graphite uses, through Emscripten's
 // bindings, is covered.
 
+import { HardwareResolve } from './gpu-resolve.js';
+
 // --- In the Worker ---
 
 let send;  // Posts a message to the page.
@@ -301,6 +303,11 @@ export function servePage(device, canvas, post, report) {
   const context = canvas.getContext('webgpu');
   context.configure({ device, format, usage, alphaMode: 'opaque' });
   const objects = new Map([[1, device], [2, device.queue]]);
+  let added = 0;
+  const resolve = new HardwareResolve(device, (object) => {
+    objects.set(--added, object);  // The Worker's ids are positive.
+    return { remote: added };
+  });
 
   const unpack = (value) => {
     if (typeof value !== 'object' || value === null ||
@@ -383,6 +390,7 @@ export function servePage(device, canvas, post, report) {
       canvas: { format, usage },
     },
     receive({ calls = [], forget = [] }) {
+      resolve.rewrite(calls);
       for (const one of calls) {
         try {
           make(one);
@@ -391,7 +399,10 @@ export function servePage(device, canvas, post, report) {
           if (one[4]) answer(one[4], Promise.reject(error));
         }
       }
-      for (const id of forget) objects.delete(id);
+      for (const id of forget) {
+        objects.delete(id);
+        resolve.forget(id);
+      }
     },
   };
 }
