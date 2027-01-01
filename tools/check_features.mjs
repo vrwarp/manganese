@@ -448,40 +448,6 @@ const checks = {
     await app.until('one closed', async () => await tabs() === 2);
     return app;
   },
-  // The app asks before it is closed, if that is set, but not when it reloads.
-  async closing(name) {
-    const app = await App.open(name, { '/': READY });
-    const asked = [];
-    app.page.on('dialog', (dialog) => {
-      asked.push(dialog.type());
-      dialog.dismiss();
-    });
-    const close = async () => {
-      await app.page.close({ runBeforeUnload: true });
-      await app.rest(700).catch(() => {});
-    };
-    const set = async (id) => {
-      await app.page.click('#settings-button');
-      await app.page.click(id === 'compositor' ? '#tab-developer' : '#tab-general');
-      await app.page.click(`#${id}`);
-      await app.page.click('#settings-save');
-    };
-    await set('ask-closing');
-    await app.rest(300);
-    await close();
-    equal(asked, ['beforeunload'], 'asked');
-    await set('compositor');  // Which restarts the app.
-    await app.hears('ready', 40000);
-    equal(asked.length, 1, 'questions after a restart');
-    await app.rest(500);
-    await set('ask-closing');
-    await app.rest(300);
-    const other = await app.page.context().newPage();
-    await close();
-    equal([asked.length, app.page.isClosed()], [1, true], 'without the setting');
-    app.page = other;
-    return app;
-  },
   async cursor(name) {
     const dot = '<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20">' +
         '<rect width="20" height="20" fill="red"/></svg>';

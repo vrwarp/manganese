@@ -9,7 +9,6 @@
 // a new tab is in the toolbar instead.
 
 import { letterOf } from './keys.js';
-import { closeWindow } from './leaving.js';
 import { badge } from './home.js';
 import { iconOf, onIcons } from './favicons.js';
 
@@ -325,8 +324,9 @@ export function createTabs({ element, header, appleHost, another, onActivate,
     else open();
   }
 
-  // Where this browser lets them through. Apple's systems may keep Command with
-  // some of them for themselves, so there Control does as well.
+  // Where this browser lets them through. iPadOS closes an installed app with
+  // Command-W, without a beforeunload event, so on Apple's systems Control does
+  // as well.
   function keydown(e) {
     const mod = e.ctrlKey !== e.metaKey && (e.ctrlKey || appleHost);
     const letter = letterOf(e);
@@ -345,7 +345,7 @@ export function createTabs({ element, header, appleHost, another, onActivate,
     } else if (letter === 'w' && !e.shiftKey) {
       act = () => {
         // The window goes with its last tab, if it is one that may be closed.
-        if (another && tabs.length === 1) closeWindow();
+        if (another && tabs.length === 1) close();
         else requestClose(active);
       };
     } else if (letter === 'n' && !e.shiftKey) {
