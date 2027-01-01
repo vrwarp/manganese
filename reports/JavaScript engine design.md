@@ -224,7 +224,19 @@ The 20 built-in functions that ran most, in Chromium on x86:
 | Time in those functions, in a profile | 9.7 s (41% of the simulator's) | 1.3 s |
 
 They are **7.4 times as fast**, where 3 was asked for. Every suite gained, from 1.07
-times (WebComponents) to 1.67 (Vue). The iPad has not run it.
+times (WebComponents) to 1.67 (Vue).
+
+On the iPad, Safari 27.2, one iteration each:
+
+| | Off | On |
+| --- | --- | --- |
+| Score | 1.644 | 2.033 |
+| All suites together | 15.7 s | 12.2 s |
+| Least gain, TodoMVC-WebComponents | 229 ms | 218 ms |
+| Most, React-Stockcharts-SVG | 2225 ms | 1494 ms |
+
+If these functions have the share of the time there that they have on x86, 4.1 s,
+then what is left of it is 0.6 s: seven times as fast there too.
 
 Two things differ from the design above:
 
