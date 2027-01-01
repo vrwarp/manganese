@@ -561,7 +561,6 @@ const commands = {
   activateTab({ id, popup, width, height, scale, beside }) {
     if (popup) popups.add(id);
     else popups.delete(id);
-    size = { width, height };
     if (beside) {
       engine._manganese_place_tab(beside.id, beside.width, beside.height, scale);
     }
@@ -609,8 +608,9 @@ const commands = {
     engine._manganese_traverse(by);
     schedule(0);
   },
+  // Of where ordinary tabs are, and `id` is now.
   resize(message) {
-    const { width, height, scale } = message;
+    const { id, width, height, scale } = message;
     if (!started) {
       earlyResize = message;
       return;
@@ -622,6 +622,7 @@ const commands = {
       context.canvas.height = height;
     }
     engine._manganese_resize(width, height, scale);
+    engine._manganese_place_tab(id, width, height, scale);
   },
   mouse({ kind, x, y, button, clicks, modifiers }) {
     engine._manganese_mouse(kind, x, y, button, clicks, modifiers);

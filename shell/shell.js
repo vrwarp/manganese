@@ -84,6 +84,12 @@ function viewSize(tab = tabs.active) {
            height: Math.max(1, Math.round(box.height * scale)), scale };
 }
 
+function sendSizes() {
+  send('resize', { ...viewSize(tabs.front), id: tabs.front.id });
+  const { open } = popups;
+  if (ready && open?.live) send('placeTab', { id: open.id, ...viewSize(open) });
+}
+
 // In the tab in front.
 function navigate(url) {
   // A colon before a digit is a port, not a scheme.
@@ -570,7 +576,7 @@ const settings = createSettings({
   setScale(value) {
     scale = value;
     localStorage.setItem(SCALE, scale);
-    send('resize', viewSize());
+    sendSizes();
   },
   setCompositor(on) { localStorage.setItem(COMPOSITOR, on ? 'on' : 'off'); },
   clearCookies() {
@@ -977,11 +983,7 @@ addEventListener('drop', (e) => {
   keyboard.focus();
 });
 
-const resized = new ResizeObserver(() => {
-  send('resize', viewSize());
-  const other = tabs.active.popup ? tabs.front : popups.open;
-  if (ready && other?.live) send('placeTab', { id: other.id, ...viewSize(other) });
-});
+const resized = new ResizeObserver(sendSizes);
 resized.observe($('pane'));
 resized.observe(popupScreen);
 

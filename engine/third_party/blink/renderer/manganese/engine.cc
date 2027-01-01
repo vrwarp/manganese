@@ -93,15 +93,9 @@ class Engine final {
         ->BeginFrameNotExpectedSoon();
   }
 
-  // Other tabs take this on when they are shown.
+  // What tabs have until they are given a place.
   void Resize(int width, int height, float scale) {
-    size_ = gfx::Size(width, height);
-    Tab::SetScreen(size_, scale);
-    if (Tab* tab = Active()) {
-      tab->SetPlace(size_, scale);
-      tab->Fit();
-      tab->SetNeedsFrame();
-    }
+    Tab::SetScreen(gfx::Size(width, height), scale);
   }
 
   // Puts the tab `id` in front, in a place of this size, making it if there is
@@ -572,7 +566,6 @@ class Engine final {
 
   int active_ = 0;  // The id of the tab in front.
   int beside_ = 0;  // Seen next to it: a pop-up, or the page below one.
-  gfx::Size size_;
   bool has_gpu_ = false;
   bool composited_ = false;  // Draws through Chromium's compositor.
   SkBitmap bitmap_;
