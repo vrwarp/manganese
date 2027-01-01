@@ -12,13 +12,14 @@
 //   --suites A,B      only these
 //   --hash TEXT       more for the address, such as stack=40&compositor=1
 //   --dist DIR        another build than dist/
+//   --v8-flags TEXT   for a build that reads globalThis.manganeseV8Flags
+//   --counts FILE     what globalThis.simProfile() of the Worker returns, in a
+//                     build that has it
 //   --native          in Chromium itself, without the engine
-//   --json FILE       the results, and with --profile the Worker's profile
+//   --json FILE       the results
 //   --profile FILE    a CPU profile of the Worker (.cpuprofile)
 //   --verbose         everything the page says, as it says it
 //   --shot FILE       a screenshot of the end
-//   --call NAME       calls this export of the engine at the end, and prints
-//                     what the engine then says
 //
 // The times of a software GPU and a busy machine are only good for comparing.
 
@@ -42,7 +43,8 @@ const { values: options, positionals } = parseArgs({
     native: { type: 'boolean', default: false },
     json: { type: 'string' },
     profile: { type: 'string' },
-    call: { type: 'string' },
+    'v8-flags': { type: 'string' },
+    counts: { type: 'string' },
     verbose: { type: 'boolean', default: false },
     shot: { type: 'string' },
   },
@@ -131,6 +133,13 @@ async function run() {
           TYPES[path.extname(file).slice(1)] ?? 'application/octet-stream' });
     });
   }
+  if (options['v8-flags']) {
+    await page.route('**/engine-worker.js*', async (route) => {
+      const response = await route.fetch();
+      await route.fulfill({ response, body: 'globalThis.manganeseV8Flags = ' +
+          `${JSON.stringify(options['v8-flags'])};\n${await response.text()}` });
+    });
+  }
   const errors = [];
   const begun = Date.now();
   let lively = begun;
@@ -179,12 +188,9 @@ async function run() {
     const { profile } = await session.send('Profiler.stop');
     writeFileSync(options.profile, JSON.stringify(profile));
   }
-  if (options.call) {
-    for (const worker of page.workers()) {
-      await worker.evaluate((name) => globalThis.manganeseEngine?.[`_${name}`]?.(),
-                            options.call).catch(() => {});
-    }
-    await page.waitForTimeout(1500);
+  if (options.counts) {
+    const worker = page.workers().find((one) => /engine-worker/.test(one.url()));
+    writeFileSync(options.counts, await worker.evaluate(() => globalThis.simProfile()));
   }
   return { ...values, errors };
 }
