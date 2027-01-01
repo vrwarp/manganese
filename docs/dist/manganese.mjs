@@ -10507,6 +10507,9 @@ function manganese_js_canvas_texture() { const texture = Module["host"]["canvasT
 
 // Imports from the Wasm binary.
 var _free,
+  _manganese_drag_begin,
+  _manganese_drag_string,
+  _manganese_drag_file,
   _manganese_add_font,
   _manganese_start,
   _manganese_resize,
@@ -10517,6 +10520,7 @@ var _free,
   _manganese_execute,
   _manganese_mouse,
   _manganese_wheel,
+  _manganese_drag,
   _manganese_key,
   _manganese_response,
   _manganese_file_chosen,
@@ -11120,6 +11124,9 @@ var _free,
 
 function assignWasmExports(wasmExports) {
   _free = Module['_free'] = wasmExports['free'];
+  _manganese_drag_begin = Module['_manganese_drag_begin'] = wasmExports['manganese_drag_begin'];
+  _manganese_drag_string = Module['_manganese_drag_string'] = wasmExports['manganese_drag_string'];
+  _manganese_drag_file = Module['_manganese_drag_file'] = wasmExports['manganese_drag_file'];
   _manganese_add_font = Module['_manganese_add_font'] = wasmExports['manganese_add_font'];
   _manganese_start = Module['_manganese_start'] = wasmExports['manganese_start'];
   _manganese_resize = Module['_manganese_resize'] = wasmExports['manganese_resize'];
@@ -11130,6 +11137,7 @@ function assignWasmExports(wasmExports) {
   _manganese_execute = Module['_manganese_execute'] = wasmExports['manganese_execute'];
   _manganese_mouse = Module['_manganese_mouse'] = wasmExports['manganese_mouse'];
   _manganese_wheel = Module['_manganese_wheel'] = wasmExports['manganese_wheel'];
+  _manganese_drag = Module['_manganese_drag'] = wasmExports['manganese_drag'];
   _manganese_key = Module['_manganese_key'] = wasmExports['manganese_key'];
   _manganese_response = Module['_manganese_response'] = wasmExports['manganese_response'];
   _manganese_file_chosen = Module['_manganese_file_chosen'] = wasmExports['manganese_file_chosen'];
