@@ -27,6 +27,7 @@ import { ask, askFor } from './dialog.js';
 import { createFullscreen } from './fullscreen.js';
 import { TOUCH, createTouch, isTouch, touchScreen } from './touch.js';
 import { letterOf } from './keys.js';
+import { reloadApp } from './leaving.js';
 import { createCursor } from './cursor.js';
 import { createFileChooser } from './file-chooser.js';
 import { createPageDrag } from './page-drag.js';
@@ -329,7 +330,7 @@ const crashReport = createCrashReport({
                   size: viewSize(), version: $('version').textContent }),
   reload() {
     tabs.save();
-    location.reload();
+    reloadApp();
   },
 });
 
@@ -563,7 +564,7 @@ const settings = createSettings({
   },
   restart() {
     tabs.save();  // They come back.
-    location.reload();  // The engine keeps what it started with.
+    reloadApp();  // The engine keeps what it started with.
   },
 });
 $('settings-button').onclick = () => settings.open();

@@ -9,6 +9,7 @@
 // a new tab is in the toolbar instead.
 
 import { letterOf } from './keys.js';
+import { closeWindow } from './leaving.js';
 import { badge } from './home.js';
 import { iconOf, onIcons } from './favicons.js';
 
@@ -344,7 +345,7 @@ export function createTabs({ element, header, appleHost, another, onActivate,
     } else if (letter === 'w' && !e.shiftKey) {
       act = () => {
         // The window goes with its last tab, if it is one that may be closed.
-        if (another && tabs.length === 1) close();
+        if (another && tabs.length === 1) closeWindow();
         else requestClose(active);
       };
     } else if (letter === 'n' && !e.shiftKey) {
