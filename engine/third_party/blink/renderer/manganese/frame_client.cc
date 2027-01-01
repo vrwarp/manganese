@@ -82,6 +82,7 @@ namespace {
 // Child frames removed since the last full collection.
 bool g_frames_dropped = false;  // Since this was last looked at.
 size_t g_memory_after_collection = 0;
+int g_collections = 0;
 
 // Of malloc, which both heaps get their pages from. Walks all of it, so not for
 // every task.
@@ -287,6 +288,7 @@ class FrameClientImpl final : public FrameClient {
       const network::ParsedPermissionsPolicy& permissions_policy_header,
       const blink::DocumentPolicyFeatureState& document_policy_header)
       override {
+    NoteDroppedFrames(1);  // The document that was there.
     next_child_ = 0;
     ProvideStorageAreas(frame_, tab_->session());
     ProvideBlobUrlStore(frame_);
@@ -679,7 +681,12 @@ bool ShouldCollectDroppedFrames() {
                              std::max(kLeast, g_memory_after_collection / 4);
 }
 
+int CollectionsOfDroppedFrames() {
+  return g_collections;
+}
+
 void DroppedFramesCollected() {
+  ++g_collections;
   g_memory_after_collection = MemoryInUse();
 }
 

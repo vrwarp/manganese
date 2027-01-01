@@ -617,14 +617,15 @@ EMSCRIPTEN_KEEPALIVE const char* manganese_memory() {
   *json = absl::StrFormat(
       R"({"script":%d,"scriptHeld":%d,"scriptOutside":%d,"page":%d,)"
       R"("pageHeld":%d,"buffers":%d,"malloc":%d,"mallocHeld":%d,)"
-      R"("contexts":%d,"detached":%d})",
+      R"("contexts":%d,"detached":%d,"collections":%d})",
       script.used_heap_size(), script.total_physical_size(),
       script.external_memory(), blink::ProcessHeap::TotalAllocatedObjectSize(),
       blink::ProcessHeap::TotalAllocatedSpace(),
       blink::Partitions::TotalSizeOfCommittedPages(),
       static_cast<size_t>(static_cast<uint32_t>(all.uordblks)),
       static_cast<size_t>(static_cast<uint32_t>(all.arena)),
-      script.number_of_native_contexts(), script.number_of_detached_contexts());
+      script.number_of_native_contexts(), script.number_of_detached_contexts(),
+      manganese::CollectionsOfDroppedFrames());
   return json->c_str();
 }
 

@@ -39,12 +39,13 @@ class FrameClient : public blink::WebLocalFrameClient, public HistoryFrame {
                                 const NavigationSource& source) = 0;
 };
 
-// Child frames removed or tabs closed since the last full collection.
+// Child frames removed, documents left or tabs closed since the last full collection.
 void NoteDroppedFrames(int count);
 // Whether there are enough of them to collect now.
 bool ShouldCollectDroppedFrames();
 // Blink's heap has just been collected.
 void DroppedFramesCollected();
+int CollectionsOfDroppedFrames();  // So far.
 
 }  // namespace manganese
 
