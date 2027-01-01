@@ -87,6 +87,8 @@ class Engine final {
     blink::scheduler::WebThreadScheduler* scheduler = InitializeRuntime();
     has_gpu_ = InitializeGpu();
     composited_ = use_compositor && has_gpu_;
+    // For good: the compositor has pages painted whenever tasks run.
+    SetPaintingForGpu(composited_);
     Tab::Initialize(scheduler, composited_);
     Resize(width, height, scale);
     // Lets idle callbacks run whenever nothing else is ready. Nothing ends the

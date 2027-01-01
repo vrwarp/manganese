@@ -337,6 +337,70 @@ const checks = {
     return app;
   },
 
+  // A video shows, with the compositor and without, and one frame after another
+  // does not fill the memory with pixels.
+  async video(name) {
+    const browser = await chromium.launch();
+    const maker = await browser.newPage();
+    const film = Buffer.from(await maker.evaluate(async () => {
+      const canvas = document.createElement('canvas');
+      canvas.width = 640;
+      canvas.height = 360;
+      const context = canvas.getContext('2d');
+      const recorder = new MediaRecorder(canvas.captureStream(20),
+                                         { mimeType: 'video/webm;codecs=vp8' });
+      const parts = [];
+      recorder.ondataavailable = ({ data }) => parts.push(data);
+      const done = new Promise((resolve) => { recorder.onstop = resolve; });
+      recorder.start();
+      for (let i = 0; i < 20; ++i) {
+        context.fillStyle = `rgb(220,${i},0)`;
+        context.fillRect(0, 0, 640, 360);
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      recorder.stop();
+      await done;
+      return [...new Uint8Array(await new Blob(parts).arrayBuffer())];
+    }));
+    await browser.close();
+    let app;
+    for (const hash of ['&compositor=0&gpu=page', '&compositor=1&gpu=page']) {
+      await app?.close();
+      app = await App.open(name, {
+        '/': `<body style="margin:0"><video src="/film.webm" muted autoplay loop
+            style="width:640px;height:360px;display:block"></video>${READY}`,
+        '/film.webm': ['video/webm', film],
+      }, { hash });
+      const { page } = app;
+      const isRed = async () => {
+        const box = await page.locator('#page').boundingBox();
+        const shot = await page.screenshot({ clip: {
+          x: box.x + 320, y: box.y + 180, width: 4, height: 4 } });
+        const [r, g, b] = await page.evaluate(async (url) => {
+          const image = await createImageBitmap(await (await fetch(url)).blob());
+          const context = new OffscreenCanvas(4, 4).getContext('2d');
+          context.drawImage(image, 0, 0);
+          return [...context.getImageData(1, 1, 1, 1).data];
+        }, `data:image/png;base64,${shot.toString('base64')}`);
+        return r > 150 && g < 80 && b < 80;
+      };
+      await app.until(`video with ${hash}`, isRed, 20000);
+      const sent = () => page.evaluate(() => window.sent);
+      await page.evaluate(() => {
+        window.sent = 0;
+        const { unmap } = GPUBuffer.prototype;
+        GPUBuffer.prototype.unmap = function() {
+          sent += this.size;
+          return unmap.call(this);
+        };
+      });
+      await app.rest(3000);
+      const bytes = await sent();
+      if (bytes > 640 * 360 * 4 * 5) throw new Error(`${bytes} bytes sent with ${hash}`);
+    }
+    return app;
+  },
+
   // What the engine uploads goes through buffers that it gets back once the GPU
   // is done. Were they lost, the page would end for want of memory.
   async buffers(name) {
