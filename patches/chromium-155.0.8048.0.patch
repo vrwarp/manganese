@@ -3340,6 +3340,33 @@ index ce5b71f..8eb5967 100644
    };
  
    using Item = std::
+diff --git a/third_party/blink/public/platform/web_source_buffer.h b/third_party/blink/public/platform/web_source_buffer.h
+index dc1c5c3..6ce32a1 100644
+--- a/third_party/blink/public/platform/web_source_buffer.h
++++ b/third_party/blink/public/platform/web_source_buffer.h
+@@ -31,6 +31,9 @@
+ #ifndef THIRD_PARTY_BLINK_PUBLIC_PLATFORM_WEB_SOURCE_BUFFER_H_
+ #define THIRD_PARTY_BLINK_PUBLIC_PLATFORM_WEB_SOURCE_BUFFER_H_
+ 
++#if defined(__EMSCRIPTEN__)
++#include "base/functional/callback.h"
++#endif
+ #include "media/base/stream_parser.h"
+ #include "third_party/blink/public/platform/web_string.h"
+ #include "third_party/blink/public/platform/web_time_range.h"
+@@ -140,6 +143,12 @@ class WebSourceBuffer {
+   // After this method is called, this WebSourceBuffer should never use the
+   // client pointer passed to SetClient().
+   virtual void RemovedFromMediaSource() = 0;
++
++#if defined(__EMSCRIPTEN__)
++  // The host's browser appends and removes, and says later that it has. If it
++  // still has to, keeps `resume` to run when it has, and returns true.
++  virtual bool WaitForHost(base::OnceClosure resume) { return false; }
++#endif
+ };
+ 
+ }  // namespace blink
 diff --git a/third_party/blink/renderer/BUILD.gn b/third_party/blink/renderer/BUILD.gn
 index 703d8e7..91d3586 100644
 --- a/third_party/blink/renderer/BUILD.gn
@@ -3365,6 +3392,40 @@ index df02532..e59768f 100644
      "//v8",
    ]
  }
+diff --git a/third_party/blink/renderer/bindings/modules/v8/serialization/v8_script_value_deserializer_for_modules.cc b/third_party/blink/renderer/bindings/modules/v8/serialization/v8_script_value_deserializer_for_modules.cc
+index 023ee46..d503396 100644
+--- a/third_party/blink/renderer/bindings/modules/v8/serialization/v8_script_value_deserializer_for_modules.cc
++++ b/third_party/blink/renderer/bindings/modules/v8/serialization/v8_script_value_deserializer_for_modules.cc
+@@ -60,6 +60,10 @@
+ #include "third_party/blink/renderer/modules/webcodecs/video_frame.h"
+ #include "third_party/blink/renderer/modules/webcodecs/video_frame_attachment.h"
+ 
++#if defined(__EMSCRIPTEN__)
++#include "third_party/blink/renderer/core/frame/manganese_binder_hook.h"
++#endif
++
+ namespace blink {
+ 
+ ScriptWrappable* V8ScriptValueDeserializerForModules::ReadDOMObject(
+@@ -474,8 +478,17 @@ FileSystemHandle* V8ScriptValueDeserializerForModules::ReadFileSystemHandle(
+       ExecutionContext::From(GetScriptState());
+   mojo::Remote<mojom::blink::FileSystemAccessManager>
+       file_system_access_manager;
++  auto manager_receiver =
++      file_system_access_manager.BindNewPipeAndPassReceiver();
++#if defined(__EMSCRIPTEN__)
++  mojo::GenericPendingReceiver generic(std::move(manager_receiver));
++  if (!BindForManganese(execution_context, generic)) {
++    manager_receiver = generic.As<mojom::blink::FileSystemAccessManager>();
++  }
++  if (manager_receiver.is_valid())
++#endif
+   execution_context->GetBrowserInterfaceBroker().GetInterface(
+-      file_system_access_manager.BindNewPipeAndPassReceiver());
++      std::move(manager_receiver));
+ 
+   // Clone the FileSystemHandle object.
+   switch (tag) {
 diff --git a/third_party/blink/renderer/core/BUILD.gn b/third_party/blink/renderer/core/BUILD.gn
 index 3a0a1f6..17aa3a3 100644
 --- a/third_party/blink/renderer/core/BUILD.gn
@@ -3847,6 +3908,56 @@ index 467ab76..3ecc086 100644
      case CSPDirectiveName::ReportTo:
      case CSPDirectiveName::ReportURI:
      case CSPDirectiveName::RequireTrustedTypesFor:
+diff --git a/third_party/blink/renderer/core/frame/fullscreen_controller.cc b/third_party/blink/renderer/core/frame/fullscreen_controller.cc
+index 885ef9a..3f34505 100644
+--- a/third_party/blink/renderer/core/frame/fullscreen_controller.cc
++++ b/third_party/blink/renderer/core/frame/fullscreen_controller.cc
+@@ -52,6 +52,10 @@
+ #include "third_party/blink/renderer/core/page/spatial_navigation_controller.h"
+ #include "third_party/blink/renderer/platform/widget/frame_widget.h"
+ 
++#if defined(__EMSCRIPTEN__)
++extern "C" void manganese_fullscreen(int on);
++#endif
++
+ namespace blink {
+ 
+ namespace {
+@@ -256,10 +260,19 @@ void FullscreenController::EnterFullscreen(LocalFrame& frame,
+   // Don't send redundant EnterFullscreen message to the browser for the
+   // ancestor frames if the subframe has already entered fullscreen.
+   if (!(request_type & FullscreenRequestType::kForCrossProcessDescendant)) {
++#if defined(__EMSCRIPTEN__)
++    // There is no browser process: the host page is told, and it is granted.
++    manganese_fullscreen(1);
++    frame.GetTaskRunner(TaskType::kInternalDefault)
++        ->PostTask(FROM_HERE,
++                   BindOnce(&FullscreenController::DidEnterFullscreen,
++                            Unretained(this)));
++#else
+     frame.GetLocalFrameHostRemote().EnterFullscreen(
+         std::move(fullscreen_options),
+         BindOnce(&FullscreenController::EnterFullscreenCallback,
+                  Unretained(this)));
++#endif
+   }
+ 
+   if (state_ == State::kInitial)
+@@ -277,7 +290,14 @@ void FullscreenController::ExitFullscreen(LocalFrame& frame) {
+   if (state_ != State::kFullscreen)
+     return;
+ 
++#if defined(__EMSCRIPTEN__)
++  manganese_fullscreen(0);
++  frame.GetTaskRunner(TaskType::kInternalDefault)
++      ->PostTask(FROM_HERE, BindOnce(&FullscreenController::DidExitFullscreen,
++                                     Unretained(this)));
++#else
+   frame.GetLocalFrameHostRemote().ExitFullscreen();
++#endif
+ 
+   state_ = State::kExitingFullscreen;
+ }
 diff --git a/third_party/blink/renderer/core/frame/local_frame.cc b/third_party/blink/renderer/core/frame/local_frame.cc
 index 2353698..d404d16 100644
 --- a/third_party/blink/renderer/core/frame/local_frame.cc
@@ -3893,28 +4004,39 @@ index 2353698..d404d16 100644
    const KURL& url = request.Url();
    // Pass data URL through blob.
 diff --git a/third_party/blink/renderer/core/frame/local_frame_client_impl.cc b/third_party/blink/renderer/core/frame/local_frame_client_impl.cc
-index d1d9374..557669f 100644
+index d1d9374..44108ec 100644
 --- a/third_party/blink/renderer/core/frame/local_frame_client_impl.cc
 +++ b/third_party/blink/renderer/core/frame/local_frame_client_impl.cc
-@@ -31,6 +31,10 @@
+@@ -31,6 +31,11 @@
  
  #include "third_party/blink/renderer/core/frame/local_frame_client_impl.h"
  
 +#if defined(__EMSCRIPTEN__)
++#include "third_party/blink/renderer/core/frame/manganese_binder_hook.h"
 +#include "third_party/blink/renderer/core/frame/manganese_history_hook.h"
 +#endif
 +
  #include <utility>
  #include <vector>
  
-@@ -820,6 +824,16 @@ void LocalFrameClientImpl::DidStopLoading() {
+@@ -820,6 +825,26 @@ void LocalFrameClientImpl::DidStopLoading() {
    }
  }
  
 +#if defined(__EMSCRIPTEN__)
 +namespace {
 +ManganeseHistoryHandler g_manganese_history_handler = nullptr;
++ManganeseBinder g_manganese_binder = nullptr;
 +}  // namespace
++
++void SetManganeseBinder(ManganeseBinder binder) {
++  g_manganese_binder = binder;
++}
++
++bool BindForManganese(ExecutionContext* context,
++                      mojo::GenericPendingReceiver& receiver) {
++  return g_manganese_binder && g_manganese_binder(context, receiver);
++}
 +
 +void SetManganeseHistoryHandler(ManganeseHistoryHandler handler) {
 +  g_manganese_history_handler = handler;
@@ -3924,7 +4046,7 @@ index d1d9374..557669f 100644
  bool LocalFrameClientImpl::NavigateBackForward(
      int offset,
      base::TimeTicks actual_navigation_start,
-@@ -836,6 +850,14 @@ bool LocalFrameClientImpl::NavigateBackForward(
+@@ -836,6 +861,14 @@ bool LocalFrameClientImpl::NavigateBackForward(
      return false;
    }
  
@@ -3939,6 +4061,38 @@ index d1d9374..557669f 100644
    bool has_user_gesture =
        LocalFrame::HasTransientUserActivation(web_frame_->GetFrame());
    web_frame_->GetFrame()->GetLocalFrameHostRemote().GoToEntryAtOffset(
+diff --git b/third_party/blink/renderer/core/frame/manganese_binder_hook.h b/third_party/blink/renderer/core/frame/manganese_binder_hook.h
+new file mode 100644
+index 0000000..0686810
+--- /dev/null
++++ b/third_party/blink/renderer/core/frame/manganese_binder_hook.h
+@@ -0,0 +1,26 @@
++// Copyright 2027 The Manganese Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef THIRD_PARTY_BLINK_RENDERER_CORE_FRAME_MANGANESE_BINDER_HOOK_H_
++#define THIRD_PARTY_BLINK_RENDERER_CORE_FRAME_MANGANESE_BINDER_HOOK_H_
++
++#include "mojo/public/cpp/bindings/generic_pending_receiver.h"
++#include "third_party/blink/renderer/core/core_export.h"
++
++namespace blink {
++
++class ExecutionContext;
++
++// Frames here share one interface broker, which cannot say who asks. For what
++// is kept per origin, the embedder takes the receiver with the context.
++using ManganeseBinder = bool (*)(ExecutionContext*,
++                                 mojo::GenericPendingReceiver&);
++CORE_EXPORT void SetManganeseBinder(ManganeseBinder binder);
++// Whether the embedder took `receiver`.
++CORE_EXPORT bool BindForManganese(ExecutionContext* context,
++                                  mojo::GenericPendingReceiver& receiver);
++
++}  // namespace blink
++
++#endif  // THIRD_PARTY_BLINK_RENDERER_CORE_FRAME_MANGANESE_BINDER_HOOK_H_
 diff --git b/third_party/blink/renderer/core/frame/manganese_download_hook.h b/third_party/blink/renderer/core/frame/manganese_download_hook.h
 new file mode 100644
 index 0000000..3571689
@@ -3967,6 +4121,53 @@ index 0000000..3571689
 +}  // namespace blink
 +
 +#endif  // THIRD_PARTY_BLINK_RENDERER_CORE_FRAME_MANGANESE_DOWNLOAD_HOOK_H_
+diff --git b/third_party/blink/renderer/core/frame/manganese_drag_hook.h b/third_party/blink/renderer/core/frame/manganese_drag_hook.h
+new file mode 100644
+index 0000000..842de90
+--- /dev/null
++++ b/third_party/blink/renderer/core/frame/manganese_drag_hook.h
+@@ -0,0 +1,41 @@
++// Copyright 2027 The Manganese Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef THIRD_PARTY_BLINK_RENDERER_CORE_FRAME_MANGANESE_DRAG_HOOK_H_
++#define THIRD_PARTY_BLINK_RENDERER_CORE_FRAME_MANGANESE_DRAG_HOOK_H_
++
++#include "third_party/blink/public/common/page/drag_operation.h"
++#include "third_party/blink/renderer/core/core_export.h"
++
++class SkBitmap;
++
++namespace gfx {
++class PointF;
++class Vector2d;
++}
++
++namespace blink {
++
++class WebDragData;
++class WebFrameWidgetImpl;
++class WebInputEvent;
++
++// There is no browser process to run a drag that starts in a page, so the
++// embedder does: it is told of the start, and of the input that the widget
++// ignores until the drag is over.
++struct ManganeseDragHandler {
++  void (*start)(WebFrameWidgetImpl*,
++                const WebDragData&,
++                DragOperationsMask,
++                const SkBitmap& image,
++                const gfx::Vector2d& cursor_offset,
++                // Where the drag began, in the viewport.
++                const gfx::PointF& pointer);
++  void (*input)(WebFrameWidgetImpl*, const WebInputEvent&);
++};
++CORE_EXPORT void SetManganeseDragHandler(ManganeseDragHandler handler);
++
++}  // namespace blink
++
++#endif  // THIRD_PARTY_BLINK_RENDERER_CORE_FRAME_MANGANESE_DRAG_HOOK_H_
 diff --git b/third_party/blink/renderer/core/frame/manganese_history_hook.h b/third_party/blink/renderer/core/frame/manganese_history_hook.h
 new file mode 100644
 index 0000000..dd426a0
@@ -3997,10 +4198,10 @@ index 0000000..dd426a0
 +#endif  // THIRD_PARTY_BLINK_RENDERER_CORE_FRAME_MANGANESE_HISTORY_HOOK_H_
 diff --git b/third_party/blink/renderer/core/frame/manganese_window_hook.h b/third_party/blink/renderer/core/frame/manganese_window_hook.h
 new file mode 100644
-index 0000000..537c177
+index 0000000..735fcf4
 --- /dev/null
 +++ b/third_party/blink/renderer/core/frame/manganese_window_hook.h
-@@ -0,0 +1,32 @@
+@@ -0,0 +1,39 @@
 +// Copyright 2027 The Manganese Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -4009,6 +4210,7 @@ index 0000000..537c177
 +#define THIRD_PARTY_BLINK_RENDERER_CORE_FRAME_MANGANESE_WINDOW_HOOK_H_
 +
 +#include "third_party/blink/renderer/core/core_export.h"
++#include "third_party/blink/renderer/platform/wtf/text/wtf_string.h"
 +
 +namespace blink {
 +
@@ -4025,6 +4227,12 @@ index 0000000..537c177
 +  // A page asked to be asked before it is left. Returns whether to leave now;
 +  // nothing can wait here for the user's answer.
 +  bool (*confirm_unload)(LocalFrame*, bool is_reload) = nullptr;
++  // Asks the user, for a `kind` of "alert", "confirm" or "prompt", and returns
++  // the answer: null for Cancel.
++  String (*dialog)(LocalFrame*,
++                   const char* kind,
++                   const String& message,
++                   const String& initial) = nullptr;
 +};
 +
 +CORE_EXPORT void SetManganeseWindowHooks(const ManganeseWindowHooks& hooks);
@@ -4034,10 +4242,52 @@ index 0000000..537c177
 +
 +#endif  // THIRD_PARTY_BLINK_RENDERER_CORE_FRAME_MANGANESE_WINDOW_HOOK_H_
 diff --git a/third_party/blink/renderer/core/frame/web_frame_widget_impl.cc b/third_party/blink/renderer/core/frame/web_frame_widget_impl.cc
-index aae6a60..c53e8c6 100644
+index aae6a60..4e8cca5 100644
 --- a/third_party/blink/renderer/core/frame/web_frame_widget_impl.cc
 +++ b/third_party/blink/renderer/core/frame/web_frame_widget_impl.cc
-@@ -1640,11 +1640,13 @@ bool WebFrameWidgetImpl::IsScrollGestureActive() const {
+@@ -28,6 +28,7 @@
+  * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+  */
+ 
++#include "third_party/blink/renderer/core/frame/manganese_drag_hook.h"
+ #include "third_party/blink/renderer/core/frame/web_frame_widget_impl.h"
+ 
+ #include <algorithm>
+@@ -1473,6 +1474,16 @@ void WebFrameWidgetImpl::CancelDrag() {
+   current_drag_data_ = nullptr;
+ }
+ 
++#if defined(__EMSCRIPTEN__)
++namespace {
++ManganeseDragHandler g_manganese_drag_handler = {};
++}  // namespace
++
++void SetManganeseDragHandler(ManganeseDragHandler handler) {
++  g_manganese_drag_handler = handler;
++}
++#endif
++
+ void WebFrameWidgetImpl::StartDragging(LocalFrame* source_frame,
+                                        const WebDragData& drag_data,
+                                        DragOperationsMask operations_allowed,
+@@ -1485,6 +1496,16 @@ void WebFrameWidgetImpl::StartDragging(LocalFrame* source_frame,
+     return;
+   }
+ 
++#if defined(__EMSCRIPTEN__)
++  if (g_manganese_drag_handler.start) {
++    g_manganese_drag_handler.start(this, drag_data, operations_allowed,
++                                   drag_image, cursor_offset,
++                                   gfx::PointF(drag_obj_rect.origin() +
++                                               cursor_offset));
++    return;
++  }
++#endif
++
+   gfx::Vector2d offset_in_dips =
+       widget_base_->BlinkSpaceToFlooredDIPs(gfx::Point() + cursor_offset)
+           .OffsetFromOrigin();
+@@ -1640,11 +1661,13 @@ bool WebFrameWidgetImpl::IsScrollGestureActive() const {
  
  void WebFrameWidgetImpl::RequestViewportScreenshot(
      const base::UnguessableToken& token) {
@@ -4053,7 +4303,7 @@ index aae6a60..c53e8c6 100644
  }
  
  void WebFrameWidgetImpl::OnDevToolsSessionConnectionChanged(bool attached) {
-@@ -1686,7 +1688,15 @@ void WebFrameWidgetImpl::RequestDecode(const cc::DrawImage& image,
+@@ -1686,7 +1709,15 @@ void WebFrameWidgetImpl::RequestDecode(const cc::DrawImage& image,
    if (auto* layer_tree_host = widget_base_->LayerTreeHost()) {
      layer_tree_host->QueueImageDecode(image, std::move(callback), speculative);
    } else {
@@ -4069,7 +4319,7 @@ index aae6a60..c53e8c6 100644
    }
  }
  
-@@ -1706,32 +1716,37 @@ void WebFrameWidgetImpl::Trace(Visitor* visitor) const {
+@@ -1706,32 +1737,37 @@ void WebFrameWidgetImpl::Trace(Visitor* visitor) const {
  void WebFrameWidgetImpl::SetNeedsRecalculateRasterScales() {
    if (!View()->does_composite())
      return;
@@ -4112,7 +4362,7 @@ index aae6a60..c53e8c6 100644
        prefers_reduced_motion);
  }
  
-@@ -1739,7 +1754,8 @@ void WebFrameWidgetImpl::StartPageScaleAnimation(const gfx::Point& destination,
+@@ -1739,7 +1775,8 @@ void WebFrameWidgetImpl::StartPageScaleAnimation(const gfx::Point& destination,
                                                   bool use_anchor,
                                                   float new_page_scale,
                                                   base::TimeDelta duration) {
@@ -4122,7 +4372,7 @@ index aae6a60..c53e8c6 100644
        destination, use_anchor, new_page_scale, duration);
  }
  
-@@ -1926,7 +1942,8 @@ void WebFrameWidgetImpl::ScheduleAnimation(cc::BeginMainFrameReason reason,
+@@ -1926,7 +1963,8 @@ void WebFrameWidgetImpl::ScheduleAnimation(cc::BeginMainFrameReason reason,
      return;
    }
  
@@ -4132,7 +4382,7 @@ index aae6a60..c53e8c6 100644
  }
  
  void WebFrameWidgetImpl::FocusChanged(mojom::blink::FocusState focus_state) {
-@@ -2036,7 +2053,8 @@ void WebFrameWidgetImpl::UpdateVisualProperties(
+@@ -2036,7 +2074,8 @@ void WebFrameWidgetImpl::UpdateVisualProperties(
      // the compositor does in order to produce its output at the correct scale.
      float combined_scale_factor = visual_properties.page_scale_factor *
                                    visual_properties.compositing_scale_factor;
@@ -4142,7 +4392,7 @@ index aae6a60..c53e8c6 100644
          combined_scale_factor, visual_properties.is_pinch_gesture_active);
  
      NotifyPageScaleFactorChanged(visual_properties.page_scale_factor,
-@@ -2047,7 +2065,8 @@ void WebFrameWidgetImpl::UpdateVisualProperties(
+@@ -2047,7 +2086,8 @@ void WebFrameWidgetImpl::UpdateVisualProperties(
    } else {
      // Ensure the external scale factor in top-level widgets is reset as it may
      // be leftover from when a widget was nested and was promoted to top level.
@@ -4152,7 +4402,7 @@ index aae6a60..c53e8c6 100644
          1.f,
          /*is_external_pinch_gesture_active=*/false);
    }
-@@ -2216,12 +2235,14 @@ void WebFrameWidgetImpl::UpdateBrowserControlsState(
+@@ -2216,12 +2256,14 @@ void WebFrameWidgetImpl::UpdateBrowserControlsState(
      base::optional_ref<const cc::BrowserControlsOffsetTagModifications>
          offset_tag_modifications) {
    DCHECK(View()->does_composite());
@@ -4169,7 +4419,7 @@ index aae6a60..c53e8c6 100644
  }
  
  void WebFrameWidgetImpl::SetEventListenerProperties(
-@@ -2231,7 +2252,8 @@ void WebFrameWidgetImpl::SetEventListenerProperties(
+@@ -2231,7 +2273,8 @@ void WebFrameWidgetImpl::SetEventListenerProperties(
      return;
    }
  
@@ -4179,7 +4429,7 @@ index aae6a60..c53e8c6 100644
        listener_class, listener_properties);
  
    if (listener_class == cc::EventListenerClass::kTouchStartOrMove ||
-@@ -2259,6 +2281,9 @@ void WebFrameWidgetImpl::SetEventListenerProperties(
+@@ -2259,6 +2302,9 @@ void WebFrameWidgetImpl::SetEventListenerProperties(
  
  cc::EventListenerProperties WebFrameWidgetImpl::EventListenerProperties(
      cc::EventListenerClass listener_class) const {
@@ -4189,7 +4439,7 @@ index aae6a60..c53e8c6 100644
    return widget_base_->LayerTreeHost()->event_listener_properties(
        listener_class);
  }
-@@ -2294,7 +2319,8 @@ bool WebFrameWidgetImpl::StartDeferringCommits(base::TimeDelta timeout,
+@@ -2294,7 +2340,8 @@ bool WebFrameWidgetImpl::StartDeferringCommits(base::TimeDelta timeout,
  void WebFrameWidgetImpl::StopDeferringCommits() {
    if (!View()->does_composite())
      return;
@@ -4199,7 +4449,7 @@ index aae6a60..c53e8c6 100644
  }
  
  std::unique_ptr<cc::ScopedPauseRendering> WebFrameWidgetImpl::PauseRendering() {
-@@ -2307,7 +2333,8 @@ std::unique_ptr<cc::ScopedPauseRendering> WebFrameWidgetImpl::PauseRendering() {
+@@ -2307,7 +2354,8 @@ std::unique_ptr<cc::ScopedPauseRendering> WebFrameWidgetImpl::PauseRendering() {
  void WebFrameWidgetImpl::RequestMainFrameOnCompositorAnimation(
      cc::PropertyChangeForcesCommitCriteria criteria,
      bool force_propagation) {
@@ -4209,7 +4459,7 @@ index aae6a60..c53e8c6 100644
        criteria, force_propagation);
  }
  
-@@ -2320,28 +2347,35 @@ std::optional<int> WebFrameWidgetImpl::GetMaxRenderBufferBounds() const {
+@@ -2320,28 +2368,35 @@ std::optional<int> WebFrameWidgetImpl::GetMaxRenderBufferBounds() const {
  
  std::unique_ptr<cc::ScopedDeferMainFrameUpdate>
  WebFrameWidgetImpl::DeferMainFrameUpdate() {
@@ -4249,7 +4499,7 @@ index aae6a60..c53e8c6 100644
                                                    base::OnceClosure());
  }
  
-@@ -2350,7 +2384,8 @@ void WebFrameWidgetImpl::SetDeviceColorSpaceForTesting(
+@@ -2350,7 +2405,8 @@ void WebFrameWidgetImpl::SetDeviceColorSpaceForTesting(
    DCHECK(ForMainFrame());
    // We are changing the device color space from the renderer, so allocate a
    // new viz::LocalSurfaceId to avoid surface invariants violations in tests.
@@ -4259,7 +4509,7 @@ index aae6a60..c53e8c6 100644
  
    display::ScreenInfos screen_infos = widget_base_->screen_infos();
    for (display::ScreenInfo& screen_info : screen_infos.screen_infos)
-@@ -2461,7 +2496,8 @@ void WebFrameWidgetImpl::ApplyViewportIntersection(
+@@ -2461,7 +2517,8 @@ void WebFrameWidgetImpl::ApplyViewportIntersection(
      // embedded pages (see Frame::IsOutermostMainFrame()).
      child_data().compositor_visible_rect =
          intersection_state->compositor_visible_rect;
@@ -4269,7 +4519,7 @@ index aae6a60..c53e8c6 100644
          intersection_state->compositor_visible_rect);
    }
    LocalRootImpl()->GetFrame()->SetViewportIntersectionFromParent(
-@@ -2601,7 +2637,8 @@ void WebFrameWidgetImpl::DidAutoResize(const gfx::Size& size) {
+@@ -2601,7 +2658,8 @@ void WebFrameWidgetImpl::DidAutoResize(const gfx::Size& size) {
    gfx::Rect size_with_dsf = gfx::Rect(gfx::ScaleToCeiledSize(
        gfx::Rect(size_in_dips).size(),
        widget_base_->GetScreenInfo().device_scale_factor));
@@ -4279,7 +4529,7 @@ index aae6a60..c53e8c6 100644
    widget_base_->UpdateCompositorViewportRect(size_with_dsf);
  }
  
-@@ -3325,6 +3362,9 @@ void WebFrameWidgetImpl::ObserveGestureEventAndResult(
+@@ -3325,6 +3383,9 @@ void WebFrameWidgetImpl::ObserveGestureEventAndResult(
      const gfx::Vector2dF& unused_delta,
      const cc::OverscrollBehavior& overscroll_behavior,
      bool event_processed) {
@@ -4289,7 +4539,19 @@ index aae6a60..c53e8c6 100644
    const cc::LayerTreeSettings& settings =
        widget_base_->LayerTreeHost()->GetSettings();
    if (!settings.enable_elastic_overscroll_on_root &&
-@@ -3861,7 +3901,8 @@ void WebFrameWidgetImpl::SetRootLayer(scoped_refptr<cc::Layer> layer) {
+@@ -3490,6 +3551,11 @@ WebInputEventResult WebFrameWidgetImpl::HandleInputEvent(
+   if (doing_drag_and_drop_ &&
+       input_event.GetType() != WebInputEvent::Type::kPointerCancel &&
+       input_event.GetType() != WebInputEvent::Type::kGestureLongPress) {
++#if defined(__EMSCRIPTEN__)
++    if (g_manganese_drag_handler.input) {
++      g_manganese_drag_handler.input(this, input_event);
++    }
++#endif
+     return WebInputEventResult::kHandledSuppressed;
+   }
+ 
+@@ -3861,7 +3927,8 @@ void WebFrameWidgetImpl::SetRootLayer(scoped_refptr<cc::Layer> layer) {
    // Set up some initial state before we are setting the layer.
    if (ForSubframe() && layer) {
      // Child local roots will always have a transparent background color.
@@ -4299,7 +4561,7 @@ index aae6a60..c53e8c6 100644
      // Pass the limits even though this is for subframes, as the limits will
      // be needed in setting the raster scale.
      SetPageScaleStateAndLimits(1.f, false /* is_pinch_gesture_active */,
-@@ -3873,7 +3914,8 @@ void WebFrameWidgetImpl::SetRootLayer(scoped_refptr<cc::Layer> layer) {
+@@ -3873,7 +3940,8 @@ void WebFrameWidgetImpl::SetRootLayer(scoped_refptr<cc::Layer> layer) {
    if (widget_base_->WillBeDestroyed()) {
      CHECK(!layer);
    } else {
@@ -4309,7 +4571,7 @@ index aae6a60..c53e8c6 100644
    }
  
    // Notify the WebView that we did set a layer.
-@@ -3887,7 +3929,8 @@ WebFrameWidgetImpl::EnsureCompositorMutatorDispatcher(
+@@ -3887,7 +3955,8 @@ WebFrameWidgetImpl::EnsureCompositorMutatorDispatcher(
      scoped_refptr<base::SingleThreadTaskRunner> mutator_task_runner) {
    if (!mutator_task_runner_) {
      mutator_task_runner_ = std::move(mutator_task_runner);
@@ -4319,7 +4581,7 @@ index aae6a60..c53e8c6 100644
          AnimationWorkletMutatorDispatcherImpl::CreateCompositorThreadClient(
              mutator_dispatcher_, mutator_task_runner_));
    }
-@@ -3917,7 +3960,8 @@ WebFrameWidgetImpl::EnsureCompositorPaintDispatcher(
+@@ -3917,7 +3986,8 @@ WebFrameWidgetImpl::EnsureCompositorPaintDispatcher(
    // We check paint_task_runner_ not paint_dispatcher_ because the dispatcher is
    // a base::WeakPtr that should only be used on the compositor thread.
    if (!paint_task_runner_) {
@@ -4329,7 +4591,7 @@ index aae6a60..c53e8c6 100644
          PaintWorkletPaintDispatcher::CreateCompositorThreadPainter(
              &paint_dispatcher_));
      paint_task_runner_ = Thread::CompositorThread()->GetTaskRunner();
-@@ -3929,7 +3973,8 @@ WebFrameWidgetImpl::EnsureCompositorPaintDispatcher(
+@@ -3929,7 +3999,8 @@ WebFrameWidgetImpl::EnsureCompositorPaintDispatcher(
  
  void WebFrameWidgetImpl::SetDelegatedInkMetadata(
      std::unique_ptr<gfx::DelegatedInkMetadata> metadata) {
@@ -4339,7 +4601,7 @@ index aae6a60..c53e8c6 100644
  }
  
  // Enables measuring and reporting both presentation times and swap times in
-@@ -4144,7 +4189,8 @@ void WebFrameWidgetImpl::NotifySwapAndPresentationTime(
+@@ -4144,7 +4215,8 @@ void WebFrameWidgetImpl::NotifySwapAndPresentationTime(
    if (!View()->does_composite())
      return;
  
@@ -4349,7 +4611,7 @@ index aae6a60..c53e8c6 100644
        std::make_unique<ReportTimeSwapPromise>(std::move(callbacks),
                                                widget_base_->LayerTreeHost()
                                                    ->GetTaskRunnerProvider()
-@@ -5336,7 +5382,8 @@ void WebFrameWidgetImpl::SetLayerTreeDebugState(
+@@ -5336,7 +5408,8 @@ void WebFrameWidgetImpl::SetLayerTreeDebugState(
    if (!View()->does_composite()) {
      return;
    }
@@ -4359,7 +4621,7 @@ index aae6a60..c53e8c6 100644
  }
  
  void WebFrameWidgetImpl::NotifyCompositingScaleFactorChanged(
-@@ -5379,7 +5426,8 @@ void WebFrameWidgetImpl::SetPageScaleStateAndLimits(
+@@ -5379,7 +5452,8 @@ void WebFrameWidgetImpl::SetPageScaleStateAndLimits(
      bool is_pinch_gesture_active,
      float minimum,
      float maximum) {
@@ -4369,7 +4631,7 @@ index aae6a60..c53e8c6 100644
                                                               minimum, maximum);
  
    // Only propagate page scale from the main frame.
-@@ -5399,7 +5447,8 @@ void WebFrameWidgetImpl::UpdateViewportDescription(
+@@ -5399,7 +5473,8 @@ void WebFrameWidgetImpl::UpdateViewportDescription(
      const ViewportDescription& viewport) {
    bool is_device_width = viewport.max_width.IsDeviceWidth();
    bool is_zoom_at_least_one = viewport.zoom >= 1.0 || viewport.min_zoom >= 1;
@@ -4379,7 +4641,7 @@ index aae6a60..c53e8c6 100644
        (is_device_width && is_zoom_at_least_one) ||
        (is_device_width && !viewport.zoom_is_explicit) ||
        (viewport.max_width.IsAuto() && is_zoom_at_least_one));
-@@ -5733,7 +5782,8 @@ void WebFrameWidgetImpl::SetDeviceScaleFactorForTesting(float factor) {
+@@ -5733,7 +5808,8 @@ void WebFrameWidgetImpl::SetDeviceScaleFactorForTesting(float factor) {
  
    // We are changing the device scale factor from the renderer, so allocate a
    // new viz::LocalSurfaceId to avoid surface invariants violations in tests.
@@ -4389,7 +4651,7 @@ index aae6a60..c53e8c6 100644
  
    display::ScreenInfos screen_infos = widget_base_->screen_infos();
    screen_infos.mutable_current().device_scale_factor = factor;
-@@ -5779,14 +5829,16 @@ void WebFrameWidgetImpl::ApplyLocalSurfaceIdUpdate(
+@@ -5779,14 +5855,16 @@ void WebFrameWidgetImpl::ApplyLocalSurfaceIdUpdate(
    if (!View()->does_composite()) {
      return;
    }
@@ -4408,7 +4670,7 @@ index aae6a60..c53e8c6 100644
        may_throttle_if_undrawn_frames);
  }
  
-@@ -5822,13 +5874,17 @@ WebPlugin* WebFrameWidgetImpl::GetFocusedPluginContainer() {
+@@ -5822,13 +5900,17 @@ WebPlugin* WebFrameWidgetImpl::GetFocusedPluginContainer() {
  }
  
  bool WebFrameWidgetImpl::HasPendingPageScaleAnimation() {
@@ -4427,7 +4689,7 @@ index aae6a60..c53e8c6 100644
    PropagateHistorySequenceNumberToCompositor();
  }
  
-@@ -5836,7 +5892,8 @@ void WebFrameWidgetImpl::PropagateHistorySequenceNumberToCompositor() {
+@@ -5836,7 +5918,8 @@ void WebFrameWidgetImpl::PropagateHistorySequenceNumberToCompositor() {
    DocumentLoader* loader =
        local_root_->GetFrame()->Loader().GetDocumentLoader();
    CHECK(loader->GetHistoryItem());
@@ -4437,7 +4699,7 @@ index aae6a60..c53e8c6 100644
        loader->GetHistoryItem()->ItemSequenceNumber());
  }
  
-@@ -5978,7 +6035,8 @@ void WebFrameWidgetImpl::SetWindowRectSynchronouslyForTesting(
+@@ -5978,7 +6061,8 @@ void WebFrameWidgetImpl::SetWindowRectSynchronouslyForTesting(
  
    // We are resizing the window from the renderer, so allocate a new
    // viz::LocalSurfaceId to avoid surface invariants violations in tests.
@@ -4447,6 +4709,57 @@ index aae6a60..c53e8c6 100644
  
    gfx::Rect compositor_viewport_pixel_rect(gfx::ScaleToCeiledSize(
        new_window_rect.size(),
+diff --git a/third_party/blink/renderer/core/geolocation/geolocation.cc b/third_party/blink/renderer/core/geolocation/geolocation.cc
+index 73e2732..7ccbc06 100644
+--- a/third_party/blink/renderer/core/geolocation/geolocation.cc
++++ b/third_party/blink/renderer/core/geolocation/geolocation.cc
+@@ -27,6 +27,10 @@
+ 
+ #include "third_party/blink/renderer/core/geolocation/geolocation.h"
+ 
++#if defined(__EMSCRIPTEN__)
++#include "third_party/blink/renderer/core/frame/manganese_binder_hook.h"
++#endif
++
+ #include <algorithm>
+ #include <optional>
+ 
+@@ -669,8 +673,17 @@ void Geolocation::EnsurePermissionObserver(
+   scoped_refptr<base::SingleThreadTaskRunner> task_runner =
+       GetExecutionContext()->GetTaskRunner(TaskType::kPermission);
+   if (!permission_service_.is_bound()) {
++#if defined(__EMSCRIPTEN__)
++    mojo::GenericPendingReceiver generic(
++        permission_service_.BindNewPipeAndPassReceiver(task_runner));
++    if (!BindForManganese(GetExecutionContext(), generic)) {
++      GetFrame()->GetBrowserInterfaceBroker().GetInterface(
++          generic.As<mojom::blink::PermissionService>());
++    }
++#else
+     GetFrame()->GetBrowserInterfaceBroker().GetInterface(
+         permission_service_.BindNewPipeAndPassReceiver(task_runner));
++#endif
+   }
+ 
+   auto descriptor = mojom::blink::PermissionDescriptor::New();
+@@ -702,8 +715,17 @@ bool Geolocation::EnsureGeolocationConnection() {
+   scoped_refptr<base::SingleThreadTaskRunner> task_runner =
+       GetExecutionContext()->GetTaskRunner(TaskType::kMiscPlatformAPI);
+   if (!geolocation_service_.is_bound()) {
++#if defined(__EMSCRIPTEN__)
++    mojo::GenericPendingReceiver generic(
++        geolocation_service_.BindNewPipeAndPassReceiver(task_runner));
++    if (!BindForManganese(GetExecutionContext(), generic)) {
++      GetFrame()->GetBrowserInterfaceBroker().GetInterface(
++          generic.As<mojom::blink::GeolocationService>());
++    }
++#else
+     GetFrame()->GetBrowserInterfaceBroker().GetInterface(
+         geolocation_service_.BindNewPipeAndPassReceiver(task_runner));
++#endif
+   }
+ 
+   geolocation_service_->CreateGeolocation(
 diff --git a/third_party/blink/renderer/core/html/canvas/canvas_async_blob_creator.cc b/third_party/blink/renderer/core/html/canvas/canvas_async_blob_creator.cc
 index 335bff5..4e68bdc 100644
 --- a/third_party/blink/renderer/core/html/canvas/canvas_async_blob_creator.cc
@@ -4533,6 +4846,37 @@ index 8e52955..38e88ad 100644
  }
  
  String FileInputType::DroppedFileSystemId() {
+diff --git a/third_party/blink/renderer/core/html/forms/form_controller.cc b/third_party/blink/renderer/core/html/forms/form_controller.cc
+index 6dd7160..04c6b97 100644
+--- a/third_party/blink/renderer/core/html/forms/form_controller.cc
++++ b/third_party/blink/renderer/core/html/forms/form_controller.cc
+@@ -378,6 +378,12 @@ static String FormStateSignature() {
+   return signature;
+ }
+ 
++#if defined(__EMSCRIPTEN__)
++bool DocumentState::IsOfActiveDocument() const {
++  return document_->IsActive();
++}
++#endif
++
+ Vector<String> DocumentState::ToStateVector() {
+   auto* key_generator = MakeGarbageCollected<FormKeyGenerator>();
+   std::unique_ptr<SavedFormStateMap> state_map =
+diff --git a/third_party/blink/renderer/core/html/forms/form_controller.h b/third_party/blink/renderer/core/html/forms/form_controller.h
+index cdea5a6..ff0865f 100644
+--- a/third_party/blink/renderer/core/html/forms/form_controller.h
++++ b/third_party/blink/renderer/core/html/forms/form_controller.h
+@@ -93,6 +93,9 @@ class CORE_EXPORT DocumentState final : public GarbageCollected<DocumentState> {
+   void InvalidateControlList();
+   const ControlList& GetControlList();
+   Vector<String> ToStateVector();
++#if defined(__EMSCRIPTEN__)
++  bool IsOfActiveDocument() const;
++#endif
+ 
+  private:
+   Member<Document> document_;
 diff --git a/third_party/blink/renderer/core/html/media/html_media_element.cc b/third_party/blink/renderer/core/html/media/html_media_element.cc
 index 550e100..049a8ed 100644
 --- a/third_party/blink/renderer/core/html/media/html_media_element.cc
@@ -4742,6 +5086,42 @@ index 5dab0af..2d8ca9d 100644
  
    // The main resource request gets logged here, because V8DOMActivityLogger
    // is looked up based on the current v8::Context. When the request actually
+diff --git a/third_party/blink/renderer/core/loader/history_item.cc b/third_party/blink/renderer/core/loader/history_item.cc
+index f64dd6d..26131d5 100644
+--- a/third_party/blink/renderer/core/loader/history_item.cc
++++ b/third_party/blink/renderer/core/loader/history_item.cc
+@@ -236,6 +236,15 @@ Vector<String> HistoryItem::GetReferencedFilePaths() const {
+   return FormController::GetReferencedFilePaths(GetDocumentState());
+ }
+ 
++#if defined(__EMSCRIPTEN__)
++void HistoryItem::ReleaseLeftDocument() {
++  if (document_state_ && !document_state_->IsOfActiveDocument()) {
++    document_state_vector_ = document_state_->ToStateVector();
++    document_state_.Clear();
++  }
++}
++#endif
++
+ void HistoryItem::ClearDocumentState() {
+   document_state_.Clear();
+   document_state_vector_.clear();
+diff --git a/third_party/blink/renderer/core/loader/history_item.h b/third_party/blink/renderer/core/loader/history_item.h
+index 6c617c5..5f5ed37 100644
+--- a/third_party/blink/renderer/core/loader/history_item.h
++++ b/third_party/blink/renderer/core/loader/history_item.h
+@@ -103,6 +103,11 @@ class CORE_EXPORT HistoryItem final : public GarbageCollected<HistoryItem> {
+   void SetDocumentState(const Vector<String>&);
+   void SetDocumentState(DocumentState*);
+   void ClearDocumentState();
++#if defined(__EMSCRIPTEN__)
++  // Keeps what is in the document's forms, and no longer the document itself, if
++  // that has been left. Items go to a browser process without it.
++  void ReleaseLeftDocument();
++#endif
+ 
+   void SetURL(const KURL&);
+   void SetURLString(const String&);
 diff --git b/third_party/blink/renderer/core/loader/manganese_cookie_hook.h b/third_party/blink/renderer/core/loader/manganese_cookie_hook.h
 new file mode 100644
 index 0000000..2979427
@@ -4780,7 +5160,7 @@ index 0000000..2979427
 +
 +#endif  // THIRD_PARTY_BLINK_RENDERER_CORE_LOADER_MANGANESE_COOKIE_HOOK_H_
 diff --git a/third_party/blink/renderer/core/page/chrome_client_impl.cc b/third_party/blink/renderer/core/page/chrome_client_impl.cc
-index 8a9acc6..c973256 100644
+index 8a9acc6..7f96866 100644
 --- a/third_party/blink/renderer/core/page/chrome_client_impl.cc
 +++ b/third_party/blink/renderer/core/page/chrome_client_impl.cc
 @@ -30,6 +30,9 @@
@@ -4805,6 +5185,50 @@ index 8a9acc6..c973256 100644
    bool success = false;
    // Synchronous mojo call.
    frame->GetLocalFrameHostRemote().RunBeforeUnloadConfirm(is_reload, &success);
+@@ -539,6 +547,13 @@ bool ChromeClientImpl::OpenJavaScriptAlertDelegate(LocalFrame* frame,
+         DisableDifferentOriginSubframeDialogSuppressionEnabled(
+             frame->GetDocument()->GetExecutionContext());
+   }
++#if defined(__EMSCRIPTEN__)
++  if (GetManganeseWindowHooks().dialog) {
++    GetManganeseWindowHooks().dialog(frame, "alert",
++                                     TruncateDialogMessage(message), String());
++    return true;
++  }
++#endif
+   // Synchronous mojo call.
+   frame->GetLocalFrameHostRemote().RunModalAlertDialog(
+       TruncateDialogMessage(message), disable_suppression);
+@@ -555,6 +570,14 @@ bool ChromeClientImpl::OpenJavaScriptConfirmDelegate(LocalFrame* frame,
+         DisableDifferentOriginSubframeDialogSuppressionEnabled(
+             frame->GetDocument()->GetExecutionContext());
+   }
++#if defined(__EMSCRIPTEN__)
++  if (GetManganeseWindowHooks().dialog) {
++    return !GetManganeseWindowHooks()
++                .dialog(frame, "confirm", TruncateDialogMessage(message),
++                        String())
++                .IsNull();
++  }
++#endif
+   // Synchronous mojo call.
+   frame->GetLocalFrameHostRemote().RunModalConfirmDialog(
+       TruncateDialogMessage(message), disable_suppression, &success);
+@@ -573,6 +596,14 @@ bool ChromeClientImpl::OpenJavaScriptPromptDelegate(LocalFrame* frame,
+         DisableDifferentOriginSubframeDialogSuppressionEnabled(
+             frame->GetDocument()->GetExecutionContext());
+   }
++#if defined(__EMSCRIPTEN__)
++  if (GetManganeseWindowHooks().dialog) {
++    result = GetManganeseWindowHooks().dialog(
++        frame, "prompt", TruncateDialogMessage(message),
++        default_value.IsNull() ? g_empty_string : default_value);
++    return !result.IsNull();
++  }
++#endif
+   // Synchronous mojo call.
+   frame->GetLocalFrameHostRemote().RunModalPromptDialog(
+       TruncateDialogMessage(message),
 diff --git a/third_party/blink/renderer/core/page/drag_controller.cc b/third_party/blink/renderer/core/page/drag_controller.cc
 index cdeab8c..5c9ae24 100644
 --- a/third_party/blink/renderer/core/page/drag_controller.cc
@@ -5083,6 +5507,67 @@ index 0264792..73aa26c 100644
  
        HeapMojoRemote<network::mojom::blink::RestrictedCookieManager> backend(
            execution_context);
+diff --git a/third_party/blink/renderer/modules/file_system_access/data_transfer_item_file_system_access.idl b/third_party/blink/renderer/modules/file_system_access/data_transfer_item_file_system_access.idl
+index 9ac66d8..c5b4102 100644
+--- a/third_party/blink/renderer/modules/file_system_access/data_transfer_item_file_system_access.idl
++++ b/third_party/blink/renderer/modules/file_system_access/data_transfer_item_file_system_access.idl
+@@ -10,6 +10,7 @@
+     [
+         CallWith=ScriptState,
+         RaisesException,
+-        MeasureAs=FileSystemAccessDragAndDrop
++        MeasureAs=FileSystemAccessDragAndDrop,
++        RuntimeEnabled=FileSystemAccessAPIExperimental
+     ] Promise<FileSystemHandle?> getAsFileSystemHandle();
+ };
+diff --git a/third_party/blink/renderer/modules/file_system_access/file_system_access_manager.cc b/third_party/blink/renderer/modules/file_system_access/file_system_access_manager.cc
+index bfd8984..5b081c0 100644
+--- a/third_party/blink/renderer/modules/file_system_access/file_system_access_manager.cc
++++ b/third_party/blink/renderer/modules/file_system_access/file_system_access_manager.cc
+@@ -9,6 +9,10 @@
+ #include "third_party/blink/public/platform/task_type.h"
+ #include "third_party/blink/renderer/core/execution_context/execution_context.h"
+ 
++#if defined(__EMSCRIPTEN__)
++#include "third_party/blink/renderer/core/frame/manganese_binder_hook.h"
++#endif
++
+ namespace blink {
+ 
+ // static
+@@ -47,8 +51,16 @@ void FileSystemAccessManager::EnsureConnection() {
+   }
+ 
+   auto task_runner = GetExecutionContext()->GetTaskRunner(TaskType::kStorage);
++  auto receiver = remote_.BindNewPipeAndPassReceiver(std::move(task_runner));
++#if defined(__EMSCRIPTEN__)
++  mojo::GenericPendingReceiver generic(std::move(receiver));
++  if (BindForManganese(GetExecutionContext(), generic)) {
++    return;
++  }
++  receiver = generic.As<mojom::blink::FileSystemAccessManager>();
++#endif
+   GetExecutionContext()->GetBrowserInterfaceBroker().GetInterface(
+-      remote_.BindNewPipeAndPassReceiver(std::move(task_runner)));
++      std::move(receiver));
+ }
+ 
+ }  // namespace blink
+diff --git a/third_party/blink/renderer/modules/file_system_access/window_file_system_access.idl b/third_party/blink/renderer/modules/file_system_access/window_file_system_access.idl
+index 3c9a9e2..b1b02d0 100644
+--- a/third_party/blink/renderer/modules/file_system_access/window_file_system_access.idl
++++ b/third_party/blink/renderer/modules/file_system_access/window_file_system_access.idl
+@@ -14,7 +14,9 @@
+     [CallWith=ScriptState, RaisesException, Measure]
+     Promise<FileSystemFileHandle> showSaveFilePicker(
+         optional SaveFilePickerOptions options = {});
+-    [CallWith=ScriptState, RaisesException, Measure]
++    // Not in manganese: its host has no directory to give (Safari has none).
++    [CallWith=ScriptState, RaisesException, Measure,
++     RuntimeEnabled=FileSystemAccessAPIExperimental]
+     Promise<FileSystemDirectoryHandle> showDirectoryPicker(
+         optional DirectoryPickerOptions options = {});
+ };
 diff --git a/third_party/blink/renderer/modules/media_capabilities/BUILD.gn b/third_party/blink/renderer/modules/media_capabilities/BUILD.gn
 index 830b332..195b276 100644
 --- a/third_party/blink/renderer/modules/media_capabilities/BUILD.gn
@@ -5096,34 +5581,44 @@ index 830b332..195b276 100644
  }
  
 diff --git a/third_party/blink/renderer/modules/media_capabilities/media_capabilities.cc b/third_party/blink/renderer/modules/media_capabilities/media_capabilities.cc
-index 1dea63e..695ab2d 100644
+index 1dea63e..86b2f84 100644
 --- a/third_party/blink/renderer/modules/media_capabilities/media_capabilities.cc
 +++ b/third_party/blink/renderer/modules/media_capabilities/media_capabilities.cc
-@@ -81,6 +81,10 @@
+@@ -81,6 +81,11 @@
  #include "ui/gfx/geometry/rect.h"
  #include "ui/gfx/geometry/size.h"
  
 +#if defined(__EMSCRIPTEN__)
 +extern "C" int manganese_can_play_type(const char* type, const char* codecs);
++extern "C" int manganese_is_type_supported(const char* type);
 +#endif
 +
  namespace blink {
  
  namespace {
-@@ -921,6 +925,24 @@ ScriptPromise<MediaCapabilitiesDecodingInfo> MediaCapabilities::decodingInfo(
+@@ -921,6 +926,33 @@ ScriptPromise<MediaCapabilitiesDecodingInfo> MediaCapabilities::decodingInfo(
      DCHECK(valid_content_type);
    }
  
 +#if defined(__EMSCRIPTEN__)
-+  // The host's browser decodes, so it says what it can. Neither Media Source
-+  // Extensions nor protected media are here.
++  // The host's browser decodes, so it says what it can. Protected media are
++  // not here.
 +  {
-+    auto plays = [](const String& mime_type, const String& codec) {
-+      return manganese_can_play_type(mime_type.Utf8().c_str(),
-+                                     codec.Utf8().c_str()) != 0;
++    const bool source =
++        config->type() == V8MediaDecodingType::Enum::kMediaSource;
++    auto plays = [source](const String& mime_type, const String& codec) {
++      if (!source) {
++        return manganese_can_play_type(mime_type.Utf8().c_str(),
++                                       codec.Utf8().c_str()) != 0;
++      }
++      std::string type = mime_type.Utf8();
++      if (!codec.empty()) {
++        type += "; codecs=\"" + codec.Utf8() + "\"";
++      }
++      return manganese_is_type_supported(type.c_str()) != 0;
 +    };
 +    const bool supported =
-+        config->type() == V8MediaDecodingType::Enum::kFile &&
++        (source || config->type() == V8MediaDecodingType::Enum::kFile) &&
 +        !config->hasKeySystemConfiguration() &&
 +        (!config->hasAudio() || plays(audio_mime_str, audio_codec_str)) &&
 +        (!config->hasVideo() || plays(video_mime_str, video_codec_str));
@@ -5136,20 +5631,95 @@ index 1dea63e..695ab2d 100644
    // that MSE support is not implied by EME support, so do it irrespective of
    // whether we have a KeySystem configuration.
 diff --git a/third_party/blink/renderer/modules/mediasource/media_source.cc b/third_party/blink/renderer/modules/mediasource/media_source.cc
-index d87d072..35a07ad 100644
+index d87d072..ebc2756 100644
 --- a/third_party/blink/renderer/modules/mediasource/media_source.cc
 +++ b/third_party/blink/renderer/modules/mediasource/media_source.cc
-@@ -530,6 +530,10 @@ bool MediaSource::isTypeSupported(ExecutionContext* context,
- bool MediaSource::IsTypeSupportedInternal(ExecutionContext* context,
-                                           const String& type,
-                                           bool enforce_codec_specificity) {
+@@ -58,6 +58,10 @@
+ using blink::WebMediaSource;
+ using blink::WebSourceBuffer;
+ 
 +#if defined(__EMSCRIPTEN__)
-+  // There is no player to take the buffers yet, so pages should not offer any.
-+  return false;
++extern "C" int manganese_is_type_supported(const char* type);
 +#endif
-   // Even after ExecutionContext teardown notification, bindings may still call
-   // code-behinds for a short while. If |context| is null, this is likely
-   // happening. To prevent possible null deref of |context| in this path, claim
++
+ namespace blink {
+ 
+ namespace {
+@@ -552,6 +556,10 @@ bool MediaSource::IsTypeSupportedInternal(ExecutionContext* context,
+   }
+ 
+   // 2. If type does not contain a valid MIME type string, then return false.
++#if defined(__EMSCRIPTEN__)
++  // The host's browser decodes, so it says what it can.
++  return manganese_is_type_supported(type.Utf8().c_str()) != 0;
++#endif
+   ContentType content_type(type);
+   String mime_type = content_type.GetType();
+   if (mime_type.empty()) {
+@@ -668,7 +676,11 @@ bool MediaSource::IsTypeSupportedInternal(ExecutionContext* context,
+ 
+ // static
+ bool MediaSource::canConstructInDedicatedWorker(ExecutionContext* context) {
++#if defined(__EMSCRIPTEN__)
++  return false;  // There are no workers.
++#else
+   return true;
++#endif
+ }
+ 
+ const AtomicString& MediaSource::InterfaceName() const {
+diff --git a/third_party/blink/renderer/modules/mediasource/source_buffer.cc b/third_party/blink/renderer/modules/mediasource/source_buffer.cc
+index cd747d5..d610163 100644
+--- a/third_party/blink/renderer/modules/mediasource/source_buffer.cc
++++ b/third_party/blink/renderer/modules/mediasource/source_buffer.cc
+@@ -2103,6 +2103,12 @@ void SourceBuffer::AppendBufferAsyncPart_Locked(
+   // operations done by the main thread media element on our attachment block
+   // until we are finished and have exited the attachment's RunExclusively()
+   // callback scope.
++#if defined(__EMSCRIPTEN__)
++  if (web_source_buffer_->WaitForHost(BindOnce(
++          &SourceBuffer::AppendBufferAsyncPart, WrapPersistent(this)))) {
++    return;
++  }
++#endif
+   media::StreamParser::ParseStatus parse_result =
+       web_source_buffer_->RunSegmentParserLoop(&timestamp_offset_);
+   switch (parse_result) {
+@@ -2175,7 +2181,20 @@ void SourceBuffer::RemoveAsyncPart_Locked(
+ 
+   // 9. Run the coded frame removal algorithm with start and end as the start
+   //    and end of the removal range.
++#if defined(__EMSCRIPTEN__)
++  // Run again once the host has removed it.
++  if (!remove_in_host_) {
++    web_source_buffer_->Remove(pending_remove_start_, pending_remove_end_);
++    remove_in_host_ = web_source_buffer_->WaitForHost(
++        BindOnce(&SourceBuffer::RemoveAsyncPart, WrapPersistent(this)));
++    if (remove_in_host_) {
++      return;
++    }
++  }
++  remove_in_host_ = false;
++#else
+   web_source_buffer_->Remove(pending_remove_start_, pending_remove_end_);
++#endif
+ 
+   // 10. Set the updating attribute to false.
+   updating_ = false;
+diff --git a/third_party/blink/renderer/modules/mediasource/source_buffer.h b/third_party/blink/renderer/modules/mediasource/source_buffer.h
+index 5338a7f..fb8e60e 100644
+--- a/third_party/blink/renderer/modules/mediasource/source_buffer.h
++++ b/third_party/blink/renderer/modules/mediasource/source_buffer.h
+@@ -271,6 +271,9 @@ class SourceBuffer final : public EventTarget,
+   // These are valid only during the scope of synchronous and asynchronous
+   // follow-up of remove().
+   double pending_remove_start_;
++#if defined(__EMSCRIPTEN__)
++  bool remove_in_host_ = false;
++#endif
+   double pending_remove_end_;
+   TaskHandle remove_async_task_handle_;
+ 
 diff --git a/third_party/blink/renderer/modules/mediastream/BUILD.gn b/third_party/blink/renderer/modules/mediastream/BUILD.gn
 index dd16adf..b8c9563 100644
 --- a/third_party/blink/renderer/modules/mediastream/BUILD.gn
@@ -5188,6 +5758,62 @@ index c43fc9b..c2353e6 100644
  }
  
  void ModulesInitializer::InitLocalFrame(LocalFrame& frame) const {
+diff --git a/third_party/blink/renderer/modules/permissions/permission_utils.cc b/third_party/blink/renderer/modules/permissions/permission_utils.cc
+index bed216f..ab632fa 100644
+--- a/third_party/blink/renderer/modules/permissions/permission_utils.cc
++++ b/third_party/blink/renderer/modules/permissions/permission_utils.cc
+@@ -4,6 +4,10 @@
+ 
+ #include "third_party/blink/renderer/modules/permissions/permission_utils.h"
+ 
++#if defined(__EMSCRIPTEN__)
++#include "third_party/blink/renderer/core/frame/manganese_binder_hook.h"
++#endif
++
+ #include <utility>
+ 
+ #include "build/build_config.h"
+@@ -66,6 +70,13 @@ using mojom::blink::PermissionName;
+ void ConnectToPermissionService(
+     ExecutionContext* execution_context,
+     mojo::PendingReceiver<mojom::blink::PermissionService> receiver) {
++#if defined(__EMSCRIPTEN__)
++  mojo::GenericPendingReceiver generic(std::move(receiver));
++  if (BindForManganese(execution_context, generic)) {
++    return;
++  }
++  receiver = generic.As<mojom::blink::PermissionService>();
++#endif
+   execution_context->GetBrowserInterfaceBroker().GetInterface(
+       std::move(receiver));
+ }
+diff --git a/third_party/blink/renderer/modules/quota/quota_utils.cc b/third_party/blink/renderer/modules/quota/quota_utils.cc
+index f4e8b54..6a9229f 100644
+--- a/third_party/blink/renderer/modules/quota/quota_utils.cc
++++ b/third_party/blink/renderer/modules/quota/quota_utils.cc
+@@ -7,11 +7,22 @@
+ #include "third_party/blink/public/platform/browser_interface_broker_proxy.h"
+ #include "third_party/blink/renderer/core/execution_context/execution_context.h"
+ 
++#if defined(__EMSCRIPTEN__)
++#include "third_party/blink/renderer/core/frame/manganese_binder_hook.h"
++#endif
++
+ namespace blink {
+ 
+ void ConnectToQuotaManagerHost(
+     ExecutionContext* execution_context,
+     mojo::PendingReceiver<mojom::blink::QuotaManagerHost> receiver) {
++#if defined(__EMSCRIPTEN__)
++  mojo::GenericPendingReceiver generic(std::move(receiver));
++  if (BindForManganese(execution_context, generic)) {
++    return;
++  }
++  receiver = generic.As<mojom::blink::QuotaManagerHost>();
++#endif
+   execution_context->GetBrowserInterfaceBroker().GetInterface(
+       std::move(receiver));
+ }
 diff --git a/third_party/blink/renderer/modules/webaudio/offline_audio_destination_handler.cc b/third_party/blink/renderer/modules/webaudio/offline_audio_destination_handler.cc
 index 5015f11..212756b 100644
 --- a/third_party/blink/renderer/modules/webaudio/offline_audio_destination_handler.cc
@@ -5753,7 +6379,7 @@ index 0000000..c435488
 +
 +#endif  // THIRD_PARTY_BLINK_RENDERER_PLATFORM_WIDGET_MANGANESE_COMPOSITOR_HOOKS_H_
 diff --git a/third_party/blink/renderer/platform/widget/widget_base.cc b/third_party/blink/renderer/platform/widget/widget_base.cc
-index e35a983..24b2a81 100644
+index e35a983..fb453db 100644
 --- a/third_party/blink/renderer/platform/widget/widget_base.cc
 +++ b/third_party/blink/renderer/platform/widget/widget_base.cc
 @@ -6,6 +6,7 @@
@@ -5868,7 +6494,21 @@ index e35a983..24b2a81 100644
  #endif
    }
  }
-@@ -1773,7 +1794,8 @@ bool WidgetBase::ShouldHandleImeEvents() {
+@@ -1426,6 +1447,13 @@ void WidgetBase::ShowVirtualKeyboardOnElementFocus() {
+ void WidgetBase::ProcessTouchAction(cc::TouchAction touch_action) {
+   if (!input_handler_.ProcessTouchAction(touch_action))
+     return;
++#if defined(__EMSCRIPTEN__)
++  // A widget that is never composited has none; the input's sender reads the
++  // action from the event's acknowledgment.
++  if (!widget_input_handler_manager_) {
++    return;
++  }
++#endif
+   widget_input_handler_manager_->ProcessTouchAction(touch_action);
+ }
+ 
+@@ -1773,7 +1801,8 @@ bool WidgetBase::ShouldHandleImeEvents() {
  
  void WidgetBase::RequestPresentationAfterScrollAnimationEnd(
      mojom::blink::Widget::ForceRedrawCallback callback) {
@@ -5878,7 +6518,7 @@ index e35a983..24b2a81 100644
        base::BindOnce(&WidgetBase::ForceRedraw, weak_ptr_factory_.GetWeakPtr(),
                       std::move(callback)));
  }
-@@ -1884,18 +1906,22 @@ void WidgetBase::UpdateSurfaceAndScreenInfo(
+@@ -1884,18 +1913,22 @@ void WidgetBase::UpdateSurfaceAndScreenInfo(
  
    // Note carefully that the DSF specified in |new_screen_info| is not the
    // DSF used by the compositor during device emulation!
@@ -5905,7 +6545,7 @@ index e35a983..24b2a81 100644
          screen_infos_.current().display_color_spaces);
    }
  
-@@ -1987,7 +2013,7 @@ gfx::Rect WidgetBase::ViewRect() {
+@@ -1987,7 +2020,7 @@ gfx::Rect WidgetBase::ViewRect() {
  }
  
  gfx::Rect WidgetBase::CompositorViewportRect() const {
@@ -5914,7 +6554,7 @@ index e35a983..24b2a81 100644
  }
  
  LCDTextPreference WidgetBase::ComputeLCDTextPreference() const {
-@@ -2086,7 +2112,8 @@ void WidgetBase::OnDevToolsSessionConnectionChanged(bool attached) {
+@@ -2086,7 +2119,8 @@ void WidgetBase::OnDevToolsSessionConnectionChanged(bool attached) {
  }
  
  void WidgetBase::RequestBeginMainFrameNotExpected(bool requested) {

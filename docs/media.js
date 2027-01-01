@@ -8,6 +8,8 @@
 // relay, by way of a service worker (media-sw.js); their state, and for video
 // their frames, go back to it.
 
+import { SourceSession, sourceTypes } from './media-source.js';
+
 const BLOCK = 1 << 20;        // How much of a resource is asked for at a time.
 const BLOCKS_KEPT = 8;        // Per player.
 const SPARES = 3;             // Elements kept ready to make sound.
@@ -38,10 +40,12 @@ const CODECS = {
 
 export function playableTypes() {
   const probe = document.createElement('video');
-  return Object.fromEntries(CONTAINERS.map((type) => [type, Object.fromEntries(
-      [['', probe.canPlayType(type)], ...Object.entries(CODECS).map(
-          ([family, codec]) =>
-              [family, probe.canPlayType(`${type}; codecs="${codec}"`)])])]));
+  const playable = Object.fromEntries(CONTAINERS.map((type) => [type,
+      Object.fromEntries(
+          [['', probe.canPlayType(type)], ...Object.entries(CODECS).map(
+              ([family, codec]) =>
+                  [family, probe.canPlayType(`${type}; codecs="${codec}"`)])])]));
+  return { ...playable, source: sourceTypes() };
 }
 
 // True once the service worker will see this page's requests.
@@ -81,8 +85,16 @@ function newElement() {
 // gesture, and the page's own gesture handling is a round trip away in the
 // engine. So each gesture unlocks what is playing and a few spare elements.
 function unlock() {
-  for (const { element, playing } of players.values()) {
-    if (playing) element.play().catch(() => {});
+  for (const player of players.values()) {
+    const { element, playing, source } = player;
+    if (playing) {
+      element.play().catch(() => {});
+    } else if (source && !player.touched) {
+      // Its element cannot be swapped for an unlocked one later.
+      element.play().catch(() => {});
+      element.pause();
+    }
+    player.touched = true;
   }
   while (spares.length < SPARES) {
     const element = newElement();
@@ -190,12 +202,17 @@ class Player {
         return;
       }
       // This element was never unlocked; one that was can take its place.
-      if (spares.length) this.replace(spares.pop());
+      if (spares.length && !this.source) this.replace(spares.pop());
       else this.stopped();
     });
   }
 
   replace(element) {
+    // A MediaSource stays with its element.
+    if (this.source) {
+      this.stopped();
+      return;
+    }
     const old = this.element;
     const time = old.currentTime;
     const source = old.src;
@@ -219,6 +236,13 @@ class Player {
     this.seq = seq;
     if (name === 'load') {
       this.load();
+      return;
+    }
+    if (name === 'source') {
+      this.apply();
+      this.source = new SourceSession(element, this.id, post,
+                                      () => this.report());
+      if (this.playing) this.play();
       return;
     }
     if (name === 'play') {
@@ -253,7 +277,7 @@ class Player {
 
   report() {
     const element = this.element;
-    if (!element.src) return;
+    if (!element.src || this.source?.busy()) return;
     const ranges = (list) => {
       const all = [];
       for (let i = 0; i < list.length; ++i) {
@@ -288,7 +312,7 @@ class Player {
   failed() {
     if (!this.element.src) return;
     // A browser that did not ask the service worker for its media.
-    if (!this.blobUrl && !this.asked) {
+    if (!this.source && !this.blobUrl && !this.asked) {
       this.loadWhole().then(() => { if (this.playing) this.play(); });
       return;
     }
@@ -336,7 +360,10 @@ class Player {
       frame = bitmapsOnly ? await createImageBitmap(element)
           : new VideoFrame(element, { timestamp });
     } catch (error) {
-      console.warn(`A video frame was not read: ${error.message}`);
+      // No picture yet, as can be while a MediaSource fills.
+      if (error.name !== 'InvalidStateError') {
+        console.warn(`A video frame was not read: ${error.message}`);
+      }
     }
     this.grabbing = false;
     if (!frame) return;
@@ -449,6 +476,7 @@ class Player {
     this.listeners.abort();
     for (const resolve of this.waiting.values()) resolve({ status: 0 });
     this.waiting.clear();
+    this.source?.close();
     release(this.element);
     if (this.blobUrl) URL.revokeObjectURL(this.blobUrl);
   }
@@ -548,6 +576,7 @@ const operations = {
     else players.get(id)?.command(name, value, seq);
   },
   data(message) { players.get(message.id)?.data(message); },
+  source(message) { players.get(message.id)?.source?.run(message); },
   taken({ id }) { players.get(id)?.taken(); },
   // The engine's GPU would not take a VideoFrame.
   bitmaps() { bitmapsOnly = true; },

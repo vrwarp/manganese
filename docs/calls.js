@@ -33,7 +33,9 @@ export const after = (result, then) => {
 
 // To be called with what the engine's module imports, before it is made.
 let exports;
-export function prepareImports(imports) {
+// `dialog(kind, origin, message, initial)` takes pointers to strings, and
+// resolves to another or 0.
+export function prepareImports(imports, dialog) {
   if (!canSuspend) return;
   const suspending = new WebAssembly.Suspending(async (run, data) => {
     await undefined;  // The stack is empty from here.
@@ -46,6 +48,9 @@ export function prepareImports(imports) {
   for (const names of Object.values(imports)) {
     if ('manganese_js_fresh_stack' in names) {
       names.manganese_js_fresh_stack = suspending;
+    }
+    if ('manganese_js_dialog' in names) {
+      names.manganese_js_dialog = new WebAssembly.Suspending(dialog);
     }
   }
 }

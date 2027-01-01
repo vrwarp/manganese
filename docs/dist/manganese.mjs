@@ -5263,7 +5263,7 @@ var stringToUTF8Array = (str, heap, outIdx, maxBytesToWrite) => {
   
       // Only cache full string reads (when maxBytesToRead is omitted).
       // We use `== null` here since its shorter than `=== undefined`
-      var useCache = maxBytesToRead == null && ptr >= 1024 && ptr < 21558544;
+      var useCache = maxBytesToRead == null && ptr >= 1024 && ptr < 21564464;
       if (useCache) {
         var rtn = UTF8ToString_cache[ptr];
         if (rtn != null) {
@@ -10463,6 +10463,18 @@ var stringToUTF8Array = (str, heap, outIdx, maxBytesToWrite) => {
 
 
 
+
+
+
+
+
+
+
+
+
+
+
+
   var syscallGetVarargP = syscallGetVarargI;
   var _exit = exitJS;
   
@@ -10515,7 +10527,9 @@ function manganese_js_clipboard_write(text,text_length,html,html_length,png,png_
 function manganese_js_clipboard_ask(id) { const host = Module["host"]; if (!host || !host["clipboardAsk"]) { return 0; } host["clipboardAsk"](id); return 1; }
 function manganese_js_context_menu(json) { const host = Module["host"]; if (host && host["contextMenu"]) { host["contextMenu"](UTF8ToString(json)); } }
 function manganese_js_cookies_save(json) { const host = Module["host"]; if (host && host["cookiesSave"]) { host["cookiesSave"](UTF8ToString(json)); } }
-function manganese_js_download(name,type,bytes,length) { if (Module["host"]["download"]) { Module["host"]["download"](UTF8ToString(name), UTF8ToString(type), HEAPU8.slice(bytes, bytes + length)); } }
+function manganese_js_devtools(json,length) { const host = Module["host"]; if (host && host["devtools"]) { host["devtools"](UTF8ToString(json, length)); } }
+function manganese_js_dialog(kind,origin,message,initial) { return 0; }
+function manganese_js_download(name,type,bytes,length,handle) { if (Module["host"]["download"]) { Module["host"]["download"](UTF8ToString(name), UTF8ToString(type), HEAPU8.slice(bytes, bytes + length), handle); } }
 function manganese_js_fetch(id,url,method,headers,body,body_length) { Module["host"]["fetch"](id, UTF8ToString(url), UTF8ToString(method), UTF8ToString(headers), HEAPU8.slice(body, body + body_length)); }
 function manganese_js_cancel(id) { Module["host"]["cancel"](id); }
 function manganese_js_consumed(id,bytes) { Module["host"]["fetchConsumed"]?.(id, bytes); }
@@ -10523,7 +10537,13 @@ function manganese_js_choose_files(id,accept,multiple) { const host = Module["ho
 function manganese_js_console(level,text) { Module["host"]["console"](level, UTF8ToString(text)); }
 function manganese_js_committed(tab,url,same_document,failed) { Module["host"]["committed"](UTF8ToString(url), !!same_document, !!failed, tab); }
 function manganese_js_title(tab,title) { Module["host"]["title"](UTF8ToString(title), tab); }
+function manganese_js_fs(id,request,data,size) { const host = Module["host"]; if (!host || !host["fileSystem"]) { return 0; } host["fileSystem"](id, UTF8ToString(request), HEAPU8.slice(data >>> 0, (data >>> 0) + size)); return 1; }
+function manganese_js_location(id,on,high_accuracy) { const host = Module["host"]; if (host && host["location"]) { host["location"](id, !!on, !!high_accuracy); } }
 function manganese_js_idb(data,size) { const host = Module["host"]; if (!host || !host["indexedDb"]) { return 0; } host["indexedDb"](HEAPU8.slice(data >>> 0, (data >>> 0) + size)); return 1; }
+function manganese_js_fullscreen(on) { Module["host"]["fullscreen"](!!on); }
+function manganese_js_source(id,buffer,seq,op,a,b,text) { Module["host"]["mediaSource"](id, buffer, seq, UTF8ToString(op), a, b, UTF8ToString(text)); }
+function manganese_js_source_append(id,buffer,seq,data,length) { const at = data >>> 0; Module["host"]["mediaSourceAppend"](id, buffer, seq, HEAPU8.slice(at, at + length)); }
+function manganese_js_is_type_supported(type) { return Module["host"]["isTypeSupported"](UTF8ToString(type)); }
 function manganese_js_audio_start(id,sample_rate,channels,frames) { Module["host"]["audioStart"](id, sample_rate, channels, frames); }
 function manganese_js_audio_stop(id) { Module["host"]["audioStop"](id); }
 function manganese_js_media_create(id,video) { Module["host"]["mediaCreate"](id, !!video); }
@@ -10536,7 +10556,10 @@ function manganese_js_media_taken(id) { Module["host"]["mediaTaken"](id); }
 function manganese_js_can_play(type,codecs) { return Module["host"]["canPlayType"](UTF8ToString(type), UTF8ToString(codecs)); }
 function manganese_js_fresh_stack(run,data) { Module["_manganese_run_on_stack"](run, data); }
 function manganese_js_history(tab,back,forward) { const host = Module["host"]; if (host["history"]) { host["history"](!!back, !!forward, tab); } }
+function manganese_js_ask_permission(id,origin,name) { const host = Module["host"]; if (!host || !host["askPermission"]) { return 0; } host["askPermission"](id, UTF8ToString(origin), UTF8ToString(name)); return 1; }
 function manganese_js_tab_message(json) { const host = Module["host"]; if (host && host["tabs"]) { host["tabs"](UTF8ToString(json)); } }
+function manganese_js_drag_started(pixels,width,height,x,y) { const host = Module["host"]; if (host && host["dragStarted"]) { const start = pixels >>> 0; host["dragStarted"](HEAPU8.slice(start, start + width * height * 4), width, height, x, y); } }
+function manganese_js_drag_effect(effect) { const host = Module["host"]; if (host && host["pageDragEffect"]) { host["pageDragEffect"](effect); } }
 function manganese_js_websocket_connect(id,url,headers,protocols,key,accept) { const host = Module["host"]; host["websocketConnect"](id, UTF8ToString(url), UTF8ToString(headers), UTF8ToString(protocols), UTF8ToString(key), UTF8ToString(accept)); }
 function manganese_js_websocket_send(id,text,data,length) { return Module["host"]["websocketSend"]( id, !!text, HEAPU8.slice(data, data + length)); }
 function manganese_js_websocket_close(id,code,reason) { Module["host"]["websocketClose"](id, code, UTF8ToString(reason)); }
@@ -10549,6 +10572,7 @@ function manganese_js_media_upload(player,texture) { const host = Module["host"]
 // Imports from the Wasm binary.
 var _free,
   _malloc,
+  _manganese_storage_clear,
   _manganese_clipboard_begin,
   _manganese_clipboard_set,
   _manganese_clipboard_file,
@@ -10559,6 +10583,12 @@ var _free,
   _manganese_menu,
   _manganese_cookies_load,
   _manganese_cookies_clear,
+  _manganese_cookies_for,
+  _manganese_cookies_clear_site,
+  _manganese_devtools_attach,
+  _manganese_devtools_detach,
+  _manganese_devtools_inspect,
+  _manganese_devtools_send,
   _manganese_drag_begin,
   _manganese_drag_string,
   _manganese_drag_file,
@@ -10566,12 +10596,15 @@ var _free,
   _manganese_start,
   _manganese_resize,
   _manganese_activate_tab,
+  _manganese_exit_fullscreen,
+  _manganese_set_visible,
   _manganese_navigate,
   _manganese_traverse,
   _manganese_tick,
   _manganese_frame,
   _manganese_collect_dropped_frames,
   _manganese_collect_garbage,
+  _manganese_memory,
   _manganese_keyboard,
   _manganese_autofill_kind,
   _manganese_autofill,
@@ -10590,9 +10623,15 @@ var _free,
   _manganese_response_end,
   _manganese_file_chosen,
   _manganese_files_done,
+  _manganese_fs_reply,
+  _manganese_position,
   _manganese_idb_event,
+  _manganese_source_ranges,
+  _manganese_source_duration,
+  _manganese_source_done,
   _manganese_audio_render,
   _manganese_media_state,
+  _manganese_source_open,
   _manganese_media_frame,
   _manganese_media_paused,
   _manganese_media_read,
@@ -10600,8 +10639,12 @@ var _free,
   _manganese_run_on_stack,
   _manganese_set_stack_limit,
   _manganese_set_permission,
+  _manganese_permission_answer,
   _manganese_close_tab,
   _manganese_leave,
+  _manganese_page_drag_cancel,
+  _manganese_touch_configure,
+  _manganese_touch,
   _manganese_websocket_open,
   _manganese_websocket_message,
   _manganese_websocket_closing,
@@ -11207,6 +11250,7 @@ var _free,
 function assignWasmExports(wasmExports) {
   _free = Module['_free'] = wasmExports['free'];
   _malloc = Module['_malloc'] = wasmExports['malloc'];
+  _manganese_storage_clear = Module['_manganese_storage_clear'] = wasmExports['manganese_storage_clear'];
   _manganese_clipboard_begin = Module['_manganese_clipboard_begin'] = wasmExports['manganese_clipboard_begin'];
   _manganese_clipboard_set = Module['_manganese_clipboard_set'] = wasmExports['manganese_clipboard_set'];
   _manganese_clipboard_file = Module['_manganese_clipboard_file'] = wasmExports['manganese_clipboard_file'];
@@ -11217,6 +11261,12 @@ function assignWasmExports(wasmExports) {
   _manganese_menu = Module['_manganese_menu'] = wasmExports['manganese_menu'];
   _manganese_cookies_load = Module['_manganese_cookies_load'] = wasmExports['manganese_cookies_load'];
   _manganese_cookies_clear = Module['_manganese_cookies_clear'] = wasmExports['manganese_cookies_clear'];
+  _manganese_cookies_for = Module['_manganese_cookies_for'] = wasmExports['manganese_cookies_for'];
+  _manganese_cookies_clear_site = Module['_manganese_cookies_clear_site'] = wasmExports['manganese_cookies_clear_site'];
+  _manganese_devtools_attach = Module['_manganese_devtools_attach'] = wasmExports['manganese_devtools_attach'];
+  _manganese_devtools_detach = Module['_manganese_devtools_detach'] = wasmExports['manganese_devtools_detach'];
+  _manganese_devtools_inspect = Module['_manganese_devtools_inspect'] = wasmExports['manganese_devtools_inspect'];
+  _manganese_devtools_send = Module['_manganese_devtools_send'] = wasmExports['manganese_devtools_send'];
   _manganese_drag_begin = Module['_manganese_drag_begin'] = wasmExports['manganese_drag_begin'];
   _manganese_drag_string = Module['_manganese_drag_string'] = wasmExports['manganese_drag_string'];
   _manganese_drag_file = Module['_manganese_drag_file'] = wasmExports['manganese_drag_file'];
@@ -11224,12 +11274,15 @@ function assignWasmExports(wasmExports) {
   _manganese_start = Module['_manganese_start'] = wasmExports['manganese_start'];
   _manganese_resize = Module['_manganese_resize'] = wasmExports['manganese_resize'];
   _manganese_activate_tab = Module['_manganese_activate_tab'] = wasmExports['manganese_activate_tab'];
+  _manganese_exit_fullscreen = Module['_manganese_exit_fullscreen'] = wasmExports['manganese_exit_fullscreen'];
+  _manganese_set_visible = Module['_manganese_set_visible'] = wasmExports['manganese_set_visible'];
   _manganese_navigate = Module['_manganese_navigate'] = wasmExports['manganese_navigate'];
   _manganese_traverse = Module['_manganese_traverse'] = wasmExports['manganese_traverse'];
   _manganese_tick = Module['_manganese_tick'] = wasmExports['manganese_tick'];
   _manganese_frame = Module['_manganese_frame'] = wasmExports['manganese_frame'];
   _manganese_collect_dropped_frames = Module['_manganese_collect_dropped_frames'] = wasmExports['manganese_collect_dropped_frames'];
   _manganese_collect_garbage = Module['_manganese_collect_garbage'] = wasmExports['manganese_collect_garbage'];
+  _manganese_memory = Module['_manganese_memory'] = wasmExports['manganese_memory'];
   _manganese_keyboard = Module['_manganese_keyboard'] = wasmExports['manganese_keyboard'];
   _manganese_autofill_kind = Module['_manganese_autofill_kind'] = wasmExports['manganese_autofill_kind'];
   _manganese_autofill = Module['_manganese_autofill'] = wasmExports['manganese_autofill'];
@@ -11248,9 +11301,15 @@ function assignWasmExports(wasmExports) {
   _manganese_response_end = Module['_manganese_response_end'] = wasmExports['manganese_response_end'];
   _manganese_file_chosen = Module['_manganese_file_chosen'] = wasmExports['manganese_file_chosen'];
   _manganese_files_done = Module['_manganese_files_done'] = wasmExports['manganese_files_done'];
+  _manganese_fs_reply = Module['_manganese_fs_reply'] = wasmExports['manganese_fs_reply'];
+  _manganese_position = Module['_manganese_position'] = wasmExports['manganese_position'];
   _manganese_idb_event = Module['_manganese_idb_event'] = wasmExports['manganese_idb_event'];
+  _manganese_source_ranges = Module['_manganese_source_ranges'] = wasmExports['manganese_source_ranges'];
+  _manganese_source_duration = Module['_manganese_source_duration'] = wasmExports['manganese_source_duration'];
+  _manganese_source_done = Module['_manganese_source_done'] = wasmExports['manganese_source_done'];
   _manganese_audio_render = Module['_manganese_audio_render'] = wasmExports['manganese_audio_render'];
   _manganese_media_state = Module['_manganese_media_state'] = wasmExports['manganese_media_state'];
+  _manganese_source_open = Module['_manganese_source_open'] = wasmExports['manganese_source_open'];
   _manganese_media_frame = Module['_manganese_media_frame'] = wasmExports['manganese_media_frame'];
   _manganese_media_paused = Module['_manganese_media_paused'] = wasmExports['manganese_media_paused'];
   _manganese_media_read = Module['_manganese_media_read'] = wasmExports['manganese_media_read'];
@@ -11258,8 +11317,12 @@ function assignWasmExports(wasmExports) {
   _manganese_run_on_stack = Module['_manganese_run_on_stack'] = wasmExports['manganese_run_on_stack'];
   _manganese_set_stack_limit = Module['_manganese_set_stack_limit'] = wasmExports['manganese_set_stack_limit'];
   _manganese_set_permission = Module['_manganese_set_permission'] = wasmExports['manganese_set_permission'];
+  _manganese_permission_answer = Module['_manganese_permission_answer'] = wasmExports['manganese_permission_answer'];
   _manganese_close_tab = Module['_manganese_close_tab'] = wasmExports['manganese_close_tab'];
   _manganese_leave = Module['_manganese_leave'] = wasmExports['manganese_leave'];
+  _manganese_page_drag_cancel = Module['_manganese_page_drag_cancel'] = wasmExports['manganese_page_drag_cancel'];
+  _manganese_touch_configure = Module['_manganese_touch_configure'] = wasmExports['manganese_touch_configure'];
+  _manganese_touch = Module['_manganese_touch'] = wasmExports['manganese_touch'];
   _manganese_websocket_open = Module['_manganese_websocket_open'] = wasmExports['manganese_websocket_open'];
   _manganese_websocket_message = Module['_manganese_websocket_message'] = wasmExports['manganese_websocket_message'];
   _manganese_websocket_closing = Module['_manganese_websocket_closing'] = wasmExports['manganese_websocket_closing'];
@@ -13136,6 +13199,8 @@ var wasmImports = {
   /** @export */
   invoke_viiii,
   /** @export */
+  manganese_js_ask_permission,
+  /** @export */
   manganese_js_audio_start,
   /** @export */
   manganese_js_audio_stop,
@@ -13162,17 +13227,33 @@ var wasmImports = {
   /** @export */
   manganese_js_cookies_save,
   /** @export */
+  manganese_js_devtools,
+  /** @export */
+  manganese_js_dialog,
+  /** @export */
   manganese_js_download,
+  /** @export */
+  manganese_js_drag_effect,
+  /** @export */
+  manganese_js_drag_started,
   /** @export */
   manganese_js_fetch,
   /** @export */
   manganese_js_fresh_stack,
+  /** @export */
+  manganese_js_fs,
+  /** @export */
+  manganese_js_fullscreen,
   /** @export */
   manganese_js_has_gpu,
   /** @export */
   manganese_js_history,
   /** @export */
   manganese_js_idb,
+  /** @export */
+  manganese_js_is_type_supported,
+  /** @export */
+  manganese_js_location,
   /** @export */
   manganese_js_media_command,
   /** @export */
@@ -13189,6 +13270,10 @@ var wasmImports = {
   manganese_js_media_time,
   /** @export */
   manganese_js_media_upload,
+  /** @export */
+  manganese_js_source,
+  /** @export */
+  manganese_js_source_append,
   /** @export */
   manganese_js_storage_load,
   /** @export */

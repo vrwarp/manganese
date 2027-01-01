@@ -12,6 +12,7 @@
 <link rel="stylesheet" href="shell.css">
 <link rel="stylesheet" href="home.css">
 <link rel="stylesheet" href="settings.css">
+<link rel="stylesheet" href="devtools.css">
 <link rel="stylesheet" href="crash.css">
 <script type="module" src="window.js"></script>
 <link rel="stylesheet" href="menu.css">
@@ -30,6 +31,7 @@
   <button id="reload" aria-label="Reload">⟳</button>
   <button id="home-button" aria-label="Start page"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 11.5 12 4l8.5 7.5M6 9.5V20h4.5v-5.5h3V20H18V9.5"/></svg></button>
   <form id="go"><input id="address" type="text" inputmode="url" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="Enter an address" aria-label="Address"></form>
+  <button id="bookmark" aria-label="Bookmark this page" aria-pressed="false" disabled><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="m12 3.8 2.6 5.3 5.8.8-4.2 4.1 1 5.8-5.2-2.7-5.2 2.7 1-5.8-4.2-4.1 5.8-.8z"/></svg></button>
   <output id="status">Starting…</output>
   <button id="new-tab-alone" class="new-tab" aria-label="New tab" title="New tab">+</button>
   <button id="settings-button" aria-label="Settings"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M4 7h9m5 0h2M4 17h2m5 0h9"/><circle cx="15.5" cy="7" r="2.5"/><circle cx="8.5" cy="17" r="2.5"/></svg></button>
@@ -105,6 +107,14 @@
     <div class="setting">
       <span>Cookies<small id="cookies-state" role="status">Keep you signed in to sites</small></span>
       <button id="clear-cookies" type="button">Clear</button>
+    </div>
+    <div class="setting">
+      <span>Sites<small>What each may do, and what it stored</small></span>
+      <button id="sites" type="button">Open</button>
+    </div>
+    <div class="setting">
+      <span>Developer tools<small>Elements, console, network, and sources</small></span>
+      <button id="devtools-open" type="button">Open</button>
     </div>
     <div id="version-row" class="setting" hidden>
       <span>App version<small id="version" role="status">Checking…</small></span>

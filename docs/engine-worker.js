@@ -17,6 +17,9 @@ import { loadCookies, saveCookies } from './cookie-jar.js';
 import { webSocketHost } from './websocket.js';
 import { mediaCommands, mediaHost, startMedia } from './media-worker.js';
 import { createIndexedDb } from './indexed-db.js';
+import { createFileSystem,
+         deleteOriginData as deleteFiles } from './file-system.js';
+import { dragHost, touchCommands } from './touch-worker.js';
 
 Error.stackTraceLimit = 2000;  // The engine's calls nest deeply.
 
@@ -122,9 +125,27 @@ const idb = createIndexedDb((data) => {
   schedule(0);
 });
 
+const fileSystem = createFileSystem((id, status, number, quota, data) => {
+  const pointer = data?.length ? engine._malloc(data.length) : 0;
+  if (data?.length && !pointer) status = 5;
+  if (pointer) engine.HEAPU8.set(data, pointer >>> 0);
+  engine._manganese_fs_reply(id, status, number, quota, pointer,
+                             pointer ? data.length : 0);
+  idleTicks = 0;
+  schedule(0);
+});
+
 const host = {
   ...mediaHost,
+  fileSystem,
+  ...dragHost(),
   indexedDb(data) { idb.message(data); },
+  askPermission(id, origin, name) {
+    postMessage({ type: 'askPermission', id, origin, name });
+  },
+  devtools(message) { postMessage({ type: 'devtools', message }); },
+  location(id, on, high) { postMessage({ type: 'location', id, on, high }); },
+  fullscreen: (on) => postMessage({ type: 'fullscreen', on }),
   async fetch(id, url, method, headers, body) {
     const controller = new AbortController();
     const { signal } = controller;
@@ -205,8 +226,8 @@ const host = {
     if (canvas.height !== height) canvas.height = height;
     return context.getCurrentTexture();
   },
-  download(name, mime, bytes) {
-    postMessage({ type: 'download', name, mime, bytes: bytes.buffer },
+  download(name, mime, bytes, handle) {
+    postMessage({ type: 'download', name, mime, handle, bytes: bytes.buffer },
                 [bytes.buffer]);
   },
   // The page answers with a filesChosen message.
@@ -324,6 +345,12 @@ let moveIsNew = false;  // It came since the last tick.
 const MOVES_END = 20;
 
 function merge(next) {
+  // A finger's samples all go on, in one event.
+  if (next.type === 'touch') {
+    if (move?.type !== 'touch') return false;
+    move = { ...next, samples: move.samples.concat(next.samples) };
+    return true;
+  }
   if (move?.type !== next.type || move.modifiers !== next.modifiers ||
       move.button !== next.button) {
     return false;
@@ -417,10 +444,28 @@ function withFile(name, type, bytes, use) {
         () => engine._free(pointer));
 }
 
+// A page's alert(), confirm() or prompt(). The engine waits for the answer.
+let answerDialog;
+async function showDialog(kind, origin, message, initial) {
+  const [type, site, text, value] =
+      [kind, origin, message, initial].map((p) => engine.UTF8ToString(p >>> 0));
+  const answer = await new Promise((resolve) => {
+    answerDialog = resolve;
+    postMessage({ type: 'dialog', kind: type, origin: site, message: text,
+                  initial: value });
+  });
+  if (answer == null) return 0;
+  const length = engine.lengthBytesUTF8(answer) + 1;
+  const pointer = engine._malloc(length);
+  engine.stringToUTF8(answer, pointer, length);
+  return pointer;
+}
+
 const commands = {
   ...mediaCommands,
+  dialogAnswer({ answer }) { answerDialog(answer); },
   async start({ canvas, gpu, width, height, scale, fonts, relay, siteStorage,
-                mediaTypes, ...site }) {
+                mediaTypes, touchScreen, ...site }) {
     ({ packed } = site);
     storage = siteStorage;
     size = { width, height };
@@ -443,7 +488,7 @@ const commands = {
       host,
       preinitializedWebGPUDevice: device,
       instantiateWasm(imports, done) {
-        prepareImports(imports);
+        prepareImports(imports, showDialog);
         load('./dist/manganese.wasm', 'application/wasm')
             .then((reply) => WebAssembly.instantiateStreaming(reply, imports))
             .then(({ instance: made, module }) => {
@@ -465,6 +510,7 @@ const commands = {
     }
     http = await opening;
     startMedia(engine, mediaTypes, gpuQueue);
+    await touchCommands.configure(engine, touchScreen);
     await engine._manganese_start(width, height, scale,
                                   site.compositor ? 1 : 0);
     // Before anything is loaded.
@@ -474,6 +520,27 @@ const commands = {
     if (earlyResize) commands.resize(earlyResize);
     postMessage({ type: 'ready', gpu: !!device });
     schedule(0);
+  },
+  devtoolsAttach({ tab }) { engine._manganese_devtools_attach(tab); },
+  devtoolsDetach() { engine._manganese_devtools_detach(); },
+  devtoolsSend({ message }) {
+    const bytes = new TextEncoder().encode(message);
+    withBytes(bytes, (p) => engine._manganese_devtools_send(p, bytes.length));
+  },
+  devtoolsInspect({ x, y }) { engine._manganese_devtools_inspect(x, y); },
+  // Those for a URL, for DevTools, or the removal of the ones that match.
+  async cookies({ id, url, remove }) {
+    const json = await withString(url, (u) => withString(
+        remove ? JSON.stringify(remove) : '', (r) =>
+            engine._manganese_cookies_for(u, r)));
+    postMessage({ type: 'cookies', id,
+                  cookies: JSON.parse(engine.UTF8ToString(json >>> 0)) });
+  },
+  // For finding out what holds memory: in the console of this browser,
+  // send('memory').
+  async memory() {
+    const parts = engine.UTF8ToString(await engine._manganese_memory() >>> 0);
+    host.console(1, `Memory: ${engine.HEAPU8.length} ${parts}`);
   },
   clearCookies() {
     engine._manganese_cookies_clear();
@@ -485,9 +552,33 @@ const commands = {
   closeTab({ id }) { engine._manganese_close_tab(id); },
   leave({ id, proceed }) { engine._manganese_leave(id, proceed ? 1 : 0); },
   openBlocked({ id }) { engine._manganese_open_blocked(id); },
-  permission({ origin, name, allowed }) {
+  permission({ origin, name, answer }) {
     withString(origin, (o) => withString(name, (n) =>
-        engine._manganese_set_permission(o, n, allowed ? 1 : 0)));
+        engine._manganese_set_permission(o, n, answer)));
+  },
+  permissionAnswer({ id, allowed }) {
+    engine._manganese_permission_answer(id, allowed);
+  },
+  position({ id, error, latitude = 0, longitude = 0, accuracy = 0,
+             altitude = NaN, altitudeAccuracy = NaN, heading = NaN,
+             speed = NaN, time = 0 }) {
+    engine._manganese_position(id, error, latitude, longitude, accuracy,
+                               altitude, altitudeAccuracy, heading, speed, time);
+  },
+  // Everything a site has stored here.
+  async clearSite({ id, origin }) {
+    let error;
+    try {
+      await withString(origin, async (o) => {
+        await engine._manganese_cookies_clear_site(o);
+        await engine._manganese_storage_clear(o);
+      });
+      await idb.deleteOrigin(origin);
+      await deleteFiles(origin);
+    } catch ({ message }) {
+      error = message;
+    }
+    postMessage({ type: 'siteCleared', id, error });
   },
   navigate({ url }) {
     withString(url, (p) => engine._manganese_navigate(p));
@@ -548,6 +639,13 @@ const commands = {
     // Only dragover's: dragenter alone does not say whether a drop is taken.
     if (phase === 1) postMessage({ type: 'dragEffect', id, effect: operation });
   },
+  async touch(message) {
+    // A tap may have moved the focus.
+    if (await touchCommands.touch(engine, message)) await reportKeyboard(true);
+  },
+  dragCancel() {
+    engine._manganese_page_drag_cancel();
+  },
   pinch({ x, y, dx, dy, factor }) {
     engine._manganese_pinch(x, y, dx, dy, factor);
   },
@@ -561,6 +659,8 @@ const commands = {
     }
     engine._manganese_autofill_commit();
   },
+  visibility({ visible }) { engine._manganese_set_visible(visible); },
+  exitFullscreen() { engine._manganese_exit_fullscreen(); },
   execute({ script }) {
     withString(script, (p) => engine._manganese_execute(p));
   },
@@ -592,7 +692,9 @@ self.onmessage = async ({ data }) => {
   // Input during startup is dropped.
   if (!started && data.type !== 'start' && data.type !== 'resize') return;
   try {
-    if (data.type === 'wheel' || data.type === 'pinch' || (data.type === 'mouse' && data.kind === 2)) {
+    if (data.type === 'wheel' || data.type === 'pinch' ||
+        (data.type === 'mouse' && data.kind === 2) ||
+        (data.type === 'touch' && data.kind === 1)) {
       if (!merge(data)) {
         sendMove();
         move = data;
@@ -603,6 +705,7 @@ self.onmessage = async ({ data }) => {
     } else {
       sendMove();  // Keeps the order.
       answering ||= data.type === 'mouse' || data.type === 'key' ||
+          data.type === 'touch' ||
           data.type === 'autofill';
       await commands[data.type](data);
       if (data.type === 'mouse' && data.kind === 1) await reportKeyboard(true);
