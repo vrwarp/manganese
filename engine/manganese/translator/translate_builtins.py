@@ -465,10 +465,43 @@ class Function:
     if w & 0x10:
       raise Unknown
     op = (w >> 20) & 11
+    # What gives no number, or one that does not fit, is left to the simulator,
+    # which knows how NaNs are kept and notes what went wrong.
+    leave = ' '.join(self.leave(i))
+    minus = bool(w & 0x40)
+    sign = {(2, False): '*', (3, False): '+', (3, True): '-', (8, False): '/'}.get(
+        (op, minus))
+    if sign:
+      return [f'const {type_} x = {N} {sign} {M};', f'if (x != x) {{ {leave} }}',
+              f'{D} = x;']
     if op == 11:
       sub, high = rn, (w >> 7) & 1
       if not w & 0x40:
-        raise Unknown  # A constant.
+        if w & 0xA0:
+          raise Unknown
+        bits = rn << 4 | w & 15  # A sign, an exponent of 3 bits, and 4 of fraction.
+        value = (16 + (bits & 15)) / 16 * 2.0 ** (((bits >> 4) & 7 ^ 4) - 3)
+        return [f'{D} = {type_}({-value if bits & 128 else value!r});']
+      single = f'VFP(%s, {(w & 15) << 1 | (w >> 5) & 1})'
+      if sub == 7 and high:  # To the other precision.
+        if double:
+          to, source = f'VFP(float, {rd << 1 | (w >> 22) & 1})', M
+        else:
+          to, source = f'VFP(double, {((w >> 22) & 1) << 4 | rd})', M
+        other = 'float' if double else 'double'
+        return [f'const {type_} x = {source};', f'if (x != x) {{ {leave} }}',
+                f'{to} = static_cast<{other}>(x);']
+      if sub == 8:  # From an integer.
+        integer = 'int32_t' if high else 'uint32_t'
+        return [f'{D} = static_cast<{type_}>({single % integer});']
+      if sub in (12, 13) and high:  # To an integer, toward zero.
+        integer = 'int32_t' if sub == 13 else 'uint32_t'
+        low, over = (('-2147483649.0', '2147483648.0') if sub == 13 else
+                     ('-1.0', '4294967296.0'))
+        return [f'const double x = {M};',
+                f'if (!(x > {low} && x < {over})) {{ {leave} }}',
+                f'VFP({integer}, {rd << 1 | (w >> 22) & 1}) = '
+                f'static_cast<{integer}>(x);']
       bits = 'uint64_t' if double else 'uint32_t'
       if sub == 0:
         top_bit = '(uint64_t{1} << 63)' if double else '(uint32_t{1} << 31)'
@@ -480,7 +513,9 @@ class Function:
       if sub == 4 or (sub == 5 and not w & 0x2F):
         other = M if sub == 4 else f'{type_}{{0}}'
         return [f'Compare(state, {D}, {other});']
-    # The rest differs in NaNs and rounding, which the simulator knows.
+      if sub == 1 and not high:
+        top_bit = '(uint64_t{1} << 63)' if double else '(uint32_t{1} << 31)'
+        return [f'VFP({bits}, {d}) = VFP({bits}, {m}) ^ {top_bit};']
     raise Unknown
 
   def translate(self):
