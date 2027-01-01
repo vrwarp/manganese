@@ -5172,6 +5172,25 @@ index 818e81d..c443680 100644
    NOT_DESTROYED();
  
    RecalcScrollableOverflowResult child_result;
+diff --git a/third_party/blink/renderer/core/layout/layout_video.cc b/third_party/blink/renderer/core/layout/layout_video.cc
+index 2000a2f..a45aa64 100644
+--- a/third_party/blink/renderer/core/layout/layout_video.cc
++++ b/third_party/blink/renderer/core/layout/layout_video.cc
+@@ -181,6 +181,14 @@ void LayoutVideo::InvalidateCompositing() {
+   if (!VideoElement()->InActiveDocument())
+     return;
+ 
++#if defined(__EMSCRIPTEN__)
++  // It has no layer, but is painted with the page, so that this comes with each
++  // of its frames. All of the page's layers would be worked out again.
++  if (!MediaElement()->CcLayer()) {
++    return;
++  }
++#endif
++
+   VideoElement()->SetNeedsCompositingUpdate();
+   if (HasLayer())
+     Layer()->SetNeedsCompositingInputsUpdate();
 diff --git a/third_party/blink/renderer/core/layout/layout_view.cc b/third_party/blink/renderer/core/layout/layout_view.cc
 index 892d245..023028c 100644
 --- a/third_party/blink/renderer/core/layout/layout_view.cc
@@ -6418,6 +6437,34 @@ index 0000000..7bb3926
 +}
 +
 +}  // namespace blink
+diff --git a/third_party/blink/renderer/platform/graphics/paint/geometry_mapper_transform_cache.cc b/third_party/blink/renderer/platform/graphics/paint/geometry_mapper_transform_cache.cc
+index 0c299f9..538e16f 100644
+--- a/third_party/blink/renderer/platform/graphics/paint/geometry_mapper_transform_cache.cc
++++ b/third_party/blink/renderer/platform/graphics/paint/geometry_mapper_transform_cache.cc
+@@ -74,6 +74,11 @@ void GeometryMapperTransformCache::Update(
+     to_2d_translation_root_ += translation;
+ 
+     if (parent.plane_root_transform_) {
++#if defined(__EMSCRIPTEN__)
++      // All of it is set below, so the old one will do. New ones were most of the
++      // garbage of a page with many transforms, where something always moves.
++      if (!plane_root_transform_)
++#endif
+       plane_root_transform_ = MakeGarbageCollected<PlaneRootTransform>();
+       plane_root_transform_->plane_root = parent.plane_root();
+       plane_root_transform_->to_plane_root = parent.to_plane_root();
+@@ -102,6 +107,11 @@ void GeometryMapperTransformCache::Update(
+       // as the 2d translation root.
+       plane_root_transform_ = nullptr;
+     } else {
++#if defined(__EMSCRIPTEN__)
++      // All of it is set below, so the old one will do. New ones were most of the
++      // garbage of a page with many transforms, where something always moves.
++      if (!plane_root_transform_)
++#endif
+       plane_root_transform_ = MakeGarbageCollected<PlaneRootTransform>();
+       plane_root_transform_->plane_root = parent.plane_root();
+       plane_root_transform_->to_plane_root.MakeIdentity();
 diff --git a/third_party/blink/renderer/platform/heap/thread_state.cc b/third_party/blink/renderer/platform/heap/thread_state.cc
 index d96c1e5..99d5f45 100644
 --- a/third_party/blink/renderer/platform/heap/thread_state.cc
@@ -6631,7 +6678,7 @@ index 0000000..c435488
 +
 +#endif  // THIRD_PARTY_BLINK_RENDERER_PLATFORM_WIDGET_MANGANESE_COMPOSITOR_HOOKS_H_
 diff --git a/third_party/blink/renderer/platform/widget/widget_base.cc b/third_party/blink/renderer/platform/widget/widget_base.cc
-index e35a983..fb453db 100644
+index e35a983..22e0a05 100644
 --- a/third_party/blink/renderer/platform/widget/widget_base.cc
 +++ b/third_party/blink/renderer/platform/widget/widget_base.cc
 @@ -6,6 +6,7 @@
@@ -6736,7 +6783,24 @@ index e35a983..fb453db 100644
  
    const bool for_web_tests = WebTestMode();
    // Misconfigured bots (eg. crbug.com/780757) could run web tests on a
-@@ -1385,7 +1405,8 @@ void WidgetBase::UpdateTextInputStateInternal(bool show_virtual_keyboard,
+@@ -1144,10 +1164,16 @@ void WidgetBase::UpdateVisualState() {
+   // kBeginMainFrame, because this is the calller of UpdateLifecycle
+   // for the main frame. Otherwise, set the reason to kTests, which is
+   // the only other reason this method is called.
++#if defined(__EMSCRIPTEN__)
++  // Without a compositor thread, the rest takes this for a test, which has every
++  // frame record debug information and work out all layers again.
++  DocumentUpdateReason lifecycle_reason = DocumentUpdateReason::kBeginMainFrame;
++#else
+   DocumentUpdateReason lifecycle_reason =
+       ShouldRecordBeginMainFrameMetrics()
+           ? DocumentUpdateReason::kBeginMainFrame
+           : DocumentUpdateReason::kTest;
++#endif
+   auto weak_this = weak_ptr_factory_.GetWeakPtr();
+   client_->UpdateLifecycle(WebLifecycleUpdate::kAll, lifecycle_reason);
+   if (!weak_this) {
+@@ -1385,7 +1411,8 @@ void WidgetBase::UpdateTextInputStateInternal(bool show_virtual_keyboard,
      // Compositing might not be initialized but input can still be dispatched
      // to non-composited widgets so LayerTreeHost may be null.
      if (layer_tree_view_)
@@ -6746,7 +6810,7 @@ index e35a983..fb453db 100644
  #endif
    }
  }
-@@ -1426,6 +1447,13 @@ void WidgetBase::ShowVirtualKeyboardOnElementFocus() {
+@@ -1426,6 +1453,13 @@ void WidgetBase::ShowVirtualKeyboardOnElementFocus() {
  void WidgetBase::ProcessTouchAction(cc::TouchAction touch_action) {
    if (!input_handler_.ProcessTouchAction(touch_action))
      return;
@@ -6760,7 +6824,7 @@ index e35a983..fb453db 100644
    widget_input_handler_manager_->ProcessTouchAction(touch_action);
  }
  
-@@ -1773,7 +1801,8 @@ bool WidgetBase::ShouldHandleImeEvents() {
+@@ -1773,7 +1807,8 @@ bool WidgetBase::ShouldHandleImeEvents() {
  
  void WidgetBase::RequestPresentationAfterScrollAnimationEnd(
      mojom::blink::Widget::ForceRedrawCallback callback) {
@@ -6770,7 +6834,7 @@ index e35a983..fb453db 100644
        base::BindOnce(&WidgetBase::ForceRedraw, weak_ptr_factory_.GetWeakPtr(),
                       std::move(callback)));
  }
-@@ -1884,18 +1913,22 @@ void WidgetBase::UpdateSurfaceAndScreenInfo(
+@@ -1884,18 +1919,22 @@ void WidgetBase::UpdateSurfaceAndScreenInfo(
  
    // Note carefully that the DSF specified in |new_screen_info| is not the
    // DSF used by the compositor during device emulation!
@@ -6797,7 +6861,7 @@ index e35a983..fb453db 100644
          screen_infos_.current().display_color_spaces);
    }
  
-@@ -1987,7 +2020,7 @@ gfx::Rect WidgetBase::ViewRect() {
+@@ -1987,7 +2026,7 @@ gfx::Rect WidgetBase::ViewRect() {
  }
  
  gfx::Rect WidgetBase::CompositorViewportRect() const {
@@ -6806,7 +6870,7 @@ index e35a983..fb453db 100644
  }
  
  LCDTextPreference WidgetBase::ComputeLCDTextPreference() const {
-@@ -2086,7 +2119,8 @@ void WidgetBase::OnDevToolsSessionConnectionChanged(bool attached) {
+@@ -2086,7 +2125,8 @@ void WidgetBase::OnDevToolsSessionConnectionChanged(bool attached) {
  }
  
  void WidgetBase::RequestBeginMainFrameNotExpected(bool requested) {
