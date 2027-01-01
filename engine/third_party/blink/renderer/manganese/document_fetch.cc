@@ -17,6 +17,7 @@
 #include "third_party/blink/renderer/core/dom/document.h"
 #include "third_party/blink/renderer/core/frame/local_frame.h"
 #include "third_party/blink/renderer/core/frame/web_local_frame_impl.h"
+#include "third_party/blink/renderer/manganese/frame_policy.h"
 #include "third_party/blink/renderer/platform/loader/fetch/resource_request.h"
 #include "third_party/blink/renderer/platform/network/encoded_form_data.h"
 #include "third_party/blink/renderer/platform/loader/fetch/url_loader/request_conversion.h"
@@ -68,18 +69,7 @@ std::unique_ptr<DocumentFetch> DocumentFetch::FromPage(
       blink::ReferrerUtils::MojoReferrerPolicyResolveDefault(
           request.GetReferrerPolicy()));
 
-  // A subframe's cookies are judged by the page it is in.
-  blink::LocalFrame* frame =
-      blink::To<blink::WebLocalFrameImpl>(web_frame)->GetFrame();
-  if (frame && !frame->IsMainFrame()) {
-    context.main_frame_navigation = false;
-    if (auto* parent = blink::DynamicTo<blink::LocalFrame>(
-            frame->Tree().Parent())) {
-      context.site_for_cookies = parent->GetDocument()->SiteForCookies();
-      context.top_frame_origin =
-          parent->GetDocument()->TopFrameOrigin()->ToUrlOrigin();
-    }
-  }
+  fetch->SetFrame(web_frame);
 
   std::string headers = kAccept;
   for (const auto& field : request.HttpHeaderFields()) {
@@ -105,12 +95,41 @@ std::unique_ptr<DocumentFetch> DocumentFetch::FromPage(
   return fetch;
 }
 
+std::unique_ptr<DocumentFetch> DocumentFetch::FromHistory(
+    blink::WebLocalFrame* frame,
+    const GURL& url,
+    const NavigationSource& source,
+    HostFetchCallback callback) {
+  auto fetch = base::WrapUnique(new DocumentFetch(std::move(callback)));
+  if (source.initiator_origin) {
+    fetch->context_.initiator = source.initiator_origin->ToUrlOrigin();
+  }
+  fetch->context_.referrer = GURL(source.referrer);
+  fetch->SetFrame(frame);
+  fetch->Start(url, kAccept, std::string());
+  return fetch;
+}
+
 std::unique_ptr<DocumentFetch> DocumentFetch::FromHost(
     const GURL& url,
     HostFetchCallback callback) {
   auto fetch = base::WrapUnique(new DocumentFetch(std::move(callback)));
   fetch->Start(url, kAccept, std::string());
   return fetch;
+}
+
+void DocumentFetch::SetFrame(blink::WebLocalFrame* web_frame) {
+  blink::LocalFrame* frame =
+      blink::To<blink::WebLocalFrameImpl>(web_frame)->GetFrame();
+  if (frame && !frame->IsMainFrame()) {
+    context_.main_frame_navigation = false;
+    if (auto* parent = blink::DynamicTo<blink::LocalFrame>(
+            frame->Tree().Parent())) {
+      context_.site_for_cookies = parent->GetDocument()->SiteForCookies();
+      context_.top_frame_origin =
+          parent->GetDocument()->TopFrameOrigin()->ToUrlOrigin();
+    }
+  }
 }
 
 void DocumentFetch::Start(const GURL& url,

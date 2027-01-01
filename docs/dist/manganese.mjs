@@ -5263,7 +5263,7 @@ var stringToUTF8Array = (str, heap, outIdx, maxBytesToWrite) => {
   
       // Only cache full string reads (when maxBytesToRead is omitted).
       // We use `== null` here since its shorter than `=== undefined`
-      var useCache = maxBytesToRead == null && ptr >= 1024 && ptr < 21552928;
+      var useCache = maxBytesToRead == null && ptr >= 1024 && ptr < 21553728;
       if (useCache) {
         var rtn = UTF8ToString_cache[ptr];
         if (rtn != null) {
@@ -10514,7 +10514,7 @@ function manganese_js_context_menu(json) { const host = Module["host"]; if (host
 function manganese_js_cookies_save(json) { const host = Module["host"]; if (host && host["cookiesSave"]) { host["cookiesSave"](UTF8ToString(json)); } }
 function manganese_js_download(name,type,bytes,length) { if (Module["host"]["download"]) { Module["host"]["download"](UTF8ToString(name), UTF8ToString(type), HEAPU8.slice(bytes, bytes + length)); } }
 function manganese_js_console(level,text) { Module["host"]["console"](level, UTF8ToString(text)); }
-function manganese_js_committed(url) { Module["host"]["committed"](UTF8ToString(url)); }
+function manganese_js_committed(url,same_document,failed) { Module["host"]["committed"](UTF8ToString(url), !!same_document, !!failed); }
 function manganese_js_title(title) { Module["host"]["title"](UTF8ToString(title)); }
 function manganese_js_fetch(id,url,method,headers,body,body_length) { Module["host"]["fetch"](id, UTF8ToString(url), UTF8ToString(method), UTF8ToString(headers), HEAPU8.slice(body, body + body_length)); }
 function manganese_js_cancel(id) { Module["host"]["cancel"](id); }
@@ -10530,6 +10530,7 @@ function manganese_js_media_data(id,request,status,total,type,data,length) { Mod
 function manganese_js_media_pixels(id,out,width,height) { const pixels = Module["host"]["mediaPixels"](id, width, height); if (pixels) HEAPU8.set(pixels, out >>> 0); return pixels ? 1 : 0; }
 function manganese_js_media_taken(id) { Module["host"]["mediaTaken"](id); }
 function manganese_js_can_play(type,codecs) { return Module["host"]["canPlayType"](UTF8ToString(type), UTF8ToString(codecs)); }
+function manganese_js_history(back,forward) { const host = Module["host"]; if (host["history"]) { host["history"](!!back, !!forward); } }
 function manganese_js_websocket_connect(id,url,headers,protocols,key,accept) { const host = Module["host"]; host["websocketConnect"](id, UTF8ToString(url), UTF8ToString(headers), UTF8ToString(protocols), UTF8ToString(key), UTF8ToString(accept)); }
 function manganese_js_websocket_send(id,text,data,length) { return Module["host"]["websocketSend"]( id, !!text, HEAPU8.slice(data, data + length)); }
 function manganese_js_websocket_close(id,code,reason) { Module["host"]["websocketClose"](id, code, UTF8ToString(reason)); }
@@ -10559,8 +10560,10 @@ var _free,
   _manganese_start,
   _manganese_resize,
   _manganese_navigate,
+  _manganese_traverse,
   _manganese_tick,
   _manganese_frame,
+  _manganese_collect_dropped_frames,
   _manganese_collect_garbage,
   _manganese_keyboard,
   _manganese_show_focus,
@@ -11204,8 +11207,10 @@ function assignWasmExports(wasmExports) {
   _manganese_start = Module['_manganese_start'] = wasmExports['manganese_start'];
   _manganese_resize = Module['_manganese_resize'] = wasmExports['manganese_resize'];
   _manganese_navigate = Module['_manganese_navigate'] = wasmExports['manganese_navigate'];
+  _manganese_traverse = Module['_manganese_traverse'] = wasmExports['manganese_traverse'];
   _manganese_tick = Module['_manganese_tick'] = wasmExports['manganese_tick'];
   _manganese_frame = Module['_manganese_frame'] = wasmExports['manganese_frame'];
+  _manganese_collect_dropped_frames = Module['_manganese_collect_dropped_frames'] = wasmExports['manganese_collect_dropped_frames'];
   _manganese_collect_garbage = Module['_manganese_collect_garbage'] = wasmExports['manganese_collect_garbage'];
   _manganese_keyboard = Module['_manganese_keyboard'] = wasmExports['manganese_keyboard'];
   _manganese_show_focus = Module['_manganese_show_focus'] = wasmExports['manganese_show_focus'];
@@ -13134,6 +13139,8 @@ var wasmImports = {
   manganese_js_fetch,
   /** @export */
   manganese_js_has_gpu,
+  /** @export */
+  manganese_js_history,
   /** @export */
   manganese_js_media_command,
   /** @export */

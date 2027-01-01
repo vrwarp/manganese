@@ -26,7 +26,6 @@ let gpuQueue;
 let http;  // HttpClient
 let packed = false;  // The engine and fonts are stored as .gz files.
 const inFlight = new Map();  // By id: { controller, unread, wake }.
-const failed = new Set();  // Addresses that last gave no answer.
 // Bytes of a response the engine may have that no one has read yet.
 const MAX_UNREAD = 4 * 1024 * 1024;
 let size = { width: 0, height: 0 };
@@ -127,7 +126,6 @@ const host = {
         head(reply) {
           signal.throwIfAborted();
           headed = true;
-          failed.delete(url);
           respond(id, reply.status, reply.url,
                   toLines(reply.headers), reply.length);
         },
@@ -150,10 +148,7 @@ const host = {
       if (!inFlight.delete(id)) return;  // Cancelled.
       postMessage({ type: 'console', level: 3, text: `${url}: ${error.message}` });
       if (headed) engine._manganese_response_end(id, 0);
-      else {
-        failed.add(url);
-        respond(id, 0, url, '', 0);
-      }
+      else respond(id, 0, url, '', 0);
     }
     schedule(0);
   },
@@ -170,8 +165,11 @@ const host = {
     request?.wake?.();
   },
   console(level, text) { postMessage({ type: 'console', level, text }); },
-  committed(url) {
-    postMessage({ type: 'committed', url, failed: failed.delete(url) });
+  committed(url, sameDocument, failed) {
+    postMessage({ type: 'committed', url, sameDocument, failed });
+  },
+  history(back, forward) {
+    postMessage({ type: 'history', back, forward });
   },
   title(title) { postMessage({ type: 'title', title }); },
   storageLoad(origin) { return storage[origin] ?? null; },
@@ -366,6 +364,7 @@ function tick() {
   }
   // Between tasks no frame holds a pointer into Blink's heap.
   if (idleTicks === 200) engine._manganese_collect_garbage();
+  else engine._manganese_collect_dropped_frames();
   const wait = frameDue() - performance.now();
   schedule(idleTicks > 200 ? 30 : wait > 0 ? Math.min(wait, 4) : 4);
 }
@@ -442,6 +441,10 @@ const commands = {
   },
   navigate({ url }) {
     withString(url, (p) => engine._manganese_navigate(p));
+  },
+  traverse({ by }) {
+    engine._manganese_traverse(by);
+    schedule(0);
   },
   resize(message) {
     const { width, height, scale } = message;

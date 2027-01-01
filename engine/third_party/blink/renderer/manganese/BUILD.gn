@@ -92,6 +92,8 @@ executable("engine") {
     "fetch_loader.h",
     "file_chooser.cc",
     "file_chooser.h",
+    "frame_policy.cc",
+    "frame_policy.h",
     "host_fonts.cc",
     "host_fonts.h",
     "host_audio_device.cc",
@@ -103,6 +105,8 @@ executable("engine") {
     "resources.h",
     "runtime.cc",
     "runtime.h",
+    "session_history.cc",
+    "session_history.h",
     "websocket.cc",
     "websocket.h",
   ]

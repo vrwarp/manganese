@@ -99,8 +99,15 @@ Chromium.
 
 ## What is missing
 
-- One frame, one tab: no iframes, pop-ups, workers or IndexedDB available to
-  scripts.
+- One tab: no pop-ups, workers or IndexedDB available to scripts.
+- Frames work, cross-origin ones included, but all in one process: Blink's own
+  origin checks are all that keeps them apart, so a bug in Blink or V8 that a
+  browser would contain in one process exposes every frame. What a browser
+  process would enforce for them (`X-Frame-Options`, `frame-ancestors`,
+  `frame-src`, sandboxing, mixed content) is redone in
+  `renderer/manganese/frame_policy.cc`, without `csp` attributes (Embedded
+  Enforcement), COEP or CORP. Going back or forward to a page restores it by
+  loading it again, and repeats no form submission.
 - Cookies work, and persistent ones are kept in this page's IndexedDB. **Any
   page served from the same origin as manganese can read them, `HttpOnly` ones
   too** (on GitHub Pages that is every site of the same user), so host it on an

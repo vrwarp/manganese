@@ -23,6 +23,8 @@ struct WebNavigationInfo;
 
 namespace manganese {
 
+struct NavigationSource;
+
 class DocumentFetch {
  public:
   // For a navigation that Blink starts in `frame`. A POST that is being
@@ -35,12 +37,20 @@ class DocumentFetch {
   // For an address that the host page gives.
   static std::unique_ptr<DocumentFetch> FromHost(const GURL& url,
                                                  HostFetchCallback callback);
+  // For an entry of the session history, with the standing it had before.
+  static std::unique_ptr<DocumentFetch> FromHistory(
+      blink::WebLocalFrame* frame,
+      const GURL& url,
+      const NavigationSource& source,
+      HostFetchCallback callback);
   // Cancels.
   ~DocumentFetch();
 
  private:
   explicit DocumentFetch(HostFetchCallback callback);
 
+  // A subframe's cookies are judged by the page it is in.
+  void SetFrame(blink::WebLocalFrame* frame);
   void Start(const GURL& url, std::string headers, std::string body);
   void OnResponse(HostResponse response);
 

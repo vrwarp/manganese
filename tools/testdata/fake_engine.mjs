@@ -149,6 +149,8 @@ export default async function createEngine({ host, preinitializedWebGPUDevice })
     _manganese_hop_request: () => 0,
     _manganese_hop_response: () => {},
     _manganese_cookies_load: () => {},
+    _manganese_collect_dropped_frames: () => {},
+    _manganese_traverse: () => {},
     _manganese_tick() {},
     _manganese_frame() {
       if (!dirty) return 0;

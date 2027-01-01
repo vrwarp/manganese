@@ -3499,6 +3499,30 @@ index cccfafe..35a6947 100644
    return "";
  #elif BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
    return "Linux x86_64";
+diff --git a/third_party/blink/renderer/core/frame/csp/csp_directive_list.cc b/third_party/blink/renderer/core/frame/csp/csp_directive_list.cc
+index 467ab76..3ecc086 100644
+--- a/third_party/blink/renderer/core/frame/csp/csp_directive_list.cc
++++ b/third_party/blink/renderer/core/frame/csp/csp_directive_list.cc
+@@ -627,11 +627,19 @@ void ReportViolationForCheckSource(
+     case CSPDirectiveName::WorkerSrc:
+       prefix = "Creating a worker from '";
+       break;
++#if defined(__EMSCRIPTEN__)
++    // Checked here, as there is no browser process to do it.
++    case CSPDirectiveName::FrameSrc:
++      prefix = "Framing '";
++      break;
++#endif
+     case CSPDirectiveName::BlockAllMixedContent:
+     case CSPDirectiveName::ChildSrc:
+     case CSPDirectiveName::FencedFrameSrc:
+     case CSPDirectiveName::FrameAncestors:
++#if !defined(__EMSCRIPTEN__)
+     case CSPDirectiveName::FrameSrc:
++#endif
+     case CSPDirectiveName::ReportTo:
+     case CSPDirectiveName::ReportURI:
+     case CSPDirectiveName::RequireTrustedTypesFor:
 diff --git a/third_party/blink/renderer/core/frame/local_frame.cc b/third_party/blink/renderer/core/frame/local_frame.cc
 index 2353698..d404d16 100644
 --- a/third_party/blink/renderer/core/frame/local_frame.cc
@@ -3544,6 +3568,53 @@ index 2353698..d404d16 100644
    auto params = mojom::blink::DownloadURLParams::New();
    const KURL& url = request.Url();
    // Pass data URL through blob.
+diff --git a/third_party/blink/renderer/core/frame/local_frame_client_impl.cc b/third_party/blink/renderer/core/frame/local_frame_client_impl.cc
+index d1d9374..325bc25 100644
+--- a/third_party/blink/renderer/core/frame/local_frame_client_impl.cc
++++ b/third_party/blink/renderer/core/frame/local_frame_client_impl.cc
+@@ -31,6 +31,10 @@
+ 
+ #include "third_party/blink/renderer/core/frame/local_frame_client_impl.h"
+ 
++#if defined(__EMSCRIPTEN__)
++#include "third_party/blink/renderer/core/frame/manganese_history_hook.h"
++#endif
++
+ #include <utility>
+ #include <vector>
+ 
+@@ -820,6 +824,16 @@ void LocalFrameClientImpl::DidStopLoading() {
+   }
+ }
+ 
++#if defined(__EMSCRIPTEN__)
++namespace {
++ManganeseHistoryHandler g_manganese_history_handler = nullptr;
++}  // namespace
++
++void SetManganeseHistoryHandler(ManganeseHistoryHandler handler) {
++  g_manganese_history_handler = handler;
++}
++#endif
++
+ bool LocalFrameClientImpl::NavigateBackForward(
+     int offset,
+     base::TimeTicks actual_navigation_start,
+@@ -836,6 +850,14 @@ bool LocalFrameClientImpl::NavigateBackForward(
+     return false;
+   }
+ 
++#if defined(__EMSCRIPTEN__)
++  // There is no browser process: the embedder keeps the session history.
++  if (g_manganese_history_handler) {
++    g_manganese_history_handler(offset);
++    return true;
++  }
++#endif
++
+   bool has_user_gesture =
+       LocalFrame::HasTransientUserActivation(web_frame_->GetFrame());
+   web_frame_->GetFrame()->GetLocalFrameHostRemote().GoToEntryAtOffset(
 diff --git b/third_party/blink/renderer/core/frame/manganese_download_hook.h b/third_party/blink/renderer/core/frame/manganese_download_hook.h
 new file mode 100644
 index 0000000..3571689
@@ -3572,6 +3643,31 @@ index 0000000..3571689
 +}  // namespace blink
 +
 +#endif  // THIRD_PARTY_BLINK_RENDERER_CORE_FRAME_MANGANESE_DOWNLOAD_HOOK_H_
+diff --git b/third_party/blink/renderer/core/frame/manganese_history_hook.h b/third_party/blink/renderer/core/frame/manganese_history_hook.h
+new file mode 100644
+index 0000000..43960e8
+--- /dev/null
++++ b/third_party/blink/renderer/core/frame/manganese_history_hook.h
+@@ -0,0 +1,19 @@
++// Copyright 2026 The Manganese Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef THIRD_PARTY_BLINK_RENDERER_CORE_FRAME_MANGANESE_HISTORY_HOOK_H_
++#define THIRD_PARTY_BLINK_RENDERER_CORE_FRAME_MANGANESE_HISTORY_HOOK_H_
++
++#include "third_party/blink/renderer/core/core_export.h"
++
++namespace blink {
++
++// There is no browser process to send LocalFrameHost::GoToEntryAtOffset() to,
++// so the embedder takes history.back(), forward() and go() instead.
++using ManganeseHistoryHandler = void (*)(int offset);
++CORE_EXPORT void SetManganeseHistoryHandler(ManganeseHistoryHandler handler);
++
++}  // namespace blink
++
++#endif  // THIRD_PARTY_BLINK_RENDERER_CORE_FRAME_MANGANESE_HISTORY_HOOK_H_
 diff --git a/third_party/blink/renderer/core/frame/web_frame_widget_impl.cc b/third_party/blink/renderer/core/frame/web_frame_widget_impl.cc
 index aae6a60..c53e8c6 100644
 --- a/third_party/blink/renderer/core/frame/web_frame_widget_impl.cc

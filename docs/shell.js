@@ -28,9 +28,9 @@ const isStatic = document.documentElement.dataset.site === 'static';
 // Sites' localStorage is kept in this page's own, under this prefix.
 const STORAGE = 'site:';
 
-const history = [];
-let position = -1;
-let moving = false;
+let shown;  // The address of the page in view.
+let going = { back: false, forward: false };  // Where the engine can go.
+let moving = false;  // Going back or forward, or reloading.
 let title = '';  // Of the page in view.
 let ready = false;
 // What to load once the engine is ready: what the address names, or the page that
@@ -71,10 +71,12 @@ function navigate(url) {
 
 // The start page lies over the page in view, which Back returns to.
 function showToolbar() {
-  const url = history[position];
-  $('address').value = home.isOpen ? '' : url ?? '';
-  $('back').disabled = home.isOpen ? !url : position <= 0;
-  $('forward').disabled = home.isOpen || position >= history.length - 1;
+  // Not while someone types in it.
+  if (document.activeElement !== $('address')) {
+    $('address').value = home.isOpen ? '' : shown ?? '';
+  }
+  $('back').disabled = home.isOpen ? !shown : !going.back;
+  $('forward').disabled = home.isOpen || !going.forward;
 }
 function openHome() {
   home.show();
@@ -88,11 +90,11 @@ function closeHome() {
   showToolbar();
 }
 
+// The engine keeps the history: frames in a page have entries of their own.
 function step(by) {
-  if (history[position + by] === undefined) return;
-  position += by;
+  if (!ready) return;
   moving = true;
-  navigate(history[position]);
+  send('traverse', { by });
 }
 
 // Downloads. The name comes from a web page: no path, nothing invisible that
@@ -230,7 +232,7 @@ const clipboard = createClipboard(
 const menu = createMenu({
   view: $('view'), getScale: () => scale, clipboard, navigate, step, focusPage,
   reload: () => $('reload').onclick(),
-  canGo: (by) => history[position + by] !== undefined,
+  canGo: (by) => (by < 0 ? going.back : going.forward),
 });
 
 const handlers = {
@@ -240,19 +242,24 @@ const handlers = {
     if (first) navigate(first);
     else status('Ready');
   },
-  committed({ url, failed }) {
-    const again = moving || url === history[position];
-    keyboard.committed();
-    menu.close();
-    clipboard.reset();
-    if (moving) {
-      moving = false;
-      history[position] = url;  // It may have redirected.
-    } else if (url !== history[position]) {
-      history.splice(++position, Infinity, url);
+  committed({ url, sameDocument, failed }) {
+    const again = moving || url === shown;
+    moving = false;
+    shown = url;
+    if (!sameDocument) {
+      keyboard.committed();
+      menu.close();
+      clipboard.reset();
+      title = '';
     }
-    title = '';
-    if (!failed) home.visited(url, again);
+    if (!failed) {
+      home.visited(url, again);
+      if (title) home.titled(url, title);
+    }
+    showToolbar();
+  },
+  history({ back, forward }) {
+    going = { back, forward };
     showToolbar();
   },
   storage({ origin, json }) {
@@ -265,7 +272,7 @@ const handlers = {
   title(data) {
     ({ title } = data);
     if (!home.isOpen) document.title = title || 'manganese';
-    if (history[position]) home.titled(history[position], title);
+    if (shown) home.titled(shown, title);
   },
   keyboard: keyboard.change,
   chooseFiles,
@@ -305,8 +312,8 @@ const settings = createSettings({
     return ready;
   },
   restart() {
-    if (!home.isOpen && history[position]) {
-      sessionStorage.setItem(RESUME, history[position]);
+    if (!home.isOpen && shown) {
+      sessionStorage.setItem(RESUME, shown);
     }
     location.reload();  // The engine keeps the relay it started with.
   },
@@ -317,13 +324,13 @@ if (isStatic) {
   keepUpdated({ version: $('version'), button: $('update') });
 }
 
-$('home-button').onclick = () => (home.isOpen && history[position] ? closeHome : openHome)();
+$('home-button').onclick = () => (home.isOpen && shown ? closeHome : openHome)();
 $('back').onclick = () => (home.isOpen ? closeHome() : step(-1));
 $('forward').onclick = () => step(1);
 $('reload').onclick = () => {
-  if (!history[position]) return;
+  if (!shown) return;
   moving = true;
-  navigate(history[position]);
+  navigate(shown);
 };
 
 // WebInputEvent::Modifiers.
