@@ -113,8 +113,9 @@ difference over by hand.
   Apache 2.0). No GPL, LGPL or AGPL.
 - **Clean room**: nobody who works on V8's code generation for WebAssembly,
   person or agent, may read the source or patches of v8-wasm or orivon; and who
-  has read them does not write that code. Section 4.5 of the implementation plan
-  in `reports/` has the reasons.
+  has read them does not write that code. Parts of `reports/` and `research_notes/`
+  describe them; "JavaScript engine brief.md" in `reports/` says which, and is where
+  that work starts.
 - There is one thread. What waits for a thread pool, a browser process or a GPU
   process waits for ever, or fails a `CHECK`. Look for how others were answered.
 - Exports (`EMSCRIPTEN_KEEPALIVE`) return promises in the Worker, as the engine
