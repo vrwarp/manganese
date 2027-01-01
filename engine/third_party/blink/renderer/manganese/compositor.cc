@@ -40,7 +40,8 @@
 
 namespace gpu {
 
-// Has the name that gpu::SharedImageInterface makes a friend. Names Graphite surfaces as if they were a GPU process's images.
+// Names Graphite surfaces as if they were a GPU process's images. Has the name
+// that gpu::SharedImageInterface makes a friend.
 class ManganeseSharedImageInterface final : public SharedImageInterface {
  public:
   ManganeseSharedImageInterface() = default;
@@ -65,9 +66,19 @@ class ManganeseSharedImageInterface final : public SharedImageInterface {
     return Create(info);
   }
   scoped_refptr<gpu::ClientSharedImage> CreateSharedImage(
-      const gpu::SharedImageInfo&,
-      base::span<const uint8_t>) override {
-    return nullptr;
+      const gpu::SharedImageInfo& info,
+      base::span<const uint8_t> pixels) override {
+    scoped_refptr<gpu::ClientSharedImage> image = Create(info);
+    const SkImageInfo format =
+        SkImageInfo::MakeN32Premul(info.size.width(), info.size.height());
+    sk_sp<SkSurface> surface =
+        manganese::MakeGpuSurface(format.width(), format.height());
+    if (surface && pixels.size() >= format.computeMinByteSize()) {
+      surface->getCanvas()->writePixels(format, pixels.data(),
+                                        format.minRowBytes(), 0, 0);
+      SetSurface(image->mailbox(), std::move(surface));
+    }
+    return image;
   }
   scoped_refptr<gpu::ClientSharedImage> CreateSharedImage(
       const gpu::SharedImageInfo&,
