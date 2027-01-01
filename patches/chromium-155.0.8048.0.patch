@@ -6775,6 +6775,47 @@ index e35a983..fb453db 100644
  }
  
  bool WidgetBase::AreMainFramesPausedOrDeferred() const {
+diff --git a/third_party/blink/renderer/platform/wtf/atomic_operations.cc b/third_party/blink/renderer/platform/wtf/atomic_operations.cc
+index e8e93da..bf7961d 100644
+--- a/third_party/blink/renderer/platform/wtf/atomic_operations.cc
++++ b/third_party/blink/renderer/platform/wtf/atomic_operations.cc
+@@ -6,8 +6,29 @@
+ 
+ #include "base/compiler_specific.h"
+ 
++#if defined(__EMSCRIPTEN__)
++#include <string.h>
++#endif
++
+ namespace blink {
+ 
++#if defined(__EMSCRIPTEN__)
++// These are for a garbage collector that marks on other threads meanwhile. Here
++// it does not (see ThreadState), and atomic instructions are slow.
++void AtomicReadMemcpySlow(void* to, const void* from, size_t bytes) {
++  // SAFETY: required from caller, enforced by UNSAFE_BUFFER_USAGE in header.
++  UNSAFE_BUFFERS(memcpy(to, from, bytes));
++}
++void AtomicWriteMemcpySlow(void* to, const void* from, size_t bytes) {
++  // SAFETY: as above.
++  UNSAFE_BUFFERS(memcpy(to, from, bytes));
++}
++void AtomicMemzeroSlow(void* buf, size_t bytes) {
++  // SAFETY: as above.
++  UNSAFE_BUFFERS(memset(buf, 0, bytes));
++}
++#else
++
+ namespace {
+ 
+ // PRECONDITIONS: buffers pointed by `to` and `from` have `bytes` size.
+@@ -159,4 +180,6 @@ void AtomicMemzeroSlow(void* buf, size_t bytes) {
+   UNSAFE_BUFFERS(AtomicMemzeroImpl<uintptr_t>(buf, bytes));
+ }
+ 
++#endif  // defined(__EMSCRIPTEN__)
++
+ }  // namespace blink
 diff --git a/third_party/blink/renderer/platform/wtf/stack_util.cc b/third_party/blink/renderer/platform/wtf/stack_util.cc
 index 9dcb122..7e339cf 100644
 --- a/third_party/blink/renderer/platform/wtf/stack_util.cc
@@ -12503,6 +12544,167 @@ index 21ed80e..40ceb96 100644
      VisitNoStackOverflowCheck(node);                        \
    }                                                         \
                                                              \
+diff --git a/v8/src/base/atomicops.h b/v8/src/base/atomicops.h
+index da2580e..1623fd1 100644
+--- a/v8/src/base/atomicops.h
++++ b/v8/src/base/atomicops.h
+@@ -8,6 +8,7 @@
+ #include <stdint.h>
+ 
+ #include <atomic>
++#include <utility>
+ 
+ #include "src/base/base-export.h"
+ #include "src/base/macros.h"
+@@ -53,6 +54,41 @@ using AtomicWord = Atomic32;
+ #endif
+ static_assert(sizeof(void*) == sizeof(AtomicWord));
+ 
++#if defined(__EMSCRIPTEN__)
++// V8 runs on one thread here (--single-threaded), whatever other threads the
++// program has. WebAssembly has only sequentially consistent atomics, which cost
++// the garbage collector a fifth of its speed.
++template <typename T>
++class AtomicRef {
++ public:
++  explicit AtomicRef(T& value) : value_(value) {}
++  T load(std::memory_order) const { return value_; }
++  void store(T value, std::memory_order) { value_ = value; }
++  T exchange(T value, std::memory_order) { return std::exchange(value_, value); }
++  T fetch_or(T bits, std::memory_order) {
++    return std::exchange(value_, static_cast<T>(value_ | bits));
++  }
++  T fetch_add(T increment, std::memory_order) {
++    return std::exchange(value_, static_cast<T>(value_ + increment));
++  }
++  bool compare_exchange_strong(T& expected, T desired, std::memory_order,
++                               std::memory_order = {}) {
++    if (value_ == expected) {
++      value_ = desired;
++      return true;
++    }
++    expected = value_;
++    return false;
++  }
++
++ private:
++  T& value_;
++};
++#else
++template <typename T>
++using AtomicRef = std::atomic_ref<T>;
++#endif
++
+ inline void SeqCst_MemoryFence() {
+   std::atomic_thread_fence(std::memory_order_seq_cst);
+ }
+@@ -78,7 +114,7 @@ template <AtomicTypeForTrivialOperations T>
+ inline std::type_identity_t<T> Relaxed_CompareAndSwap(
+     T* ptr, std::type_identity_t<T> old_value,
+     std::type_identity_t<T> new_value) {
+-  std::atomic_ref<T>(*ptr).compare_exchange_strong(old_value, new_value,
++  AtomicRef<T>(*ptr).compare_exchange_strong(old_value, new_value,
+                                                    std::memory_order_relaxed);
+   return old_value;
+ }
+@@ -87,7 +123,7 @@ template <AtomicTypeForTrivialOperations T>
+ inline std::type_identity_t<T> AcquireRelease_CompareAndSwap(
+     T* ptr, std::type_identity_t<T> old_value,
+     std::type_identity_t<T> new_value) {
+-  std::atomic_ref<T>(*ptr).compare_exchange_strong(old_value, new_value,
++  AtomicRef<T>(*ptr).compare_exchange_strong(old_value, new_value,
+                                                    std::memory_order_acq_rel,
+                                                    std::memory_order_acquire);
+   return old_value;
+@@ -97,7 +133,7 @@ template <AtomicTypeForTrivialOperations T>
+ inline std::type_identity_t<T> Release_CompareAndSwap(
+     T* ptr, std::type_identity_t<T> old_value,
+     std::type_identity_t<T> new_value) {
+-  std::atomic_ref<T>(*ptr).compare_exchange_strong(old_value, new_value,
++  AtomicRef<T>(*ptr).compare_exchange_strong(old_value, new_value,
+                                                    std::memory_order_release,
+                                                    std::memory_order_relaxed);
+   return old_value;
+@@ -107,7 +143,7 @@ template <AtomicTypeForTrivialOperations T>
+ inline std::type_identity_t<T> SeqCst_CompareAndSwap(
+     T* ptr, std::type_identity_t<T> old_value,
+     std::type_identity_t<T> new_value) {
+-  std::atomic_ref<T>(*ptr).compare_exchange_strong(old_value, new_value,
++  AtomicRef<T>(*ptr).compare_exchange_strong(old_value, new_value,
+                                                    std::memory_order_seq_cst,
+                                                    std::memory_order_seq_cst);
+   return old_value;
+@@ -116,60 +152,60 @@ inline std::type_identity_t<T> SeqCst_CompareAndSwap(
+ template <AtomicTypeForTrivialOperations T>
+ inline std::type_identity_t<T> Relaxed_AtomicExchange(
+     T* ptr, std::type_identity_t<T> new_value) {
+-  return std::atomic_ref<T>(*ptr).exchange(new_value,
++  return AtomicRef<T>(*ptr).exchange(new_value,
+                                            std::memory_order_relaxed);
+ }
+ 
+ template <AtomicTypeForTrivialOperations T>
+ inline std::type_identity_t<T> SeqCst_AtomicExchange(
+     T* ptr, std::type_identity_t<T> new_value) {
+-  return std::atomic_ref<T>(*ptr).exchange(new_value,
++  return AtomicRef<T>(*ptr).exchange(new_value,
+                                            std::memory_order_seq_cst);
+ }
+ 
+ template <AtomicTypeForTrivialOperations T>
+ inline std::type_identity_t<T> Relaxed_FetchOr(T* ptr,
+                                                std::type_identity_t<T> bits) {
+-  return std::atomic_ref<T>(*ptr).fetch_or(bits, std::memory_order_relaxed);
++  return AtomicRef<T>(*ptr).fetch_or(bits, std::memory_order_relaxed);
+ }
+ 
+ template <AtomicTypeForTrivialOperations T>
+ inline std::type_identity_t<T> Relaxed_AtomicIncrement(
+     T* ptr, std::type_identity_t<T> increment) {
+-  return increment + std::atomic_ref<T>(*ptr).fetch_add(
++  return increment + AtomicRef<T>(*ptr).fetch_add(
+                          increment, std::memory_order_relaxed);
+ }
+ 
+ template <AtomicTypeForTrivialOperations T>
+ inline void Relaxed_Store(T* ptr, std::type_identity_t<T> value) {
+-  std::atomic_ref<T>(*ptr).store(value, std::memory_order_relaxed);
++  AtomicRef<T>(*ptr).store(value, std::memory_order_relaxed);
+ }
+ 
+ template <AtomicTypeForTrivialOperations T>
+ inline void Release_Store(T* ptr, std::type_identity_t<T> value) {
+-  std::atomic_ref<T>(*ptr).store(value, std::memory_order_release);
++  AtomicRef<T>(*ptr).store(value, std::memory_order_release);
+ }
+ 
+ template <AtomicTypeForTrivialOperations T>
+ inline void SeqCst_Store(T* ptr, std::type_identity_t<T> value) {
+-  std::atomic_ref<T>(*ptr).store(value, std::memory_order_seq_cst);
++  AtomicRef<T>(*ptr).store(value, std::memory_order_seq_cst);
+ }
+ 
+ template <AtomicTypeForTrivialOperations T>
+ inline T Relaxed_Load(const T* ptr) {
+-  return std::atomic_ref<T>(*const_cast<T*>(ptr))
++  return AtomicRef<T>(*const_cast<T*>(ptr))
+       .load(std::memory_order_relaxed);
+ }
+ 
+ template <AtomicTypeForTrivialOperations T>
+ inline T Acquire_Load(const T* ptr) {
+-  return std::atomic_ref<T>(*const_cast<T*>(ptr))
++  return AtomicRef<T>(*const_cast<T*>(ptr))
+       .load(std::memory_order_acquire);
+ }
+ 
+ template <AtomicTypeForTrivialOperations T>
+ inline T SeqCst_Load(const T* ptr) {
+-  return std::atomic_ref<T>(*const_cast<T*>(ptr))
++  return AtomicRef<T>(*const_cast<T*>(ptr))
+       .load(std::memory_order_seq_cst);
+ }
+ 
 diff --git b/v8/src/base/debug/stack_trace_emscripten.cc b/v8/src/base/debug/stack_trace_emscripten.cc
 new file mode 100644
 index 0000000..4496139
