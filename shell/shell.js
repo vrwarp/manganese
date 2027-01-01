@@ -23,6 +23,8 @@ let scale = [localStorage.getItem(SCALE), parameters.get('scale')]
 // tools/build_site.sh makes: then each user names their own.
 const isStatic = document.documentElement.dataset.site === 'static';
 const RELAY = 'manganese:relay';
+// Offered to those with none of their own: Mercury Workshop's, who wrote Wisp.
+const PUBLIC_RELAY = 'wss://wisp.mercurywork.shop/';
 
 // The error that a relay, { url, user, password }, gives, or null.
 async function relayProblem(relay) {
@@ -49,7 +51,7 @@ function savedRelay() {
 function askForRelay(known, problem) {
   const form = $('relay');
   $('relay-origin').textContent = location.origin;
-  $('relay-url').value = known?.url ?? 'ws://localhost:8080/wisp/';
+  $('relay-url').value = known?.url ?? PUBLIC_RELAY;
   $('relay-user').value = known?.user ?? '';
   $('relay-password').value = known?.password ?? '';
   $('relay-problem').textContent = problem?.message ?? '';

@@ -28,6 +28,7 @@
   <form id="relay" hidden>
     <h1>Connect your relay</h1>
     <p>Web pages cannot open connections to other sites, so manganese needs a <a href="https://github.com/MercuryWorkshop/wisp-protocol">Wisp</a> server that you run. It can see which sites you visit, but not what you do on HTTPS ones. Any Wisp server works, and manganese has <a href="https://github.com/vrwarp/manganese#using-a-hosted-page">one of its own</a>, which needs a password or <code>ALLOW_ORIGIN=<span id="relay-origin"></span></code>.</p>
+    <p>The address below is a public one run by <a href="https://github.com/MercuryWorkshop">Mercury Workshop</a>, the authors of Wisp. Use your own to keep the list of sites to yourself.</p>
     <label>Address <input id="relay-url" type="text" inputmode="url" autocapitalize="off" autocorrect="off" spellcheck="false" required></label>
     <label>User name, if it has one <input id="relay-user" type="text" autocomplete="username" autocapitalize="off" autocorrect="off" spellcheck="false"></label>
     <label>Password, if it has one <input id="relay-password" type="password" autocomplete="current-password"></label>
