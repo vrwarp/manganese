@@ -5,13 +5,15 @@
 import { keepFastDuringInput } from './display-rate.js';
 import { openDevice } from './gpu-device.js';
 import { servePage } from './gpu-remote.js';
+import { createHome } from './home.js';
+import { createKeyboard } from './keyboard.js';
 import { Refused, Wisp } from './wisp.js';
 
 const $ = (id) => document.getElementById(id);
 const canvas = $('page');
 const keys = $('keys');
 const parameters = new URLSearchParams(location.hash.slice(1));
-const START = parameters.get('url') ?? 'https://vibe-grimoire.vrwarp.com/';
+const EXAMPLE = 'https://vibe-grimoire.vrwarp.com/';  // For a first visit.
 // Laid out in CSS pixels, drawn at this multiple of them. What was chosen in
 // the toolbar is remembered, and comes before the address.
 const SCALE = 'manganese:scale';
@@ -102,12 +104,21 @@ const STORAGE = 'site:';
 const history = [];
 let position = -1;
 let moving = false;
+let title = '';  // Of the page in view.
 let ready = false;
-let first = START;  // What to load once the engine is ready.
+let first = parameters.get('url');  // What to load once the engine is ready.
 
 const worker = new Worker('engine-worker.js', { type: 'module' });
 const send = (type, values = {}) => worker.postMessage({ type, ...values });
 const status = (text) => { $('status').textContent = text; };
+const keyboard = createKeyboard({ keys, view: $('view'), send });
+const home = createHome({
+  element: $('home'), example: EXAMPLE,
+  open(url) {
+    keyboard.focus();
+    navigate(url);
+  },
+});
 
 function viewSize() {
   const box = $('view').getBoundingClientRect();
@@ -118,9 +129,30 @@ function viewSize() {
 function navigate(url) {
   // A colon before a digit is a port, not a scheme.
   if (!/^[a-z][a-z0-9+.-]*:(?!\d)/i.test(url)) url = `https://${url}`;
+  home.hide();
+  $('address').value = url;
   status('Loading…');
   if (ready) send('navigate', { url });
   else first = url;
+}
+
+// The start page lies over the page in view, which Back returns to.
+function showToolbar() {
+  const url = history[position];
+  $('address').value = home.isOpen ? '' : url ?? '';
+  $('back').disabled = home.isOpen ? !url : position <= 0;
+  $('forward').disabled = home.isOpen || position >= history.length - 1;
+}
+function openHome() {
+  home.show();
+  document.title = 'manganese';
+  showToolbar();
+}
+function closeHome() {
+  home.hide();
+  document.title = title || 'manganese';
+  keyboard.focus();
+  showToolbar();
 }
 
 function step(by) {
@@ -262,18 +294,21 @@ function showFrames() {
 const handlers = {
   ready() {
     ready = true;
-    navigate(first);
+    if (first) navigate(first);
+    else status('Ready');
   },
-  committed({ url }) {
+  committed({ url, failed }) {
+    const again = moving || url === history[position];
+    keyboard.committed();
     if (moving) {
       moving = false;
       history[position] = url;  // It may have redirected.
     } else if (url !== history[position]) {
       history.splice(++position, Infinity, url);
     }
-    $('address').value = url;
-    $('back').disabled = position <= 0;
-    $('forward').disabled = position >= history.length - 1;
+    title = '';
+    if (!failed) home.visited(url, again);
+    showToolbar();
   },
   storage({ origin, json }) {
     try {
@@ -282,7 +317,12 @@ const handlers = {
       console.warn(`${origin} was not saved: ${error.message}`);
     }
   },
-  title({ title }) { document.title = title || 'manganese'; },
+  title(data) {
+    ({ title } = data);
+    if (!home.isOpen) document.title = title || 'manganese';
+    if (history[position]) home.titled(history[position], title);
+  },
+  keyboard: keyboard.change,
   chooseFiles,
   download,
   dragEffect({ id, effect }) {
@@ -300,12 +340,19 @@ worker.onerror = (event) =>
 
 $('go').addEventListener('submit', (event) => {
   event.preventDefault();
-  $('address').blur();
-  navigate($('address').value.trim());
+  const url = $('address').value.trim();
+  if (!url) return;
+  keyboard.focus();
+  navigate(url);
 });
-$('back').onclick = () => step(-1);
+$('home-button').onclick = () => (home.isOpen && history[position] ? closeHome : openHome)();
+$('back').onclick = () => (home.isOpen ? closeHome() : step(-1));
 $('forward').onclick = () => step(1);
-$('reload').onclick = () => { moving = true; navigate(history[position] ?? START); };
+$('reload').onclick = () => {
+  if (!history[position]) return;
+  moving = true;
+  navigate(history[position]);
+};
 
 // WebInputEvent::Modifiers.
 const modifiers = (e) => (e.shiftKey ? 1 : 0) | (e.ctrlKey ? 2 : 0) |
@@ -362,7 +409,8 @@ canvas.addEventListener('pointerup', (e) => {
   } else {
     send('mouse', { kind: 1, ...p, button: e.button, clicks: clicks.count, modifiers: modifiers(e) });
   }
-  keys.focus({ preventScroll: true });
+  keyboard.tapped();
+  keyboard.focus();
 });
 canvas.addEventListener('wheel', (e) => {
   e.preventDefault();
@@ -370,6 +418,8 @@ canvas.addEventListener('wheel', (e) => {
   send('wheel', { ...point(e), dx: e.deltaX * unit * scale, dy: e.deltaY * unit * scale, modifiers: modifiers(e) });
 }, { passive: false });
 canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+// Else this browser would take the focus from `keys`, after a tap too.
+canvas.addEventListener('mousedown', (e) => e.preventDefault());
 
 keys.addEventListener('keydown', (e) => {
   if (e.isComposing || e.metaKey) return;
@@ -534,7 +584,7 @@ addEventListener('drop', (e) => {
       ? { ...step, items, effectAllowed }
       : { ...step, phase: 2 }));
   drag = null;
-  keys.focus({ preventScroll: true });
+  keyboard.focus();
 });
 
 new ResizeObserver(() => send('resize', viewSize())).observe($('view'));
@@ -552,6 +602,8 @@ $('scale').onchange = () => {
   localStorage.setItem(SCALE, scale);
   send('resize', viewSize());
 };
+
+if (!first) openHome();
 
 const siteStorage = Object.fromEntries(Object.entries(localStorage)
     .filter(([key]) => key.startsWith(STORAGE))

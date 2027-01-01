@@ -17,7 +17,8 @@ With a built or downloaded `dist/`, and Node 22 or later:
 
     node relay/relay.mjs
 
-and open <http://localhost:8080/>. To start elsewhere, add `#url=` and an
+and open <http://localhost:8080/>. It starts with
+the pages visited before. To start with a page, add `#url=` and an
 address. A web page cannot open connections to other sites, so the relay does,
 and everyone runs their own. The page does its own TLS: the relay sees which
 sites you visit, but not what passes between you and the HTTPS ones.

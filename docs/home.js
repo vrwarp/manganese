@@ -1,0 +1,199 @@
+// Copyright 2027 The Manganese Authors
+// Use of this source code is governed by a BSD-style license that can be
+// found in the LICENSE file.
+
+// The start page: the sites visited most, and every page visited, newest
+// first. They are kept in this page's own localStorage, which sites cannot
+// read: theirs is the engine's.
+
+const KEY = 'manganese:visits';
+const MOST = 1000;  // Pages remembered.
+const TILES = 8;
+const ROWS = 50;  // Shown at first, and added by each "Show more".
+
+const make = (tag, className, ...children) => {
+  const element = document.createElement(tag);
+  element.className = className;
+  element.append(...children);
+  return element;
+};
+
+const host = (url) => new URL(url).host.replace(/^www\./, '');
+const shortened = (url) => {
+  const { pathname, search } = new URL(url);
+  let path = pathname + search;
+  try {
+    path = decodeURI(path);
+  } catch {}  // Not UTF-8: as it is.
+  return host(url) + (path === '/' ? '' : path);
+};
+
+// A letter on a color of the site's own.
+function badge(url) {
+  const name = host(url);
+  let hue = 0;
+  for (const letter of name) hue = (hue * 31 + letter.codePointAt(0)) % 360;
+  const element = make('span', 'badge', [...name][0].toUpperCase());
+  element.style.background = `hsl(${hue} 45% 42%)`;
+  element.setAttribute('aria-hidden', 'true');
+  return element;
+}
+
+function day(time) {
+  const midnight = new Date().setHours(0, 0, 0, 0);
+  if (time >= midnight) return 'Today';
+  if (time >= new Date(midnight).setDate(new Date(midnight).getDate() - 1)) {
+    return 'Yesterday';
+  }
+  return new Date(time).toLocaleDateString(undefined,
+      { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' });
+}
+
+// `element` is filled with the start page. `open` is called with the address of
+// a page that the user picks, and `example` is offered when there are none.
+export function createHome({ element, open, example }) {
+  let visits = [];  // {url, title, time, count}, newest first.
+  let rows = ROWS;
+
+  // Again before each change: another window may have added to it.
+  function load() {
+    try {
+      const saved = JSON.parse(localStorage.getItem(KEY));
+      visits = Array.isArray(saved) ? saved : [];
+    } catch {
+      visits = [];
+    }
+  }
+  function save() {
+    try {
+      localStorage.setItem(KEY, JSON.stringify(visits));
+    } catch (error) {
+      console.warn(`The history was not saved: ${error.message}`);
+    }
+  }
+
+  // An ordinary link, so that it can be reached by keyboard and named by
+  // VoiceOver, but it opens in the engine.
+  function link(className, url, ...children) {
+    const anchor = make('a', className, ...children);
+    anchor.href = url;
+    anchor.title = url;
+    anchor.draggable = false;
+    anchor.onclick = (event) => {
+      event.preventDefault();
+      open(url);
+    };
+    return anchor;
+  }
+
+  function tiles() {
+    const often = visits.filter(({ count }) => count > 1)
+        .sort((a, b) => b.count - a.count || b.time - a.time).slice(0, TILES);
+    if (!often.length) return [];
+    return [
+      make('h2', '', 'Most visited'),
+      make('div', 'tiles', ...often.map(({ url, title }) =>
+          link('tile', url, badge(url),
+               make('span', 'name', title || shortened(url))))),
+    ];
+  }
+
+  function row({ url, title, time }) {
+    const remove = make('button', 'remove', '×');
+    remove.type = 'button';
+    remove.setAttribute('aria-label', `Remove ${title || url}`);
+    remove.onclick = () => {
+      load();
+      visits = visits.filter((visit) => visit.url !== url);
+      save();
+      draw();
+    };
+    const text = make('span', 'text', make('span', 'name', title || shortened(url)),
+                      make('span', 'where', shortened(url)));
+    const at = make('time', '', new Date(time).toLocaleTimeString(
+        undefined, { hour: 'numeric', minute: '2-digit' }));
+    return make('li', '', link('visit', url, badge(url), text, at), remove);
+  }
+
+  function recent() {
+    const clear = make('button', 'clear', 'Clear history');
+    clear.type = 'button';
+    // The second tap does it. confirm() would stop frames, too.
+    clear.onclick = () => {
+      if (clear.dataset.sure) {
+        visits = [];
+        save();
+        draw();
+        return;
+      }
+      clear.dataset.sure = 'yes';
+      clear.textContent = 'Tap again to clear all';
+    };
+    clear.onblur = () => {
+      delete clear.dataset.sure;
+      clear.textContent = 'Clear history';
+    };
+    const parts = [make('div', 'bar', make('h2', '', 'History'), clear)];
+    let heading = null;
+    let list;
+    for (const visit of visits.slice(0, rows)) {
+      if (day(visit.time) !== heading) {
+        heading = day(visit.time);
+        list = make('ul', '');
+        parts.push(make('h3', '', heading), list);
+      }
+      list.append(row(visit));
+    }
+    if (visits.length > rows) {
+      const more = make('button', 'more', 'Show more');
+      more.type = 'button';
+      more.onclick = () => {
+        rows += ROWS;
+        draw();
+      };
+      parts.push(more);
+    }
+    return parts;
+  }
+
+  function draw() {
+    element.replaceChildren(...visits.length ? [...tiles(), ...recent()] : [
+      make('p', 'empty', 'Pages you visit will be listed here. Type an address ' +
+           'above, or try this one:'),
+      make('div', 'tiles', link('tile', example, badge(example),
+                                make('span', 'name', shortened(example)))),
+    ]);
+  }
+
+  return {
+    get isOpen() { return !element.hidden; },
+    show() {
+      load();
+      rows = ROWS;
+      draw();
+      element.hidden = false;
+      element.scrollTop = 0;
+    },
+    hide() { element.hidden = true; },
+    // `again`: reached by going back, forward or reloading.
+    visited(url, again) {
+      if (!/^https?:/i.test(url)) return;
+      load();
+      const old = visits.find((visit) => visit.url === url);
+      visits = visits.filter((visit) => visit !== old);
+      visits.unshift({ url, title: old?.title ?? '', time: Date.now(),
+                       count: (old?.count ?? 0) + (again && old ? 0 : 1) });
+      visits.length = Math.min(visits.length, MOST);
+      save();
+      if (!element.hidden) draw();
+    },
+    titled(url, title) {
+      load();
+      const visit = visits.find((one) => one.url === url);
+      if (!visit || visit.title === title) return;
+      visit.title = title.slice(0, 200);
+      save();
+      if (!element.hidden) draw();
+    },
+  };
+}

@@ -22,6 +22,7 @@ let gpuQueue;
 let http;  // HttpClient
 let packed = false;  // The engine and fonts are stored as .gz files.
 const inFlight = new Map();
+const failed = new Set();  // Addresses that last gave no answer.
 let size = { width: 0, height: 0 };
 let started = false;  // The engine takes no calls before manganese_start.
 let earlyResize;
@@ -91,10 +92,12 @@ const host = {
       response = [reply.status, reply.url,
                   reply.headers.map(([n, v]) => `${n}: ${v}`).join('\n'),
                   reply.body];
+      failed.delete(url);
     } catch (error) {
       if (!inFlight.has(id)) return;  // Cancelled.
       postMessage({ type: 'console', level: 3, text: `${url}: ${error.message}` });
       response = [0, url, '', new Uint8Array()];
+      failed.add(url);
     }
     // Outside the try: a trap in the engine is a crash, not a failed request.
     if (inFlight.delete(id)) answer(id, ...response);
@@ -104,7 +107,9 @@ const host = {
     inFlight.delete(id);
   },
   console(level, text) { postMessage({ type: 'console', level, text }); },
-  committed(url) { postMessage({ type: 'committed', url }); },
+  committed(url) {
+    postMessage({ type: 'committed', url, failed: failed.delete(url) });
+  },
   title(title) { postMessage({ type: 'title', title }); },
   storageLoad(origin) { return storage[origin] ?? null; },
   storageSave(origin, json) {
@@ -176,6 +181,15 @@ function addCost(cost) {
     --refreshes;
   }
 }
+// Which on-screen keyboard the engine wants. See keyboard.js.
+let keyboard = 'none';
+function reportKeyboard(tapped) {
+  const mode = engine.UTF8ToString(engine._manganese_keyboard());
+  if (mode === keyboard && !tapped) return;
+  keyboard = mode;
+  postMessage({ type: 'keyboard', mode, tapped });
+}
+
 let idleTicks = 0;
 
 function schedule(delay) {
@@ -230,6 +244,7 @@ function tick() {
     answering = false;
     const pixels = engine._manganese_frame() >>> 0;
     if (pixels) {
+      reportKeyboard(false);
       lastFrame = now;
       idleTicks = 0;
       const { width, height } = size;
@@ -370,6 +385,7 @@ const commands = {
     // Only dragover's: dragenter alone does not say whether a drop is taken.
     if (phase === 1) postMessage({ type: 'dragEffect', id, effect: operation });
   },
+  showFocus() { engine._manganese_show_focus(); },
   execute({ script }) {
     withString(script, (p) => engine._manganese_execute(p));
   },
@@ -392,6 +408,7 @@ self.onmessage = async ({ data }) => {
       sendMove();  // Keeps the order.
       answering ||= data.type === 'mouse' || data.type === 'key';
       await commands[data.type](data);
+      if (data.type === 'mouse' && data.kind === 1) reportKeyboard(true);
     }
     if (started) {
       idleTicks = 0;

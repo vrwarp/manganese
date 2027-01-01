@@ -39,6 +39,7 @@
 #include "third_party/blink/public/mojom/widget/platform_widget.mojom-blink.h"
 #include "third_party/blink/public/platform/scheduler/web_agent_group_scheduler.h"
 #include "third_party/blink/public/platform/web_policy_container.h"
+#include "third_party/blink/public/platform/web_text_input_info.h"
 #include "third_party/blink/public/web/web_console_message.h"
 #include "third_party/blink/public/web/web_local_frame_client.h"
 #include "third_party/blink/public/web/web_navigation_control.h"
@@ -48,6 +49,7 @@
 #include "third_party/blink/public/web/web_settings.h"
 #include "third_party/blink/public/web/web_view_client.h"
 #include "third_party/blink/renderer/core/dom/document.h"
+#include "third_party/blink/renderer/core/dom/element.h"
 #include "third_party/blink/renderer/core/editing/ime/input_method_controller.h"
 #include "third_party/blink/renderer/core/exported/web_view_impl.h"
 #include "third_party/blink/renderer/core/frame/local_dom_window.h"
@@ -472,6 +474,85 @@ class Engine final : public blink::WebViewClient,
     Send(event);
   }
 
+  // The on-screen keyboard that suits what has the focus, as a value of HTML's
+  // inputmode: "none" if it takes no text, or the page wants no keyboard.
+  const char* Keyboard() {
+    if (!MainFrame()) {
+      return "none";
+    }
+    Widget()->UpdateLifecycle(blink::WebLifecycleUpdate::kLayout,
+                              blink::DocumentUpdateReason::kInput);
+    blink::LocalFrame* frame =
+        web_view_->GetPage()->GetFocusController().FocusedFrame();
+    if (!frame) {
+      return "none";
+    }
+    const blink::WebTextInputInfo info =
+        frame->GetInputMethodController().TextInputInfo();
+    if (info.virtual_keyboard_policy ==
+        ui::mojom::VirtualKeyboardPolicy::MANUAL) {
+      return "none";
+    }
+    switch (info.type) {
+      case blink::kWebTextInputTypeNone:
+      case blink::kWebTextInputTypeDateTimeField:
+        return "none";
+      default:
+        break;
+    }
+    switch (info.input_mode) {
+      case blink::kWebTextInputModeNone:
+        return "none";
+      case blink::kWebTextInputModeText:
+        return "text";
+      case blink::kWebTextInputModeTel:
+        return "tel";
+      case blink::kWebTextInputModeUrl:
+        return "url";
+      case blink::kWebTextInputModeEmail:
+        return "email";
+      case blink::kWebTextInputModeNumeric:
+        return "numeric";
+      case blink::kWebTextInputModeDecimal:
+        return "decimal";
+      case blink::kWebTextInputModeSearch:
+        return "search";
+      case blink::kWebTextInputModeDefault:
+        break;
+    }
+    switch (info.type) {
+      case blink::kWebTextInputTypeSearch:
+        return "search";
+      case blink::kWebTextInputTypeEmail:
+        return "email";
+      case blink::kWebTextInputTypeNumber:
+        return "decimal";
+      case blink::kWebTextInputTypeTelephone:
+        return "tel";
+      case blink::kWebTextInputTypeURL:
+        return "url";
+      default:
+        return "text";
+    }
+  }
+
+  // Moves the field being typed in out from behind the keyboard.
+  void ShowFocus() {
+    if (!MainFrame()) {
+      return;
+    }
+    Widget()->UpdateLifecycle(blink::WebLifecycleUpdate::kLayout,
+                              blink::DocumentUpdateReason::kInput);
+    blink::LocalFrame* frame =
+        web_view_->GetPage()->GetFocusController().FocusedFrame();
+    blink::Element* element =
+        frame ? frame->GetDocument()->FocusedElement() : nullptr;
+    if (element) {
+      element->scrollIntoViewIfNeeded();
+      needs_frame_ = true;
+    }
+  }
+
   void Execute(const char* script) {
     if (blink::WebLocalFrameImpl* frame = MainFrame()) {
       frame->ExecuteScript(
@@ -620,6 +701,14 @@ EMSCRIPTEN_KEEPALIVE uintptr_t manganese_frame() {
 
 EMSCRIPTEN_KEEPALIVE void manganese_collect_garbage() {
   Engine::Get().CollectGarbage();
+}
+
+EMSCRIPTEN_KEEPALIVE const char* manganese_keyboard() {
+  return Engine::Get().Keyboard();
+}
+
+EMSCRIPTEN_KEEPALIVE void manganese_show_focus() {
+  Engine::Get().ShowFocus();
 }
 
 EMSCRIPTEN_KEEPALIVE void manganese_execute(const char* script) {

@@ -10,6 +10,7 @@
 <link rel="icon" href="icon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="icon-180.png">
 <link rel="stylesheet" href="shell.css">
+<link rel="stylesheet" href="home.css">
 <script type="module" src="window.js"></script>
 </head>
 <body>
@@ -17,14 +18,16 @@
   <button id="back" aria-label="Back" disabled>‹</button>
   <button id="forward" aria-label="Forward" disabled>›</button>
   <button id="reload" aria-label="Reload">⟳</button>
-  <form id="go"><input id="address" type="text" inputmode="url" autocapitalize="off" autocorrect="off" spellcheck="false" aria-label="Address"></form>
+  <button id="home-button" aria-label="Start page"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 11.5 12 4l8.5 7.5M6 9.5V20h4.5v-5.5h3V20H18V9.5"/></svg></button>
+  <form id="go"><input id="address" type="text" inputmode="url" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="Enter an address" aria-label="Address"></form>
   <select id="scale" aria-label="Resolution: lower is faster" title="Resolution: lower is faster" hidden></select>
   <button id="relay-change" type="button" hidden>Relay</button>
   <output id="status">Starting…</output>
 </header>
 <main id="view">
   <canvas id="page"></canvas>
-  <textarea id="keys" aria-label="Page input" autocapitalize="off" autocorrect="off" spellcheck="false"></textarea>
+  <textarea id="keys" aria-label="Page input" autocapitalize="off" autocorrect="off" spellcheck="false" inputmode="none"></textarea>
+  <section id="home" aria-label="Start page" hidden></section>
   <form id="relay" hidden>
     <h1>Connect your relay</h1>
     <p>Web pages cannot open connections to other sites, so manganese needs a <a href="https://github.com/MercuryWorkshop/wisp-protocol">Wisp</a> server that you run. It can see which sites you visit, but not what you do on HTTPS ones. Any Wisp server works, and manganese has <a href="https://github.com/vrwarp/manganese#using-a-hosted-page">one of its own</a>, which needs a password or <code>ALLOW_ORIGIN=<span id="relay-origin"></span></code>.</p>

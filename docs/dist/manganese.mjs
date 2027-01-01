@@ -5263,7 +5263,7 @@ var stringToUTF8Array = (str, heap, outIdx, maxBytesToWrite) => {
   
       // Only cache full string reads (when maxBytesToRead is omitted).
       // We use `== null` here since its shorter than `=== undefined`
-      var useCache = maxBytesToRead == null && ptr >= 1024 && ptr < 21556192;
+      var useCache = maxBytesToRead == null && ptr >= 1024 && ptr < 21556256;
       if (useCache) {
         var rtn = UTF8ToString_cache[ptr];
         if (rtn != null) {
@@ -10517,6 +10517,8 @@ var _free,
   _manganese_tick,
   _manganese_frame,
   _manganese_collect_garbage,
+  _manganese_keyboard,
+  _manganese_show_focus,
   _manganese_execute,
   _manganese_mouse,
   _manganese_wheel,
@@ -11134,6 +11136,8 @@ function assignWasmExports(wasmExports) {
   _manganese_tick = Module['_manganese_tick'] = wasmExports['manganese_tick'];
   _manganese_frame = Module['_manganese_frame'] = wasmExports['manganese_frame'];
   _manganese_collect_garbage = Module['_manganese_collect_garbage'] = wasmExports['manganese_collect_garbage'];
+  _manganese_keyboard = Module['_manganese_keyboard'] = wasmExports['manganese_keyboard'];
+  _manganese_show_focus = Module['_manganese_show_focus'] = wasmExports['manganese_show_focus'];
   _manganese_execute = Module['_manganese_execute'] = wasmExports['manganese_execute'];
   _manganese_mouse = Module['_manganese_mouse'] = wasmExports['manganese_mouse'];
   _manganese_wheel = Module['_manganese_wheel'] = wasmExports['manganese_wheel'];
