@@ -18,6 +18,7 @@
 //   --reference DIR    native screenshots (home.png, <name>.png) for the sheet
 //   --no-gpu           run without WebGPU
 //   --compositor       draw through Chromium's compositor
+//   --translated       with V8's built-in functions as WebAssembly
 //   --page-gpu         draw from the page, as in Safari
 //   --stack N          let only N of the engine's calls nest (calls.js)
 //   --fake             replace the engine with testdata/fake_engine.mjs
@@ -60,6 +61,7 @@ const { values: options, positionals } = parseArgs({
     'page-gpu': { type: 'boolean', default: false },
     stack: { type: 'string' },
     compositor: { type: 'boolean', default: false },
+    translated: { type: 'boolean', default: false },
     fake: { type: 'boolean', default: false },
   },
 });
@@ -249,7 +251,8 @@ async function checkPage(browser, checker, origin, name) {
     await page.goto(`${origin}/#url=${encodeURIComponent(url)}&scale=${scale}` +
                     (options.stack ? `&stack=${options.stack}` : '') +
                     (options['page-gpu'] ? '&gpu=page' : '') +
-                    (options.compositor ? '&compositor=1' : ''),
+                    (options.compositor ? '&compositor=1' : '') +
+                    (options.translated ? '&translated=1' : ''),
                     { timeout });
     while (Date.now() - started < timeout && !result.crash) {
       await sleep(500);
