@@ -5,8 +5,10 @@ iPadOS; the browser inside the page is Blink and V8 from Chromium 155.0.8048.0,
 drawing through the page's WebGPU.
 
 This is a prototype. It loads every page of <https://vibe-grimoire.vrwarp.com/>,
-its test site, and draws them much as native Chromium does. **It has only been run in desktop Chromium with
-software-emulated WebGPU. Nobody has tried it in Safari or on an iPad yet.**
+its test site, and draws them much as native Chromium does. It is developed in desktop
+Chromium with software-emulated WebGPU. It also runs on an iPad, where it is
+slow. The toolbar shows the frame rate, and how long the engine and then the GPU
+take to draw a frame; adding `#scale=1` to the address draws fewer pixels.
 
 ## Running it
 

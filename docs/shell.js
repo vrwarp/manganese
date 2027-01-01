@@ -2,6 +2,7 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+import { keepFastDuringInput } from './display-rate.js';
 import { Refused, Wisp } from './wisp.js';
 
 const $ = (id) => document.getElementById(id);
@@ -232,6 +233,25 @@ function chooseFiles({ id, accept, multiple }) {
   else $('chooser').hidden = false;
 }
 
+// Shows how fast frames come, and the time that drawing one takes the engine and
+// then the GPU. Twice a second, as each change makes this page draw as well.
+let frames = [];
+function countFrame(frame) {
+  if (!frames.length) setTimeout(showFrames, 500);
+  frames.push({ ...frame, at: performance.now() });
+}
+function showFrames() {
+  const mean = (values) => values.reduce((a, b) => a + b, 0) / values.length;
+  const gaps = frames.slice(1).map(({ at }, i) => at - frames[i].at)
+      .filter((gap) => gap < 250);  // Longer ones are pauses.
+  const gpu = frames.map((frame) => frame.gpu).filter((time) => time !== null);
+  const times = [mean(frames.map((frame) => frame.time))];
+  if (gpu.length) times.push(mean(gpu));
+  status((gaps.length ? `${Math.round(1000 / mean(gaps))} fps, ` : '') +
+         `${times.map(Math.round).join('+')} ms`);
+  frames = [];
+}
+
 const handlers = {
   ready() {
     ready = true;
@@ -261,7 +281,7 @@ const handlers = {
   dragEffect({ id, effect }) {
     if (drag?.id === id) drag.effect = DROP_EFFECTS[effect] ?? 'none';
   },
-  frame({ time }) { status(`${Math.round(time)} ms`); },
+  frame: countFrame,
   console({ level, text }) {
     (level >= 3 ? console.error : level === 2 ? console.warn : console.log)(text);
   },
@@ -299,6 +319,7 @@ function clickCount(p) {
              count: near && now - clicks.time < 400 ? clicks.count + 1 : 1 };
   return clicks.count;
 }
+keepFastDuringInput(canvas);
 canvas.addEventListener('pointerdown', (e) => {
   canvas.setPointerCapture(e.pointerId);
   const p = point(e);
