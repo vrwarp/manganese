@@ -1008,13 +1008,9 @@ worker.postMessage({
   relay, packed: isStatic, compositor, mediaTypes: media.playableTypes(),
   // For tests: how many of the engine's calls may nest. See calls.js.
   stack: Number(parameters.get('stack')) || undefined,
-<<<<<<< HEAD
   // For tests: 0 is what browsers that cannot share memory get.
   threads: parameters.get('threads') !== '0',
-  touchScreen: touchScreen(),
-=======
   touchScreen: touchScreen(), userAgent,
->>>>>>> origin/main
   fonts: ['./dist/fonts/Arimo.ttf', './dist/fonts/Arimo-Italic.ttf',
           './dist/fonts/Tinos.ttf', './dist/fonts/Cousine.ttf',
           './dist/fonts/NotoSansSC.ttf', './dist/fonts/NotoColorEmoji.ttf'],
