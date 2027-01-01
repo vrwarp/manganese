@@ -22,6 +22,8 @@ repack("strings_pak") {
   sources = [
     "$root_gen_dir/third_party/blink/public/strings/blink_strings_en-US.pak",
     "$root_gen_dir/ui/strings/app_locale_settings_en-US.pak",
+    # The media controls' labels.
+    "$root_gen_dir/ui/strings/ax_strings_en-US.pak",
   ]
   deps = [
     "//third_party/blink/public/strings",
@@ -92,13 +94,15 @@ executable("engine") {
     "file_chooser.h",
     "host_fonts.cc",
     "host_fonts.h",
+    "host_audio_device.cc",
+    "host_audio_device.h",
+    "media_player.cc",
+    "media_player.h",
     "preflight.cc",
     "preflight.h",
     "resources.h",
     "runtime.cc",
     "runtime.h",
-    "silent_audio_device.cc",
-    "silent_audio_device.h",
     "websocket.cc",
     "websocket.h",
   ]
@@ -118,6 +122,7 @@ executable("engine") {
     "//cc/paint",
     "//components/webcrypto",
     "//gin",
+    "//media",
     "//mojo/core/embedder",
     "//mojo/public/cpp/bindings",
     "//mojo/public/cpp/system",

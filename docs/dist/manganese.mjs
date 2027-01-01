@@ -5263,7 +5263,7 @@ var stringToUTF8Array = (str, heap, outIdx, maxBytesToWrite) => {
   
       // Only cache full string reads (when maxBytesToRead is omitted).
       // We use `== null` here since its shorter than `=== undefined`
-      var useCache = maxBytesToRead == null && ptr >= 1024 && ptr < 21563168;
+      var useCache = maxBytesToRead == null && ptr >= 1024 && ptr < 21552928;
       if (useCache) {
         var rtn = UTF8ToString_cache[ptr];
         if (rtn != null) {
@@ -10454,6 +10454,12 @@ var stringToUTF8Array = (str, heap, outIdx, maxBytesToWrite) => {
 
 
 
+
+
+
+
+
+
   var syscallGetVarargP = syscallGetVarargI;
   var _exit = exitJS;
   
@@ -10514,6 +10520,16 @@ function manganese_js_fetch(id,url,method,headers,body,body_length) { Module["ho
 function manganese_js_cancel(id) { Module["host"]["cancel"](id); }
 function manganese_js_consumed(id,bytes) { Module["host"]["fetchConsumed"]?.(id, bytes); }
 function manganese_js_choose_files(id,accept,multiple) { const host = Module["host"]; if (!host || !host["chooseFiles"]) { return 0; } host["chooseFiles"](id, UTF8ToString(accept), !!multiple); return 1; }
+function manganese_js_audio_start(id,sample_rate,channels,frames) { Module["host"]["audioStart"](id, sample_rate, channels, frames); }
+function manganese_js_audio_stop(id) { Module["host"]["audioStop"](id); }
+function manganese_js_media_create(id,video) { Module["host"]["mediaCreate"](id, !!video); }
+function manganese_js_media_command(id,name,value) { Module["host"]["mediaCommand"](id, UTF8ToString(name), value); }
+function manganese_js_media_time(id) { return Module["host"]["mediaTime"](id); }
+function manganese_js_media_ranges(id,which,out,max) { const ranges = Module["host"]["mediaRanges"](id, which); const count = Math.min(max, ranges.length >> 1); for (let i = 0; i < count * 2; ++i) { HEAPF64[(out >>> 3) + i] = ranges[i]; } return count; }
+function manganese_js_media_data(id,request,status,total,type,data,length) { Module["host"]["mediaData"](id, request, status, total, UTF8ToString(type), HEAPU8.slice(data, data + length)); }
+function manganese_js_media_pixels(id,out,width,height) { const pixels = Module["host"]["mediaPixels"](id, width, height); if (pixels) HEAPU8.set(pixels, out >>> 0); return pixels ? 1 : 0; }
+function manganese_js_media_taken(id) { Module["host"]["mediaTaken"](id); }
+function manganese_js_can_play(type,codecs) { return Module["host"]["canPlayType"](UTF8ToString(type), UTF8ToString(codecs)); }
 function manganese_js_websocket_connect(id,url,headers,protocols,key,accept) { const host = Module["host"]; host["websocketConnect"](id, UTF8ToString(url), UTF8ToString(headers), UTF8ToString(protocols), UTF8ToString(key), UTF8ToString(accept)); }
 function manganese_js_websocket_send(id,text,data,length) { return Module["host"]["websocketSend"]( id, !!text, HEAPU8.slice(data, data + length)); }
 function manganese_js_websocket_close(id,code,reason) { Module["host"]["websocketClose"](id, code, UTF8ToString(reason)); }
@@ -10521,6 +10537,7 @@ function manganese_js_websocket_abort(id) { Module["host"]["websocketAbort"](id)
 function manganese_js_websocket_consumed(id,bytes) { Module["host"]["websocketConsumed"](id, bytes); }
 function manganese_js_has_gpu() { return Module["preinitializedWebGPUDevice"] ? 1 : 0; }
 function manganese_js_canvas_texture() { const texture = Module["host"]["canvasTexture"](); return texture ? WebGPU.importJsTexture(texture) : 0; }
+function manganese_js_media_upload(player,texture) { const host = Module["host"]; return host["mediaUpload"](player, WebGPU.getJsObject(texture)) ? 1 : 0; }
 
 // Imports from the Wasm binary.
 var _free,
@@ -10560,6 +10577,11 @@ var _free,
   _manganese_response_end,
   _manganese_file_chosen,
   _manganese_files_done,
+  _manganese_audio_render,
+  _manganese_media_state,
+  _manganese_media_frame,
+  _manganese_media_paused,
+  _manganese_media_read,
   _manganese_websocket_open,
   _manganese_websocket_message,
   _manganese_websocket_closing,
@@ -11200,6 +11222,11 @@ function assignWasmExports(wasmExports) {
   _manganese_response_end = Module['_manganese_response_end'] = wasmExports['manganese_response_end'];
   _manganese_file_chosen = Module['_manganese_file_chosen'] = wasmExports['manganese_file_chosen'];
   _manganese_files_done = Module['_manganese_files_done'] = wasmExports['manganese_files_done'];
+  _manganese_audio_render = Module['_manganese_audio_render'] = wasmExports['manganese_audio_render'];
+  _manganese_media_state = Module['_manganese_media_state'] = wasmExports['manganese_media_state'];
+  _manganese_media_frame = Module['_manganese_media_frame'] = wasmExports['manganese_media_frame'];
+  _manganese_media_paused = Module['_manganese_media_paused'] = wasmExports['manganese_media_paused'];
+  _manganese_media_read = Module['_manganese_media_read'] = wasmExports['manganese_media_read'];
   _manganese_websocket_open = Module['_manganese_websocket_open'] = wasmExports['manganese_websocket_open'];
   _manganese_websocket_message = Module['_manganese_websocket_message'] = wasmExports['manganese_websocket_message'];
   _manganese_websocket_closing = Module['_manganese_websocket_closing'] = wasmExports['manganese_websocket_closing'];
@@ -13076,6 +13103,12 @@ var wasmImports = {
   /** @export */
   invoke_viiii,
   /** @export */
+  manganese_js_audio_start,
+  /** @export */
+  manganese_js_audio_stop,
+  /** @export */
+  manganese_js_can_play,
+  /** @export */
   manganese_js_cancel,
   /** @export */
   manganese_js_canvas_texture,
@@ -13101,6 +13134,22 @@ var wasmImports = {
   manganese_js_fetch,
   /** @export */
   manganese_js_has_gpu,
+  /** @export */
+  manganese_js_media_command,
+  /** @export */
+  manganese_js_media_create,
+  /** @export */
+  manganese_js_media_data,
+  /** @export */
+  manganese_js_media_pixels,
+  /** @export */
+  manganese_js_media_ranges,
+  /** @export */
+  manganese_js_media_taken,
+  /** @export */
+  manganese_js_media_time,
+  /** @export */
+  manganese_js_media_upload,
   /** @export */
   manganese_js_storage_load,
   /** @export */

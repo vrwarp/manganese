@@ -39,12 +39,12 @@
 #include "third_party/blink/public/platform/platform.h"
 #include "third_party/blink/public/platform/web_runtime_features.h"
 #include "third_party/blink/public/web/blink.h"
+#include "third_party/blink/renderer/manganese/host_audio_device.h"
 #include "third_party/blink/renderer/manganese/host_fonts.h"
 #include "third_party/blink/renderer/manganese/resources.h"
 #include "third_party/blink/public/platform/web_audio_device.h"
 #include "third_party/blink/renderer/manganese/browser_interfaces.h"
 #include "third_party/blink/renderer/manganese/engine_crypto.h"
-#include "third_party/blink/renderer/manganese/silent_audio_device.h"
 #include "third_party/skia/include/core/SkGraphics.h"
 #include "ui/base/l10n/l10n_util.h"
 #include "ui/base/l10n/l10n_util.h"
@@ -149,21 +149,22 @@ class EnginePlatform final : public blink::Platform {
     return blink::WebString::FromUtf8("en-US");
   }
   double AudioHardwareSampleRate() override {
-    return SilentAudioDevice::kSampleRate;
+    return HostAudioDevice::kSampleRate;
   }
   size_t AudioHardwareBufferSize() override {
-    return SilentAudioDevice::kFramesPerBuffer;
+    return HostAudioDevice::kFramesPerBuffer;
   }
   unsigned AudioHardwareOutputChannels() override {
-    return SilentAudioDevice::kChannels;
+    return HostAudioDevice::kChannels;
   }
   std::unique_ptr<blink::WebAudioDevice> CreateAudioDevice(
       const blink::WebAudioSinkDescriptor& sink_descriptor,
       unsigned number_of_output_channels,
       const blink::WebAudioLatencyHint& latency_hint,
       std::optional<float> context_sample_rate,
-      media::AudioRendererSink::RenderCallback*) override {
-    return std::make_unique<SilentAudioDevice>();
+      media::AudioRendererSink::RenderCallback* callback) override {
+    return std::make_unique<HostAudioDevice>(number_of_output_channels,
+                                             callback);
   }
   scoped_refptr<base::SingleThreadTaskRunner> GetIOTaskRunner() const override {
     return io_task_runner_;

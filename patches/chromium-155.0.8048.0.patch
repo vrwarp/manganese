@@ -4072,6 +4072,37 @@ index 8e52955..38e88ad 100644
  }
  
  String FileInputType::DroppedFileSystemId() {
+diff --git a/third_party/blink/renderer/core/html/media/html_media_element.cc b/third_party/blink/renderer/core/html/media/html_media_element.cc
+index 550e100..049a8ed 100644
+--- a/third_party/blink/renderer/core/html/media/html_media_element.cc
++++ b/third_party/blink/renderer/core/html/media/html_media_element.cc
+@@ -143,6 +143,10 @@
+ #define LOG_OFFICIAL_TIME_STATUS 0
+ #endif
+ 
++#if defined(__EMSCRIPTEN__)
++extern "C" int manganese_can_play_type(const char* type, const char* codecs);
++#endif
++
+ namespace blink {
+ 
+ using WeakMediaElementSet = GCedHeapHashSet<WeakMember<HTMLMediaElement>>;
+@@ -398,9 +402,15 @@ MIMETypeRegistry::SupportsType HTMLMediaElement::GetSupportsType(
+   // |contentType| could be handled using ParsedContentType, but there are
+   // still a lot of sites using codec strings that don't work with the
+   // stricter parsing rules.
++#if defined(__EMSCRIPTEN__)
++  // The host's browser decodes, so it says what it can.
++  return static_cast<MIMETypeRegistry::SupportsType>(
++      manganese_can_play_type(type.Utf8().c_str(), type_codecs.Utf8().c_str()));
++#else
+   MIMETypeRegistry::SupportsType result =
+       MIMETypeRegistry::SupportsMediaMIMEType(type, type_codecs);
+   return result;
++#endif
+ }
+ 
+ bool HTMLMediaElement::IsHLSURL(const KURL& url) {
 diff --git a/third_party/blink/renderer/core/layout/build.gni b/third_party/blink/renderer/core/layout/build.gni
 index fd9840c..d74a39a 100644
 --- a/third_party/blink/renderer/core/layout/build.gni
@@ -4211,6 +4242,22 @@ index cdeab8c..5c9ae24 100644
    if (OperationForLoad(drag_data, local_root) != DragOperation::kNone) {
      Vector<String> urls;
      if (base::FeatureList::IsEnabled(
+diff --git a/third_party/blink/renderer/core/paint/video_painter.cc b/third_party/blink/renderer/core/paint/video_painter.cc
+index d1f3b52..8e22968 100644
+--- a/third_party/blink/renderer/core/paint/video_painter.cc
++++ b/third_party/blink/renderer/core/paint/video_painter.cc
+@@ -80,6 +80,11 @@ void VideoPainter::PaintReplaced(const PaintInfo& paint_info,
+   bool paint_with_foreign_layer = paint_info.phase == PaintPhase::kForeground &&
+                                   !should_display_poster &&
+                                   !force_software_video_paint;
++#if defined(__EMSCRIPTEN__)
++  // No compositor submits frames: the frame is painted with everything else.
++  paint_with_foreign_layer = false;
++  force_software_video_paint = !should_display_poster;
++#endif
+   if (paint_with_foreign_layer) {
+     if (cc::Layer* layer = layout_video_.MediaElement()->CcLayer()) {
+       layer->SetBounds(snapped_replaced_rect.size());
 diff --git a/third_party/blink/renderer/core/precompile_core.h b/third_party/blink/renderer/core/precompile_core.h
 index 00cbcd2..8e66e95 100644
 --- a/third_party/blink/renderer/core/precompile_core.h
@@ -4356,6 +4403,61 @@ index 830b332..195b276 100644
    ]
  }
  
+diff --git a/third_party/blink/renderer/modules/media_capabilities/media_capabilities.cc b/third_party/blink/renderer/modules/media_capabilities/media_capabilities.cc
+index 1dea63e..695ab2d 100644
+--- a/third_party/blink/renderer/modules/media_capabilities/media_capabilities.cc
++++ b/third_party/blink/renderer/modules/media_capabilities/media_capabilities.cc
+@@ -81,6 +81,10 @@
+ #include "ui/gfx/geometry/rect.h"
+ #include "ui/gfx/geometry/size.h"
+ 
++#if defined(__EMSCRIPTEN__)
++extern "C" int manganese_can_play_type(const char* type, const char* codecs);
++#endif
++
+ namespace blink {
+ 
+ namespace {
+@@ -921,6 +925,24 @@ ScriptPromise<MediaCapabilitiesDecodingInfo> MediaCapabilities::decodingInfo(
+     DCHECK(valid_content_type);
+   }
+ 
++#if defined(__EMSCRIPTEN__)
++  // The host's browser decodes, so it says what it can. Neither Media Source
++  // Extensions nor protected media are here.
++  {
++    auto plays = [](const String& mime_type, const String& codec) {
++      return manganese_can_play_type(mime_type.Utf8().c_str(),
++                                     codec.Utf8().c_str()) != 0;
++    };
++    const bool supported =
++        config->type() == V8MediaDecodingType::Enum::kFile &&
++        !config->hasKeySystemConfiguration() &&
++        (!config->hasAudio() || plays(audio_mime_str, audio_codec_str)) &&
++        (!config->hasVideo() || plays(video_mime_str, video_codec_str));
++    return CreateResolvedPromiseToDecodingInfoWith(supported, script_state,
++                                                   config);
++  }
++#endif
++
+   // MSE support is cheap to check (regex matching). Do it first. Also, note
+   // that MSE support is not implied by EME support, so do it irrespective of
+   // whether we have a KeySystem configuration.
+diff --git a/third_party/blink/renderer/modules/mediasource/media_source.cc b/third_party/blink/renderer/modules/mediasource/media_source.cc
+index d87d072..35a07ad 100644
+--- a/third_party/blink/renderer/modules/mediasource/media_source.cc
++++ b/third_party/blink/renderer/modules/mediasource/media_source.cc
+@@ -530,6 +530,10 @@ bool MediaSource::isTypeSupported(ExecutionContext* context,
+ bool MediaSource::IsTypeSupportedInternal(ExecutionContext* context,
+                                           const String& type,
+                                           bool enforce_codec_specificity) {
++#if defined(__EMSCRIPTEN__)
++  // There is no player to take the buffers yet, so pages should not offer any.
++  return false;
++#endif
+   // Even after ExecutionContext teardown notification, bindings may still call
+   // code-behinds for a short while. If |context| is null, this is likely
+   // happening. To prevent possible null deref of |context| in this path, claim
 diff --git a/third_party/blink/renderer/modules/mediastream/BUILD.gn b/third_party/blink/renderer/modules/mediastream/BUILD.gn
 index dd16adf..b8c9563 100644
 --- a/third_party/blink/renderer/modules/mediastream/BUILD.gn

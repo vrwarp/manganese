@@ -120,9 +120,16 @@ Chromium.
   a word, and a selection cannot be dragged wider with a finger.
 - None of the clipboard or the menu has been tried in Safari. There, copying by
   a page's own button depends on starting the write during the tap.
-- No sound, video or WebRTC.
+- No WebRTC. `<video>`, `<audio>` and Web Audio's output are played by your
+  browser, with its codecs, so what plays depends on it; they have been tried
+  in Chromium only, not in Safari. Not there: Media Source Extensions (so no
+  YouTube) and HLS, `decodeAudioData()`, sound of a media element routed
+  through Web Audio (it plays directly), protected media,
+  picture-in-picture, and fullscreen. On iPadOS a page cannot set a player's
+  volume, only mute it. A server that answers no range requests has its whole
+  file read first, up to 256 MB.
 - WebSockets, server-sent events and streamed `fetch` bodies work, over
-  HTTP/1.1. WebSockets have no `permessage-deflate` and send no cookies. A Wisp
+  HTTP/1.1. WebSockets have no `permessage-deflate`. A Wisp
   client cannot slow a sender, so what a page is slow to read waits in the
   browser's memory. Documents are still loaded whole before they are shown, and
   request bodies are sent whole.

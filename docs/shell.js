@@ -11,6 +11,7 @@ import { createKeyboard } from './keyboard.js';
 import { createSettings } from './settings.js';
 import { appleHost, createClipboard } from './clipboard.js';
 import { createMenu } from './menu.js';
+import * as media from './media.js';
 
 const $ = (id) => document.getElementById(id);
 const canvas = $('page');
@@ -50,6 +51,7 @@ const home = createHome({
     navigate(url);
   },
 });
+media.attach(worker, $('view'));
 
 function viewSize() {
   const box = $('view').getBoundingClientRect();
@@ -232,6 +234,7 @@ const menu = createMenu({
 });
 
 const handlers = {
+  media: media.handle,
   ready() {
     ready = true;
     if (first) navigate(first);
@@ -669,7 +672,7 @@ if (served) handlers.gpu = served.receive;
 const offscreen = served ? null : canvas.transferControlToOffscreen();
 worker.postMessage({
   type: 'start', canvas: offscreen, gpu: served?.description, siteStorage, width, height, scale,
-  relay, packed: isStatic,
+  relay, packed: isStatic, mediaTypes: media.playableTypes(),
   fonts: ['./dist/fonts/Arimo.ttf', './dist/fonts/Arimo-Italic.ttf',
           './dist/fonts/Tinos.ttf', './dist/fonts/Cousine.ttf',
           './dist/fonts/NotoSansSC.ttf', './dist/fonts/NotoColorEmoji.ttf'],

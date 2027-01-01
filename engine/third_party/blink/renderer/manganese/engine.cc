@@ -39,6 +39,7 @@
 #include "third_party/blink/public/mojom/page/widget.mojom-blink.h"
 #include "third_party/blink/public/mojom/widget/platform_widget.mojom-blink.h"
 #include "third_party/blink/public/platform/scheduler/web_agent_group_scheduler.h"
+#include "third_party/blink/public/platform/web_media_player.h"
 #include "third_party/blink/public/platform/web_policy_container.h"
 #include "third_party/blink/public/platform/web_text_input_info.h"
 #include "third_party/blink/public/web/web_console_message.h"
@@ -75,6 +76,7 @@
 #include "third_party/blink/renderer/manganese/fetch_loader.h"
 #include "third_party/blink/renderer/manganese/gpu_presenter.h"
 #include "third_party/blink/renderer/manganese/host_fonts.h"
+#include "third_party/blink/renderer/manganese/media_player.h"
 #include "third_party/blink/renderer/manganese/runtime.h"
 #include "third_party/blink/renderer/platform/heap/thread_state.h"
 #include "third_party/blink/renderer/platform/scheduler/main_thread/main_thread_scheduler_impl.h"
@@ -181,6 +183,18 @@ class FrameClient final : public blink::WebLocalFrameClient {
     base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
         FROM_HERE, base::BindOnce(&FrameClient::Navigate,
                                   weak_factory_.GetWeakPtr(), std::move(info)));
+  }
+  std::unique_ptr<blink::WebMediaPlayer> CreateMediaPlayer(
+      const blink::WebMediaPlayerSource&,
+      blink::WebMediaPlayerClient* client,
+      blink::MediaInspectorContext*,
+      blink::WebMediaPlayerEncryptedMediaClient*,
+      blink::WebContentDecryptionModule*,
+      const blink::WebString&,
+      const cc::LayerTreeSettings*,
+      scoped_refptr<base::TaskRunner>) override {
+    return CreateHostMediaPlayer(
+        static_cast<blink::WebLocalFrame*>(frame_), client);
   }
   std::unique_ptr<blink::URLLoader> CreateURLLoaderForTesting() override {
     return std::make_unique<FetchLoader>();
@@ -304,6 +318,9 @@ class Engine final : public blink::WebViewClient,
     preferences.local_storage_enabled = true;
     preferences.dom_paste_enabled = true;
     preferences.plugins_enabled = false;
+    // As in a desktop browser: sound needs the user to have touched the page.
+    preferences.autoplay_policy =
+        blink::mojom::AutoplayPolicy::kDocumentUserActivationRequired;
     web_view_->SetWebPreferences(preferences);
     // A file or link dropped where the page does not take it is left alone: a
     // browser would open it, in a tab that there is not.
@@ -360,15 +377,23 @@ class Engine final : public blink::WebViewClient,
     if (!MainFrame()) {
       return kNoFrame;
     }
+    SetPaintingForGpu(has_gpu_);
     Widget()->UpdateLifecycle(blink::WebLifecycleUpdate::kAll,
                               blink::DocumentUpdateReason::kBeginMainFrame);
+    // What a compositor's frame ends with: intersection observers, which
+    // start muted videos that are in view, learn what is visible.
+    if (blink::LocalFrameView* view = MainFrame()->GetFrame()->View()) {
+      view->DidBeginMainFrame();
+    }
     if (SkCanvas* gpu_canvas = has_gpu_ ? BeginGpuFrame() : nullptr) {
       gpu_canvas->clear(SK_ColorWHITE);
       cc::SkiaPaintCanvas canvas(gpu_canvas);
       Paint(canvas);
       EndGpuFrame();
+      SetPaintingForGpu(false);
       return kPresented;
     }
+    SetPaintingForGpu(false);
     if (bitmap_.width() != size_.width() || bitmap_.height() != size_.height()) {
       bitmap_.allocPixels(SkImageInfo::Make(size_.width(), size_.height(),
                                             kRGBA_8888_SkColorType,

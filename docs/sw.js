@@ -12,6 +12,9 @@
 const FILES = 'manganese-files';  // Contents, by hash.
 const LISTS = 'manganese-lists';  // `current`, and `next` once it is complete.
 const ROOT = new URL('./', location).href;
+// Answers for the page's media elements; the rest is left to what is below.
+importScripts('media-sw.js');
+
 const byHash = (hash) => `${ROOT}?sha256=${hash}`;
 
 async function readList(name) {
@@ -116,7 +119,10 @@ self.addEventListener('activate', (event) =>
     event.waitUntil(self.clients.claim()));
 self.addEventListener('fetch', (event) => {
   const { request } = event;
-  if (request.method !== 'GET' || !request.url.startsWith(ROOT)) return;
+  if (request.method !== 'GET' || !request.url.startsWith(ROOT) ||
+      request.url.startsWith(`${ROOT}media/`)) {
+    return;
+  }
   event.respondWith(answer(
       request, request.mode === 'navigate' && isApp(request.url)));
 });

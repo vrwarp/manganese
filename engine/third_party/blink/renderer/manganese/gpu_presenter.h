@@ -5,7 +5,12 @@
 #ifndef THIRD_PARTY_BLINK_RENDERER_MANGANESE_GPU_PRESENTER_H_
 #define THIRD_PARTY_BLINK_RENDERER_MANGANESE_GPU_PRESENTER_H_
 
+#include <memory>
+
+#include "third_party/skia/include/core/SkRefCnt.h"
+
 class SkCanvas;
+class SkImage;
 
 namespace manganese {
 
@@ -20,6 +25,18 @@ bool InitializeGpu();
 // Every BeginGpuFrame() that returns one is followed by EndGpuFrame().
 SkCanvas* BeginGpuFrame();
 void EndGpuFrame();
+
+// A texture the host copies video frames into, and the image Skia draws it as.
+class VideoTexture {
+ public:
+  // Null if there is no GPU or the texture cannot be made.
+  static std::unique_ptr<VideoTexture> Create(int width, int height);
+  virtual ~VideoTexture() = default;
+
+  // Has the host copy the newest frame of `player` into the texture.
+  virtual bool Upload(int player) = 0;
+  virtual sk_sp<SkImage> image() const = 0;
+};
 
 }  // namespace manganese
 

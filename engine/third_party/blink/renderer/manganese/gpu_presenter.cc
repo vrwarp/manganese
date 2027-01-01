@@ -37,6 +37,10 @@ EM_JS(WGPUTexture, manganese_js_canvas_texture, (), {
   const texture = Module["host"]["canvasTexture"]();
   return texture ? WebGPU.importJsTexture(texture) : 0;
 });
+EM_JS(int, manganese_js_media_upload, (int player, WGPUTexture texture), {
+  const host = Module["host"];
+  return host["mediaUpload"](player, WebGPU.getJsObject(texture)) ? 1 : 0;
+});
 extern "C" WGPUDevice emscripten_webgpu_get_device(void);
 
 namespace manganese {
@@ -92,7 +96,46 @@ struct Gpu {
 
 Gpu* g_gpu = nullptr;
 
+class GraphiteVideoTexture final : public VideoTexture {
+ public:
+  GraphiteVideoTexture(wgpu::Texture texture, sk_sp<SkImage> image)
+      : texture_(std::move(texture)), image_(std::move(image)) {}
+
+  bool Upload(int player) override {
+    return manganese_js_media_upload(player, texture_.Get()) != 0;
+  }
+  sk_sp<SkImage> image() const override { return image_; }
+
+ private:
+  const wgpu::Texture texture_;
+  const sk_sp<SkImage> image_;
+};
+
 }  // namespace
+
+std::unique_ptr<VideoTexture> VideoTexture::Create(int width, int height) {
+  if (!g_gpu || width <= 0 || height <= 0) {
+    return nullptr;
+  }
+  wgpu::TextureDescriptor descriptor;
+  descriptor.size = {static_cast<uint32_t>(width),
+                     static_cast<uint32_t>(height), 1};
+  descriptor.format = wgpu::TextureFormat::RGBA8Unorm;
+  // The host's copy needs RenderAttachment as well as CopyDst.
+  descriptor.usage = wgpu::TextureUsage::TextureBinding |
+                     wgpu::TextureUsage::CopyDst |
+                     wgpu::TextureUsage::CopySrc |
+                     wgpu::TextureUsage::RenderAttachment;
+  wgpu::Texture texture = g_gpu->device.CreateTexture(&descriptor);
+  sk_sp<SkImage> image = SkImages::WrapTexture(
+      g_gpu->recorder.get(), graphite::BackendTextures::MakeDawn(texture.Get()),
+      kRGBA_8888_SkColorType, kOpaque_SkAlphaType, SkColorSpace::MakeSRGB());
+  if (!image) {
+    return nullptr;
+  }
+  return std::make_unique<GraphiteVideoTexture>(std::move(texture),
+                                                std::move(image));
+}
 
 bool InitializeGpu() {
   if (!manganese_js_has_gpu()) {

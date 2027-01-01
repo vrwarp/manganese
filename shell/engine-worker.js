@@ -13,6 +13,7 @@ import { clipboardWorker } from './clipboard-worker.js';
 import { HttpClient } from './http.js';
 import { loadCookies, saveCookies } from './cookie-jar.js';
 import { webSocketHost } from './websocket.js';
+import { mediaCommands, mediaHost, startMedia } from './media-worker.js';
 
 Error.stackTraceLimit = 40;  // The engine's calls nest deeply.
 
@@ -114,6 +115,7 @@ function respond(id, status, url, headers, length) {
 }
 
 const host = {
+  ...mediaHost,
   async fetch(id, url, method, headers, body) {
     const controller = new AbortController();
     const { signal } = controller;
@@ -386,8 +388,9 @@ function withFile(name, type, bytes, use) {
 }
 
 const commands = {
+  ...mediaCommands,
   async start({ canvas, gpu, width, height, scale, fonts, relay, siteStorage,
-                ...site }) {
+                mediaTypes, ...site }) {
     ({ packed } = site);
     storage = siteStorage;
     size = { width, height };
@@ -424,6 +427,7 @@ const commands = {
       withBytes(bytes, (p) => engine._manganese_add_font(p, bytes.length));
     }
     http = await opening;
+    startMedia(engine, mediaTypes, gpuQueue);
     engine._manganese_start(width, height, scale);
     // Before anything is loaded.
     const jar = await cookies;

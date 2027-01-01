@@ -237,9 +237,11 @@ class Connection {
   // connection can be used again.
   async exchange(target, method, headers, body, take) {
     this.#patience = REPLY_MS;
+    // A range is of the bytes as they are, not as packed.
+    const ranged = headers.some(([name]) => name.toLowerCase() === 'range');
     const lines = [`${method} ${target.pathname}${target.search} HTTP/1.1`,
                    `Host: ${target.host}`, 'Connection: keep-alive',
-                   'Accept-Encoding: gzip, deflate'];
+                   `Accept-Encoding: ${ranged ? 'identity' : 'gzip, deflate'}`];
     for (const [name, value] of headers) {
       if (!NOT_OURS_TO_SEND.has(name.toLowerCase())) {
         lines.push(`${name}: ${value.replace(/[\r\n]/g, ' ')}`);
