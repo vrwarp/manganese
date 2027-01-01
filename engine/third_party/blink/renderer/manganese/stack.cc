@@ -24,9 +24,10 @@ EM_JS(void, manganese_js_fresh_stack, (Run run, void* data), {
 
 extern "C" {
 
-int manganese_stack_level = 0;
+constinit thread_local int manganese_stack_level = 0;
 int manganese_stack_moves = 0;
-int manganese_stack_limit = std::numeric_limits<int>::max();
+constinit thread_local int manganese_stack_limit =
+    std::numeric_limits<int>::max();
 
 void manganese_on_fresh_stack(void (*run)(void*), void* data) {
   ++manganese_stack_moves;

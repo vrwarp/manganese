@@ -76,8 +76,8 @@ EM_JS(void, manganese_js_title, (int tab, const char* title), {
 });
 
 // In v8/src/heap/cppgc-js/cpp-heap.cc.
-extern "C" size_t manganese_cpp_heap_allocated;
-extern "C" size_t manganese_cpp_heap_marked;
+extern "C" constinit thread_local size_t manganese_cpp_heap_allocated;
+extern "C" constinit thread_local size_t manganese_cpp_heap_marked;
 
 namespace manganese {
 

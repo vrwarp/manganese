@@ -499,7 +499,7 @@ var handleException = e => {
 
 var runtimeKeepaliveCounter = 0;
 
-var keepRuntimeAlive = () => runtimeKeepaliveCounter > 0;
+var keepRuntimeAlive = () => noExitRuntime || runtimeKeepaliveCounter > 0;
 
 /** not-@type {!BigInt64Array} */ var HEAP64;
 
@@ -894,6 +894,13 @@ var invokeEntryPoint = (ptr, arg) => {
   // `runtimeKeepaliveCounter` to zero. Reset it now so the new thread won't
   // be affected.
   runtimeKeepaliveCounter = 0;
+  // Same for noExitRuntime.  The default for pthreads should always be false
+  // otherwise pthreads would never complete and attempts to pthread_join to
+  // them would block forever.
+  // pthreads can still choose to set `noExitRuntime` explicitly, or
+  // call emscripten_unwind_to_js_event_loop to extend their lifetime beyond
+  // their main function.  See comment in src/runtime_pthread.js for more.
+  noExitRuntime = 0;
   // pthread entry points are always of signature 'void *ThreadMain(void *arg)'
   // Native codebases sometimes spawn threads with other thread entry point
   // signatures, such as void ThreadMain(void *arg), void *ThreadMain(), or
@@ -916,6 +923,8 @@ var invokeEntryPoint = (ptr, arg) => {
   }
   finish(result);
 };
+
+var noExitRuntime = true;
 
 var registerTLSInit = tlsInitFunc => PThread.tlsInitFunctions.push(tlsInitFunc);
 
@@ -8947,6 +8956,7 @@ var __emscripten_receive_on_main_thread_js = (funcIndex, emAsmAddr, callingThrea
 };
 
 var __emscripten_runtime_keepalive_clear = () => {
+  noExitRuntime = false;
   runtimeKeepaliveCounter = 0;
 };
 
@@ -12078,6 +12088,7 @@ if (!ENVIRONMENT_IS_PTHREAD) {
   // delayed until processModuleArgs.
   initMemory();
   // Begin ATMODULES hooks
+  if (Module["noExitRuntime"]) noExitRuntime = Module["noExitRuntime"];
   if (Module["print"]) out = Module["print"];
   if (Module["printErr"]) err = Module["printErr"];
 }
