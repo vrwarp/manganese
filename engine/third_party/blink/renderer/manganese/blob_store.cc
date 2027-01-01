@@ -183,6 +183,11 @@ class StoredBlob final : public base::RefCounted<StoredBlob>,
   // Takes the content type of the first blob it is built from.
   void set_inherits_type() { inherits_type_ = true; }
 
+  static StoredBlob* Find(const std::string& uuid) {
+    auto it = All().find(uuid);
+    return it == All().end() ? nullptr : it->second;
+  }
+
   const blink::String& content_type() const { return content_type_; }
   const SharedBytes& bytes() const { return bytes_; }
   bool broken() const { return broken_; }
@@ -815,6 +820,13 @@ void ReadBlobUrl(
       base::BindOnce(&AnswerWhenReady,
                      it == BlobUrls().end() ? nullptr : it->second,
                      std::move(callback)));
+}
+
+void ReadBlobByUuid(
+    const std::string& uuid,
+    base::OnceCallback<void(std::optional<BlobContents>)> callback) {
+  AnswerWhenReady(base::WrapRefCounted(StoredBlob::Find(uuid)),
+                  std::move(callback));
 }
 
 scoped_refptr<blink::BlobDataHandle> CreateBlob(const std::string& type,

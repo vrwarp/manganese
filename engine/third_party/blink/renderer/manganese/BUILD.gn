@@ -98,6 +98,8 @@ executable("engine") {
     "frame_policy.h",
     "host_fonts.cc",
     "host_fonts.h",
+    "indexed_db.cc",
+    "indexed_db.h",
     "host_audio_device.cc",
     "host_audio_device.h",
     "media_player.cc",

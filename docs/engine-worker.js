@@ -14,6 +14,7 @@ import { HttpClient } from './http.js';
 import { loadCookies, saveCookies } from './cookie-jar.js';
 import { webSocketHost } from './websocket.js';
 import { mediaCommands, mediaHost, startMedia } from './media-worker.js';
+import { createIndexedDb } from './indexed-db.js';
 
 Error.stackTraceLimit = 40;  // The engine's calls nest deeply.
 
@@ -113,8 +114,22 @@ function respond(id, status, url, headers, length) {
   schedule(0);
 }
 
+// The pages' databases. Its events are the engine's to free.
+const idb = createIndexedDb((data) => {
+  const pointer = engine._malloc(data.length);
+  if (!pointer) {
+    host.console(3, 'indexedDB: out of memory');
+    return;
+  }
+  engine.HEAPU8.set(data, pointer >>> 0);
+  engine._manganese_idb_event(pointer, data.length);
+  idleTicks = 0;
+  schedule(0);
+});
+
 const host = {
   ...mediaHost,
+  indexedDb(data) { idb.message(data); },
   async fetch(id, url, method, headers, body) {
     const controller = new AbortController();
     const { signal } = controller;

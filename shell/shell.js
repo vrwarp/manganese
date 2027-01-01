@@ -673,6 +673,9 @@ const siteStorage = Object.fromEntries(Object.entries(localStorage)
     .filter(([key]) => key.startsWith(STORAGE))
     .map(([key, value]) => [key.slice(STORAGE.length), value]));
 
+// Ask this browser not to clear what sites store here when it runs low on space.
+navigator.storage?.persist?.().catch(() => {});
+
 const relay = await settings.findRelay();
 const { width, height } = viewSize();
 canvas.width = width;

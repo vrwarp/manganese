@@ -99,7 +99,11 @@ Chromium.
 
 ## What is missing
 
-- One tab: no pop-ups, workers or IndexedDB available to scripts.
+- One tab: no pop-ups or workers available to scripts.
+- IndexedDB is kept in the IndexedDB of the browser the page runs in, and all
+  sites share that browser's quota for this page, and its rules for evicting it
+  (Safari may delete it after seven days unused, except from the Home Screen).
+  It has not been tried in Safari.
 - Frames work, cross-origin ones included, but all in one process: Blink's own
   origin checks are all that keeps them apart, so a bug in Blink or V8 that a
   browser would contain in one process exposes every frame. What a browser

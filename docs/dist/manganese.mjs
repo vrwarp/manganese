@@ -5263,7 +5263,7 @@ var stringToUTF8Array = (str, heap, outIdx, maxBytesToWrite) => {
   
       // Only cache full string reads (when maxBytesToRead is omitted).
       // We use `== null` here since its shorter than `=== undefined`
-      var useCache = maxBytesToRead == null && ptr >= 1024 && ptr < 21555120;
+      var useCache = maxBytesToRead == null && ptr >= 1024 && ptr < 21557680;
       if (useCache) {
         var rtn = UTF8ToString_cache[ptr];
         if (rtn != null) {
@@ -10460,6 +10460,7 @@ var stringToUTF8Array = (str, heap, outIdx, maxBytesToWrite) => {
 
 
 
+
   var syscallGetVarargP = syscallGetVarargI;
   var _exit = exitJS;
   
@@ -10520,6 +10521,7 @@ function manganese_js_fetch(id,url,method,headers,body,body_length) { Module["ho
 function manganese_js_cancel(id) { Module["host"]["cancel"](id); }
 function manganese_js_consumed(id,bytes) { Module["host"]["fetchConsumed"]?.(id, bytes); }
 function manganese_js_choose_files(id,accept,multiple) { const host = Module["host"]; if (!host || !host["chooseFiles"]) { return 0; } host["chooseFiles"](id, UTF8ToString(accept), !!multiple); return 1; }
+function manganese_js_idb(data,size) { const host = Module["host"]; if (!host || !host["indexedDb"]) { return 0; } host["indexedDb"](HEAPU8.slice(data >>> 0, (data >>> 0) + size)); return 1; }
 function manganese_js_audio_start(id,sample_rate,channels,frames) { Module["host"]["audioStart"](id, sample_rate, channels, frames); }
 function manganese_js_audio_stop(id) { Module["host"]["audioStop"](id); }
 function manganese_js_media_create(id,video) { Module["host"]["mediaCreate"](id, !!video); }
@@ -10583,6 +10585,7 @@ var _free,
   _manganese_response_end,
   _manganese_file_chosen,
   _manganese_files_done,
+  _manganese_idb_event,
   _manganese_audio_render,
   _manganese_media_state,
   _manganese_media_frame,
@@ -11233,6 +11236,7 @@ function assignWasmExports(wasmExports) {
   _manganese_response_end = Module['_manganese_response_end'] = wasmExports['manganese_response_end'];
   _manganese_file_chosen = Module['_manganese_file_chosen'] = wasmExports['manganese_file_chosen'];
   _manganese_files_done = Module['_manganese_files_done'] = wasmExports['manganese_files_done'];
+  _manganese_idb_event = Module['_manganese_idb_event'] = wasmExports['manganese_idb_event'];
   _manganese_audio_render = Module['_manganese_audio_render'] = wasmExports['manganese_audio_render'];
   _manganese_media_state = Module['_manganese_media_state'] = wasmExports['manganese_media_state'];
   _manganese_media_frame = Module['_manganese_media_frame'] = wasmExports['manganese_media_frame'];
@@ -13147,6 +13151,8 @@ var wasmImports = {
   manganese_js_has_gpu,
   /** @export */
   manganese_js_history,
+  /** @export */
+  manganese_js_idb,
   /** @export */
   manganese_js_media_command,
   /** @export */
