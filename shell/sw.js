@@ -15,6 +15,17 @@ const ROOT = new URL('./', location).href;
 // Answers for the page's media elements; the rest is left to what is below.
 importScripts('media-sw.js');
 
+// What a page and its Workers must arrive with to share memory between threads.
+// A static host such as GitHub Pages cannot send them. A page that this has yet
+// to answer, as at the first visit, goes without until it is opened again.
+function isolated(reply) {
+  if (!reply.ok) return reply;
+  const headers = new Headers(reply.headers);
+  headers.set('cross-origin-opener-policy', 'same-origin');
+  headers.set('cross-origin-embedder-policy', 'require-corp');
+  return new Response(reply.body, { status: reply.status, headers });
+}
+
 const byHash = (hash) => `${ROOT}?sha256=${hash}`;
 
 async function readList(name) {
@@ -109,9 +120,9 @@ async function answer(request, isLaunch) {
   try {
     const hash = (await readList('current'))?.files[pathOf(request.url)];
     const kept = hash && await (await caches.open(FILES)).match(byHash(hash));
-    if (kept) return kept;
+    if (kept) return isolated(kept);
   } catch {}  // Storage may fail. The network is as good.
-  return fetch(request);
+  return isolated(await fetch(request));
 }
 
 self.addEventListener('install', () => self.skipWaiting());

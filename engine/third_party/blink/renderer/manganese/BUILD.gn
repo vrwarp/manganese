@@ -193,6 +193,11 @@ executable("engine") {
 
   ldflags = [
     "--no-entry",
+    # No thread is started in advance. shell/unshare.js runs the same file where
+    # memory cannot be shared; shell/engine-worker.js repeats the memory's sizes.
+    "-pthread",
+    "-sPTHREAD_POOL_SIZE=0",
+    "-sINCOMING_MODULE_JS_API=instantiateWasm,print,printErr,wasmMemory",
     "-sENVIRONMENT=web,worker,node",
     "-sSTACK_SIZE=8388608",
     "-sINITIAL_MEMORY=268435456",
