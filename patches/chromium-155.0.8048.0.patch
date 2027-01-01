@@ -3535,6 +3535,26 @@ index 0000000..70284de
 +}  // namespace blink
 +
 +#endif  // THIRD_PARTY_BLINK_RENDERER_CORE_CLIPBOARD_STORED_SEQUENCE_NUMBER_H_
+diff --git a/third_party/blink/renderer/core/css/invalidation/style_invalidator.cc b/third_party/blink/renderer/core/css/invalidation/style_invalidator.cc
+index 3c11b75..3e9844e 100644
+--- a/third_party/blink/renderer/core/css/invalidation/style_invalidator.cc
++++ b/third_party/blink/renderer/core/css/invalidation/style_invalidator.cc
+@@ -3,6 +3,7 @@
+ // found in the LICENSE file.
+ 
+ #include "third_party/blink/renderer/core/css/invalidation/style_invalidator.h"
++#include "v8/include/manganese-stack.h"
+ 
+ #include "third_party/blink/renderer/core/css/invalidation/invalidation_set.h"
+ #include "third_party/blink/renderer/core/css/invalidation/invalidation_tracing_flag.h"
+@@ -284,6 +285,7 @@ void StyleInvalidator::InvalidateChildren(Element& element) {
+ }
+ 
+ void StyleInvalidator::Invalidate(Element& element, SiblingData& sibling_data) {
++  MANGANESE_STACK_LEVEL(3, Invalidate(element, sibling_data))
+   sibling_data.Advance();
+   // Preserves the current stack of pending invalidations and other state and
+   // restores it when this method returns.
 diff --git a/third_party/blink/renderer/core/css/parser/css_parser_fast_paths.cc b/third_party/blink/renderer/core/css/parser/css_parser_fast_paths.cc
 index aea10a0..034f4f0 100644
 --- a/third_party/blink/renderer/core/css/parser/css_parser_fast_paths.cc
@@ -3614,6 +3634,70 @@ index cdaf3c7..19af7e2 100644
  
  // Loads the 16 next UTF-16 runes, but any character that is >= 256
  // will be converted into 0xFF, so that it has no chance of matching
+diff --git a/third_party/blink/renderer/core/dom/element.cc b/third_party/blink/renderer/core/dom/element.cc
+index 3ad13f9..e052b37 100644
+--- a/third_party/blink/renderer/core/dom/element.cc
++++ b/third_party/blink/renderer/core/dom/element.cc
+@@ -25,6 +25,7 @@
+  */
+ 
+ #include "third_party/blink/renderer/core/dom/element.h"
++#include "v8/include/manganese-stack.h"
+ 
+ #include <algorithm>
+ #include <bitset>
+@@ -4733,6 +4734,7 @@ void Element::DetachColumnPseudoElements(bool performing_reattach) {
+ }
+ 
+ void Element::AttachLayoutTree(AttachContext& context) {
++  MANGANESE_STACK_LEVEL(3, AttachLayoutTree(context))
+   DCHECK(GetDocument().InStyleRecalc() ||
+          GetDocument().GetStyleEngine().InScrollMarkersAttachment());
+ 
+@@ -4883,6 +4885,7 @@ void Element::AttachLayoutTree(AttachContext& context) {
+ }
+ 
+ void Element::DetachLayoutTree(bool performing_reattach) {
++  MANGANESE_STACK_LEVEL(3, DetachLayoutTree(performing_reattach))
+   HTMLFrameOwnerElement::PluginDisposeSuspendScope suspend_plugin_dispose;
+ 
+   // Pseudo-elements that may have child pseudo-elements (such as ::column) must
+@@ -5243,6 +5246,7 @@ const ComputedStyle* Element::ParentComputedStyle() const {
+ // pseudo-elements.
+ void Element::RecalcStyle(const StyleRecalcChange change,
+                           const StyleRecalcContext& style_recalc_context) {
++  MANGANESE_STACK_LEVEL(3, RecalcStyle(change, style_recalc_context))
+   DCHECK(InActiveDocument());
+   DCHECK(GetDocument().InStyleRecalc());
+   DCHECK(!GetDocument().Lifecycle().InDetach());
+@@ -6092,6 +6096,7 @@ void Element::ProcessContainIntrinsicSizeChanges() {
+ }
+ 
+ void Element::RebuildLayoutTree(WhitespaceAttacher& whitespace_attacher) {
++  MANGANESE_STACK_LEVEL(3, RebuildLayoutTree(whitespace_attacher))
+   DCHECK(InActiveDocument());
+   DCHECK(parentNode());
+ 
+diff --git a/third_party/blink/renderer/core/dom/node.cc b/third_party/blink/renderer/core/dom/node.cc
+index bb0affb..cddfbd9 100644
+--- a/third_party/blink/renderer/core/dom/node.cc
++++ b/third_party/blink/renderer/core/dom/node.cc
+@@ -25,6 +25,7 @@
+  */
+ 
+ #include "third_party/blink/renderer/core/dom/node.h"
++#include "v8/include/manganese-stack.h"
+ 
+ #include <algorithm>
+ 
+@@ -1487,6 +1488,7 @@ void Node::MarkAncestorsWithChildNeedsStyleInvalidation() {
+ }
+ 
+ void Node::MarkSubtreeNeedsStyleRecalcForFontUpdates() {
++  MANGANESE_STACK_LEVEL(2, MarkSubtreeNeedsStyleRecalcForFontUpdates())
+   if (GetStyleChangeType() == kSubtreeStyleChange)
+     return;
+ 
 diff --git a/third_party/blink/renderer/core/editing/commands/clipboard_commands.cc b/third_party/blink/renderer/core/editing/commands/clipboard_commands.cc
 index bc94b30..cff0b13 100644
 --- a/third_party/blink/renderer/core/editing/commands/clipboard_commands.cc
@@ -4480,6 +4564,42 @@ index 550e100..049a8ed 100644
  }
  
  bool HTMLMediaElement::IsHLSURL(const KURL& url) {
+diff --git a/third_party/blink/renderer/core/layout/block_node.cc b/third_party/blink/renderer/core/layout/block_node.cc
+index 68b5bb2..5e46de7 100644
+--- a/third_party/blink/renderer/core/layout/block_node.cc
++++ b/third_party/blink/renderer/core/layout/block_node.cc
+@@ -3,6 +3,7 @@
+ // found in the LICENSE file.
+ 
+ #include "third_party/blink/renderer/core/layout/block_node.h"
++#include "v8/include/manganese-stack.h"
+ 
+ #include <memory>
+ 
+@@ -407,6 +408,7 @@ const LayoutResult* BlockNode::Layout(
+     const BlockBreakToken* break_token,
+     const EarlyBreak* early_break,
+     const ColumnSpannerPath* column_spanner_path) const {
++  MANGANESE_STACK_LEVEL(7, Layout(constraint_space, break_token, early_break, column_spanner_path))
+   // The exclusion space internally is a pointer to a shared vector, and
+   // equality of exclusion spaces is performed using pointer comparison on this
+   // internal shared vector.
+@@ -667,6 +669,7 @@ const LayoutResult* BlockNode::Layout(
+ 
+ const LayoutResult* BlockNode::SimplifiedLayout(
+     const PhysicalFragment& previous_fragment) const {
++  MANGANESE_STACK_LEVEL(5, SimplifiedLayout(previous_fragment))
+   const LayoutResult* previous_result = box_->GetSingleCachedLayoutResult();
+   DCHECK(previous_result);
+ 
+@@ -941,6 +944,7 @@ MinMaxSizesResult BlockNode::ComputeMinMaxSizes(
+     const SizeType type,
+     const ConstraintSpace& constraint_space,
+     const MinMaxSizesFloatInput float_input) const {
++  MANGANESE_STACK_LEVEL(7, ComputeMinMaxSizes(container_writing_mode, type, constraint_space, float_input))
+   // TODO(layoutng) Can UpdateMarkerTextIfNeeded call be moved
+   // somewhere else? List items need up-to-date markers before layout.
+   if (IsListItem())
 diff --git a/third_party/blink/renderer/core/layout/build.gni b/third_party/blink/renderer/core/layout/build.gni
 index fd9840c..d74a39a 100644
 --- a/third_party/blink/renderer/core/layout/build.gni
@@ -4493,6 +4613,26 @@ index fd9840c..d74a39a 100644
    blink_core_sources_layout += [
      "layout_theme_linux.cc",
      "layout_theme_linux.h",
+diff --git a/third_party/blink/renderer/core/layout/layout_box.cc b/third_party/blink/renderer/core/layout/layout_box.cc
+index 818e81d..c443680 100644
+--- a/third_party/blink/renderer/core/layout/layout_box.cc
++++ b/third_party/blink/renderer/core/layout/layout_box.cc
+@@ -25,6 +25,7 @@
+  */
+ 
+ #include "third_party/blink/renderer/core/layout/layout_box.h"
++#include "v8/include/manganese-stack.h"
+ 
+ #include <math.h>
+ 
+@@ -3256,6 +3257,7 @@ void LayoutBox::SetScrollableOverflowFromLayoutResults() {
+ }
+ 
+ RecalcScrollableOverflowResult LayoutBox::RecalcScrollableOverflowNG() {
++  MANGANESE_STACK_LEVEL(5, RecalcScrollableOverflowNG())
+   NOT_DESTROYED();
+ 
+   RecalcScrollableOverflowResult child_result;
 diff --git a/third_party/blink/renderer/core/layout/layout_view.cc b/third_party/blink/renderer/core/layout/layout_view.cc
 index 892d245..023028c 100644
 --- a/third_party/blink/renderer/core/layout/layout_view.cc
@@ -4515,6 +4655,26 @@ index 892d245..023028c 100644
    // The font code in FontPlatformData does not have a direct connection to the
    // document, the frame or anything from which we could retrieve the device
    // scale factor. After using zoom for DSF, the GraphicsContext does only ever
+diff --git a/third_party/blink/renderer/core/layout/physical_box_fragment.cc b/third_party/blink/renderer/core/layout/physical_box_fragment.cc
+index 597f91d..ace3671 100644
+--- a/third_party/blink/renderer/core/layout/physical_box_fragment.cc
++++ b/third_party/blink/renderer/core/layout/physical_box_fragment.cc
+@@ -3,6 +3,7 @@
+ // found in the LICENSE file.
+ 
+ #include "third_party/blink/renderer/core/layout/physical_box_fragment.h"
++#include "v8/include/manganese-stack.h"
+ 
+ #include "build/build_config.h"
+ #include "third_party/blink/renderer/core/display_lock/display_lock_utilities.h"
+@@ -972,6 +973,7 @@ void PhysicalBoxFragment::RecalcInkOverflow(const PhysicalRect& contents) {
+ }
+ 
+ void PhysicalBoxFragment::RecalcInkOverflow() {
++  MANGANESE_STACK_LEVEL(3, RecalcInkOverflow())
+   DCHECK(CanUseFragmentsForInkOverflow());
+   const LayoutObject* layout_object = GetSelfOrContainerLayoutObject();
+   DCHECK(layout_object);
 diff --git a/third_party/blink/renderer/core/loader/cookie_jar.cc b/third_party/blink/renderer/core/loader/cookie_jar.cc
 index d876cba..52f2d28 100644
 --- a/third_party/blink/renderer/core/loader/cookie_jar.cc
@@ -4666,6 +4826,114 @@ index cdeab8c..5c9ae24 100644
    if (OperationForLoad(drag_data, local_root) != DragOperation::kNone) {
      Vector<String> urls;
      if (base::FeatureList::IsEnabled(
+diff --git a/third_party/blink/renderer/core/paint/box_fragment_painter.cc b/third_party/blink/renderer/core/paint/box_fragment_painter.cc
+index 15c1bc1..dc007d1 100644
+--- a/third_party/blink/renderer/core/paint/box_fragment_painter.cc
++++ b/third_party/blink/renderer/core/paint/box_fragment_painter.cc
+@@ -3,6 +3,7 @@
+ // found in the LICENSE file.
+ 
+ #include "third_party/blink/renderer/core/paint/box_fragment_painter.h"
++#include "v8/include/manganese-stack.h"
+ 
+ #include <algorithm>
+ #include <numeric>
+@@ -642,6 +643,7 @@ void BoxFragmentPainter::PaintFragment(const PhysicalBoxFragment& fragment,
+ }
+ 
+ void BoxFragmentPainter::Paint(const PaintInfo& paint_info) {
++  MANGANESE_STACK_LEVEL(6, Paint(paint_info))
+   if (GetPhysicalFragment().IsHiddenForPaint()) {
+     return;
+   }
+@@ -2265,6 +2267,7 @@ bool BoxFragmentPainter::NodeAtPoint(HitTestResult& result,
+ 
+ bool BoxFragmentPainter::NodeAtPoint(const HitTestContext& hit_test,
+                                      const PhysicalOffset& physical_offset) {
++  MANGANESE_STACK_LEVEL(5, NodeAtPoint(hit_test, physical_offset))
+   const PhysicalBoxFragment& fragment = GetPhysicalFragment();
+   // Creating a BoxFragmentPainter is a significant cost, especially in broad
+   // trees. Should check before getting here, whether the fragment might
+diff --git a/third_party/blink/renderer/core/paint/cull_rect_updater.cc b/third_party/blink/renderer/core/paint/cull_rect_updater.cc
+index ce6ab84..5b2b012 100644
+--- a/third_party/blink/renderer/core/paint/cull_rect_updater.cc
++++ b/third_party/blink/renderer/core/paint/cull_rect_updater.cc
+@@ -3,6 +3,7 @@
+ // found in the LICENSE file.
+ 
+ #include "third_party/blink/renderer/core/paint/cull_rect_updater.h"
++#include "v8/include/manganese-stack.h"
+ 
+ #include "base/trace_event/trace_event.h"
+ #include "third_party/blink/public/common/features.h"
+@@ -290,6 +291,7 @@ void CullRectUpdater::UpdateInternal(const CullRect& input_cull_rect) {
+ // See UpdateForDescendants for how |force_update_self| is propagated.
+ void CullRectUpdater::UpdateRecursively(const Context& parent_context,
+                                         PaintLayer& layer) {
++  MANGANESE_STACK_LEVEL(3, UpdateRecursively(parent_context, layer))
+   if (layer.IsUnderSVGHiddenContainer())
+     return;
+ 
+diff --git a/third_party/blink/renderer/core/paint/paint_layer.cc b/third_party/blink/renderer/core/paint/paint_layer.cc
+index f7ba283..92180b8 100644
+--- a/third_party/blink/renderer/core/paint/paint_layer.cc
++++ b/third_party/blink/renderer/core/paint/paint_layer.cc
+@@ -43,6 +43,7 @@
+  */
+ 
+ #include "third_party/blink/renderer/core/paint/paint_layer.h"
++#include "v8/include/manganese-stack.h"
+ 
+ #include <limits>
+ 
+@@ -389,6 +390,7 @@ void PaintLayer::SetNeedsDescendantDependentFlagsUpdate() {
+ }
+ 
+ void PaintLayer::UpdateDescendantDependentFlags() {
++  MANGANESE_STACK_LEVEL(2, UpdateDescendantDependentFlags())
+   if (needs_descendant_dependent_flags_update_) {
+     bool old_has_non_isolated_descendant_with_blend_mode =
+         has_non_isolated_descendant_with_blend_mode_;
+diff --git a/third_party/blink/renderer/core/paint/paint_layer_painter.cc b/third_party/blink/renderer/core/paint/paint_layer_painter.cc
+index 28b7948..4561861 100644
+--- a/third_party/blink/renderer/core/paint/paint_layer_painter.cc
++++ b/third_party/blink/renderer/core/paint/paint_layer_painter.cc
+@@ -3,6 +3,7 @@
+ // found in the LICENSE file.
+ 
+ #include "third_party/blink/renderer/core/paint/paint_layer_painter.h"
++#include "v8/include/manganese-stack.h"
+ 
+ #include <optional>
+ 
+@@ -286,6 +287,7 @@ static bool ShouldCreateSubsequence(const PaintLayer& paint_layer,
+ 
+ PaintResult PaintLayerPainter::Paint(GraphicsContext& context,
+                                      PaintFlags paint_flags) {
++  MANGANESE_STACK_LEVEL(6, Paint(context, paint_flags))
+   const auto& object = paint_layer_.GetLayoutObject();
+   if (object.NeedsLayout() && !object.ChildLayoutBlockedByDisplayLock())
+       [[unlikely]] {
+diff --git a/third_party/blink/renderer/core/paint/pre_paint_tree_walk.cc b/third_party/blink/renderer/core/paint/pre_paint_tree_walk.cc
+index da85ced..bb34907 100644
+--- a/third_party/blink/renderer/core/paint/pre_paint_tree_walk.cc
++++ b/third_party/blink/renderer/core/paint/pre_paint_tree_walk.cc
+@@ -3,6 +3,7 @@
+ // found in the LICENSE file.
+ 
+ #include "third_party/blink/renderer/core/paint/pre_paint_tree_walk.h"
++#include "v8/include/manganese-stack.h"
+ 
+ #include "base/debug/dump_without_crashing.h"
+ #include "base/types/optional_util.h"
+@@ -1473,6 +1474,7 @@ void PrePaintTreeWalk::WalkChildren(
+ void PrePaintTreeWalk::Walk(const LayoutObject& object,
+                             const PrePaintTreeWalkContext& parent_context,
+                             PrePaintInfo* pre_paint_info) {
++  MANGANESE_STACK_LEVEL(4, Walk(object, parent_context, pre_paint_info))
+   const PhysicalBoxFragment* physical_fragment = nullptr;
+   bool is_inside_fragment_child = false;
+   if (pre_paint_info) {
 diff --git a/third_party/blink/renderer/core/paint/video_painter.cc b/third_party/blink/renderer/core/paint/video_painter.cc
 index d1f3b52..8e22968 100644
 --- a/third_party/blink/renderer/core/paint/video_painter.cc
@@ -11074,6 +11342,100 @@ index dd60682..71706a2 100644
  
  # Protobuf targets, used only when building outside of chromium.
  
+diff --git b/v8/include/manganese-stack.h b/v8/include/manganese-stack.h
+new file mode 100644
+index 0000000..fc326d1
+--- /dev/null
++++ b/v8/include/manganese-stack.h
+@@ -0,0 +1,88 @@
++// Copyright 2027 The Manganese Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++// Safari gives a Worker so little stack that Blink's recursions over a page's
++// tree overflow it. Each of them counts here about how many calls one of its
++// levels takes, and where they become too many, goes on from an empty stack: the
++// calls below are suspended (WebAssembly's JavaScript Promise Integration) until
++// those above have returned. Shared by V8 and Blink. For one thread.
++
++#ifndef INCLUDE_MANGANESE_STACK_H_
++#define INCLUDE_MANGANESE_STACK_H_
++
++#if defined(__EMSCRIPTEN__)
++
++#include <new>
++#include <type_traits>
++
++extern "C" {
++// Calls since the stack was empty, roughly, and how many may be.
++extern int manganese_stack_level;
++extern int manganese_stack_limit;
++// Calls `run` on an empty stack, and returns after it.
++void manganese_on_fresh_stack(void (*run)(void*), void* data);
++}
++
++namespace manganese {
++
++class StackLevel {
++ public:
++  explicit StackLevel(int calls) : calls_(calls) {
++    manganese_stack_level += calls_;
++  }
++  StackLevel(const StackLevel&) = delete;
++  StackLevel& operator=(const StackLevel&) = delete;
++  ~StackLevel() { manganese_stack_level -= calls_; }
++
++  bool low() const { return manganese_stack_level > manganese_stack_limit; }
++
++ private:
++  const int calls_;
++};
++
++template <typename Call>
++auto OnFreshStack(Call call) {
++  using Result = decltype(call());
++  if constexpr (std::is_void_v<Result>) {
++    manganese_on_fresh_stack(
++        [](void* data) { (*static_cast<Call*>(data))(); }, &call);
++  } else {
++    // Made by the call, as not every type can be made empty.
++    union Later {
++      Later() {}
++      ~Later() {}
++      Result value;
++    };
++    struct Both {
++      Call& call;
++      Later later;
++    } both{call, {}};
++    manganese_on_fresh_stack(
++        [](void* data) {
++          auto* both = static_cast<Both*>(data);
++          // The global one: a type that may be only on the stack hides its own.
++          ::new (static_cast<void*>(&both->later.value)) Result(both->call());
++        },
++        &both);
++    Result result = static_cast<Result&&>(both.later.value);
++    both.later.value.~Result();
++    return result;
++  }
++}
++
++}  // namespace manganese
++
++// At the start of a recursive function: one level of it takes about `calls`
++// calls, and the rest is the same call again.
++#define MANGANESE_STACK_LEVEL(calls, ...)                                  \
++  ::manganese::StackLevel manganese_level(calls);                          \
++  if (manganese_level.low()) [[unlikely]] {                                \
++    return ::manganese::OnFreshStack([&]() { return __VA_ARGS__; });       \
++  }
++
++#else
++#define MANGANESE_STACK_LEVEL(calls, ...)
++#endif
++
++#endif  // INCLUDE_MANGANESE_STACK_H_
 diff --git a/v8/include/v8config.h b/v8/include/v8config.h
 index b36169f..679fff6 100644
 --- a/v8/include/v8config.h
@@ -11128,6 +11490,27 @@ index 51b255e..3c9f3ad 100644
    // The embedder must have entered the isolate (via `Isolate::Scope`) such that
    // the GC can get the "current" isolate from TLS.
    DCHECK_EQ(this, Isolate::TryGetCurrent());
+diff --git a/v8/src/ast/ast.h b/v8/src/ast/ast.h
+index 21ed80e..40ceb96 100644
+--- a/v8/src/ast/ast.h
++++ b/v8/src/ast/ast.h
+@@ -7,6 +7,8 @@
+ 
+ #include <memory>
+ 
++#include "include/manganese-stack.h"
++
+ #include "src/ast/ast-value-factory.h"
+ #include "src/ast/modules.h"
+ #include "src/ast/variables.h"
+@@ -3042,6 +3044,7 @@ class AstVisitor {
+                                                             \
+   void Visit(AstNode* node) {                               \
+     if (CheckStackOverflow()) return;                       \
++    MANGANESE_STACK_LEVEL(4, VisitNoStackOverflowCheck(node)); \
+     VisitNoStackOverflowCheck(node);                        \
+   }                                                         \
+                                                             \
 diff --git b/v8/src/base/debug/stack_trace_emscripten.cc b/v8/src/base/debug/stack_trace_emscripten.cc
 new file mode 100644
 index 0000000..4496139
@@ -12058,6 +12441,26 @@ index 553f302..ff71a95 100644
      return true;
  #else
      return false;
+diff --git a/v8/src/execution/execution.cc b/v8/src/execution/execution.cc
+index 74d96a8..96aed0d 100644
+--- a/v8/src/execution/execution.cc
++++ b/v8/src/execution/execution.cc
+@@ -3,6 +3,7 @@
+ // found in the LICENSE file.
+ 
+ #include "src/execution/execution.h"
++#include "include/manganese-stack.h"
+ 
+ #include "include/cppgc/macros.h"
+ #include "src/api/api-inl.h"
+@@ -304,6 +305,7 @@ MaybeDirectHandle<Context> NewScriptContext(
+ 
+ V8_WARN_UNUSED_RESULT MaybeHandle<Object> Invoke(Isolate* isolate,
+                                                  const InvokeParams& params) {
++  MANGANESE_STACK_LEVEL(20, Invoke(isolate, params))
+   RCS_SCOPE(isolate, RuntimeCallCounterId::kInvoke);
+   DCHECK(!IsJSGlobalObject(*params.receiver));
+   DCHECK_LE(params.args.size(), FixedArray::kMaxLength);
 diff --git a/v8/src/handles/traced-handles.cc b/v8/src/handles/traced-handles.cc
 index 765cf52..89fa267 100644
 --- a/v8/src/handles/traced-handles.cc
@@ -12232,6 +12635,34 @@ index feb9f85..c4216a6 100644
    auto backing_store = TryAllocate(maximum_pages);
  
    if (!backing_store &&
+diff --git a/v8/src/parsing/parser-base.h b/v8/src/parsing/parser-base.h
+index 54dde68..acf4d60 100644
+--- a/v8/src/parsing/parser-base.h
++++ b/v8/src/parsing/parser-base.h
+@@ -6,6 +6,7 @@
+ #define V8_PARSING_PARSER_BASE_H_
+ 
+ #include <stdint.h>
++#include "include/manganese-stack.h"
+ 
+ #include <optional>
+ #include <utility>
+@@ -3284,6 +3285,7 @@ ParserBase<Impl>::ParseConditionalChainAssignmentExpressionCoverGrammar() {
+ template <typename Impl>
+ typename ParserBase<Impl>::ExpressionT
+ ParserBase<Impl>::ParseAssignmentExpressionCoverGrammar() {
++  MANGANESE_STACK_LEVEL(8, ParseAssignmentExpressionCoverGrammar())
+   // AssignmentExpression ::
+   //   ConditionalExpression
+   //   ArrowFunction
+@@ -5872,6 +5874,7 @@ typename ParserBase<Impl>::StatementT ParserBase<Impl>::ParseStatement(
+     ZonePtrList<const AstRawString>* labels,
+     ZonePtrList<const AstRawString>* own_labels,
+     AllowLabelledFunctionStatement allow_function) {
++  MANGANESE_STACK_LEVEL(8, ParseStatement(labels, own_labels, allow_function))
+   // Statement ::
+   //   Block
+   //   VariableStatement
 diff --git a/v8/src/wasm/baseline/arm/liftoff-assembler-arm-inl.h b/v8/src/wasm/baseline/arm/liftoff-assembler-arm-inl.h
 index 24e5971..9f6713b 100644
 --- a/v8/src/wasm/baseline/arm/liftoff-assembler-arm-inl.h

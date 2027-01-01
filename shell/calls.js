@@ -17,9 +17,9 @@ import { stackDepth } from './stack.js';
 const AT_ONCE = new Set(['manganese_set_stack_limit', 'manganese_run_on_stack']);
 
 // The engine's own functions nest about as deep as the one that stackDepth() has,
-// but take more room, and there is something below and above them.
-const SHARE = 20;
-const FEWEST = 40, MOST = 300;
+// but take several times the room, and there is something below and above them.
+const SHARE = 40;
+const FEWEST = 40, MOST = 100;  // At 40, deep pages take a tenth longer.
 
 export const canSuspend = typeof WebAssembly.Suspending === 'function' &&
     typeof WebAssembly.promising === 'function';

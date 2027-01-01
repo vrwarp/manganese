@@ -32,6 +32,7 @@ const inFlight = new Map();  // By id: { controller, unread, wake }.
 // Bytes of a response the engine may have that no one has read yet.
 const MAX_UNREAD = 4 * 1024 * 1024;
 let size = { width: 0, height: 0 };
+let nesting = '';  // How deep the engine's calls may nest, for reports.
 let started = false;  // The engine takes no calls before manganese_start.
 let earlyResize;
 let storage = {};  // Each site's localStorage, in the engine's own encoding.
@@ -451,7 +452,7 @@ const commands = {
       print: (text) => host.console(1, text),
       printErr: (text) => host.console(2, text),
     });
-    const nesting = orderCalls(engine, instance, site.stack);
+    nesting = orderCalls(engine, instance, site.stack);
     if (site.stack) host.console(1, `Calls nest ${nesting}`);
     for (const url of fonts) {
       const bytes = new Uint8Array(await (await load(url, 'font/ttf')).arrayBuffer());
@@ -577,7 +578,7 @@ function crash(error, doing) {
     memory = engine.HEAPU8.length >> 20;
   } catch {}
   postMessage({ type: 'crash', dead, doing, memory,
-                stack: dead ? measureStack() : '',
+                stack: dead ? `${measureStack()}; calls nest ${nesting}` : '',
                 text: `${error?.name}: ${error?.message}\n${error?.stack}` });
 }
 

@@ -347,7 +347,8 @@ void Tab::Show() {
   needs_frame_ = true;
   // The canvas has another tab's page, which the compositor does not know.
   if (g_composited && MainFrame()) {
-    Widget()->LayerTreeHost()->SetNeedsCommitWithForcedRedraw();
+    // The accessor is named for tests, but is the only public one.
+    Widget()->LayerTreeHostForTesting()->SetNeedsCommitWithForcedRedraw();
   }
 }
 

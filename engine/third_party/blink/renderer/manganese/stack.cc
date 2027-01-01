@@ -12,10 +12,13 @@
 
 #include "v8/include/manganese-stack.h"
 
+// EM_JS cannot parse function types.
+using Run = void (*)(void*);
+
 // The host puts another in its place, which suspends the caller and has
 // manganese_run_on_stack() called from an empty stack. It is called only while
 // the host has allowed that, with manganese_set_stack_limit().
-EM_JS(void, manganese_js_fresh_stack, (void (*run)(void*), void* data), {
+EM_JS(void, manganese_js_fresh_stack, (Run run, void* data), {
   Module["_manganese_run_on_stack"](run, data);
 });
 
@@ -30,8 +33,7 @@ void manganese_on_fresh_stack(void (*run)(void*), void* data) {
   manganese_stack_level = level;
 }
 
-EMSCRIPTEN_KEEPALIVE void manganese_run_on_stack(void (*run)(void*),
-                                                 void* data) {
+EMSCRIPTEN_KEEPALIVE void manganese_run_on_stack(Run run, void* data) {
   run(data);
 }
 
