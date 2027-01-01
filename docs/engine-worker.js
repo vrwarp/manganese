@@ -1,0 +1,288 @@
+// Copyright 2026 The Manganese Authors
+// Use of this source code is governed by a BSD-style license that can be
+// found in the LICENSE file.
+
+// Runs the engine. One thread: the engine never blocks, so this Worker's own
+// event loop drives it and presents its frames.
+
+import createEngine from './dist/manganese.mjs';
+import createTls from './dist/tls.mjs';
+import { HttpClient } from './http.js';
+
+Error.stackTraceLimit = 40;  // The engine's calls nest deeply.
+
+let engine;
+let context;  // GPUCanvasContext, or 2D where there is no GPU.
+let gpuQueue;
+let http;  // HttpClient
+let packed = false;  // The engine and fonts are stored as .gz files.
+const inFlight = new Map();
+let size = { width: 0, height: 0 };
+let started = false;  // The engine takes no calls before manganese_start.
+let earlyResize;
+let storage = {};  // Each site's localStorage, in the engine's own encoding.
+
+function withString(value, use) {
+  const length = engine.lengthBytesUTF8(value) + 1;
+  const pointer = engine._malloc(length);
+  engine.stringToUTF8(value, pointer, length);
+  try {
+    return use(pointer);
+  } finally {
+    engine._free(pointer);
+  }
+}
+
+function withBytes(bytes, use) {
+  const pointer = engine._malloc(bytes.length || 1);
+  engine.HEAPU8.set(bytes, pointer >>> 0);
+  try {
+    return use(pointer);
+  } finally {
+    engine._free(pointer);
+  }
+}
+
+// One of this page's own large files.
+async function load(path, type) {
+  const url = new URL(packed ? `${path}.gz` : path, import.meta.url);
+  const reply = await fetch(url);
+  if (!reply.ok) throw new Error(`${url.pathname}: ${reply.status}`);
+  if (!packed) return reply;
+  return new Response(reply.body.pipeThrough(new DecompressionStream('gzip')),
+                      { headers: { 'content-type': type } });
+}
+
+async function openHttp(relay) {
+  const [tls, roots] = await Promise.all([
+    createTls(), fetch(new URL('./dist/roots.pem', import.meta.url))]);
+  const pem = new Uint8Array(await roots.arrayBuffer());
+  const address = tls._malloc(pem.length);
+  tls.HEAPU8.set(pem, address);
+  if (!tls._tls_add_roots(address, pem.length)) {
+    throw new Error('dist/roots.pem holds no certificates');
+  }
+  tls._free(address);
+  return new HttpClient(relay, tls);
+}
+
+function answer(id, status, url, headers, body) {
+  withString(url, (u) => withString(headers, (h) => withBytes(body, (b) =>
+      engine._manganese_response(id, status, u, h, b, body.length))));
+  schedule(0);
+}
+
+const host = {
+  async fetch(id, url, method, headers, body) {
+    const controller = new AbortController();
+    let response;
+    inFlight.set(id, controller);
+    const pairs = headers.split('\n').filter(Boolean).map((line) => {
+      const colon = line.indexOf(':');
+      return [line.slice(0, colon), line.slice(colon + 1).trim()];
+    });
+    try {
+      const reply = await http.fetch(url, method, pairs, body, controller.signal);
+      response = [reply.status, reply.url,
+                  reply.headers.map(([n, v]) => `${n}: ${v}`).join('\n'),
+                  reply.body];
+    } catch (error) {
+      if (!inFlight.has(id)) return;  // Cancelled.
+      postMessage({ type: 'console', level: 3, text: `${url}: ${error.message}` });
+      response = [0, url, '', new Uint8Array()];
+    }
+    // Outside the try: a trap in the engine is a crash, not a failed request.
+    if (inFlight.delete(id)) answer(id, ...response);
+  },
+  cancel(id) {
+    inFlight.get(id)?.abort();
+    inFlight.delete(id);
+  },
+  console(level, text) { postMessage({ type: 'console', level, text }); },
+  committed(url) { postMessage({ type: 'committed', url }); },
+  title(title) { postMessage({ type: 'title', title }); },
+  storageLoad(origin) { return storage[origin] ?? null; },
+  storageSave(origin, json) {
+    storage[origin] = json;
+    postMessage({ type: 'storage', origin, json });
+  },
+  canvasTexture() { return context?.getCurrentTexture(); },
+  // The page answers with a filesChosen message.
+  chooseFiles(id, accept, multiple) {
+    postMessage({ type: 'chooseFiles', id, accept, multiple });
+  },
+};
+
+// A device with what the adapter offers that Graphite can use, or null.
+async function openGpu(canvas) {
+  const adapter = await navigator.gpu?.requestAdapter(
+      { powerPreference: 'high-performance' });
+  if (!adapter) return null;
+  const wanted = ['float32-filterable', 'texture-compression-astc',
+                  'texture-compression-etc2', 'texture-compression-bc',
+                  'dual-source-blending', 'rg11b10ufloat-renderable'];
+  const device = await adapter.requestDevice({
+    requiredFeatures: wanted.filter((name) => adapter.features.has(name)),
+    requiredLimits: {
+      maxTextureDimension2D: adapter.limits.maxTextureDimension2D,
+      maxBufferSize: adapter.limits.maxBufferSize,
+      maxStorageBufferBindingSize: adapter.limits.maxStorageBufferBindingSize,
+    },
+  });
+  device.addEventListener('uncapturederror', ({ error }) =>
+      host.console(3, `WebGPU: ${error.message}`));
+  device.lost.then(({ reason, message }) =>
+      postMessage({ type: 'crash', text: `WebGPU device lost: ${reason} ${message}` }));
+  const gpuContext = canvas.getContext('webgpu');
+  gpuContext.configure({
+    device,
+    format: navigator.gpu.getPreferredCanvasFormat(),
+    usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING |
+           GPUTextureUsage.COPY_SRC | GPUTextureUsage.COPY_DST,
+    alphaMode: 'opaque',
+  });
+  context = gpuContext;
+  gpuQueue = device.queue;
+  return device;
+}
+
+// Frames handed to the GPU that it has not finished. Past two, drawing more
+// would only add delay.
+let framesInFlight = 0;
+let timer = 0;
+let lastFrame = 0;
+let idleTicks = 0;
+
+function schedule(delay) {
+  if (timer && delay > 0) return;
+  clearTimeout(timer);
+  timer = setTimeout(tick, delay);
+}
+
+function tick() {
+  timer = 0;
+  engine._manganese_tick();
+  const now = performance.now();
+  if (now - lastFrame >= 15 && framesInFlight < 2) {
+    const pixels = engine._manganese_frame() >>> 0;
+    if (pixels) {
+      lastFrame = performance.now();
+      idleTicks = 0;
+      const { width, height } = size;
+      if (pixels > 1) context.putImageData(new ImageData(new Uint8ClampedArray(
+          engine.HEAPU8.buffer, pixels, width * height * 4), width, height), 0, 0);
+      else {
+        ++framesInFlight;
+        gpuQueue.onSubmittedWorkDone().finally(() => { --framesInFlight; });
+      }
+      postMessage({ type: 'frame', time: lastFrame - now });
+    } else {
+      ++idleTicks;
+    }
+  }
+  // Between tasks no frame holds a pointer into Blink's heap.
+  if (idleTicks === 200) engine._manganese_collect_garbage();
+  schedule(idleTicks > 200 ? 30 : 4);
+}
+
+const commands = {
+  async start({ canvas, width, height, scale, fonts, relay, siteStorage, ...site }) {
+    ({ packed } = site);
+    storage = siteStorage;
+    size = { width, height };
+    const opening = openHttp(relay);
+    const device = await openGpu(canvas);
+    context ??= canvas.getContext('2d', { alpha: false });
+    engine = await createEngine({
+      host,
+      preinitializedWebGPUDevice: device,
+      instantiateWasm(imports, done) {
+        load('./dist/manganese.wasm', 'application/wasm')
+            .then((reply) => WebAssembly.instantiateStreaming(reply, imports))
+            .then(({ instance, module }) => done(instance, module))
+            .catch((error) => postMessage({
+              type: 'crash', text: `The engine did not load: ${error.message}` }));
+        return {};
+      },
+      print: (text) => host.console(1, text),
+      printErr: (text) => host.console(2, text),
+    });
+    for (const url of fonts) {
+      const bytes = new Uint8Array(await (await load(url, 'font/ttf')).arrayBuffer());
+      withBytes(bytes, (p) => engine._manganese_add_font(p, bytes.length));
+    }
+    http = await opening;
+    engine._manganese_start(width, height, scale);
+    started = true;
+    if (earlyResize) commands.resize(earlyResize);
+    postMessage({ type: 'ready', gpu: !!device });
+    schedule(0);
+  },
+  navigate({ url }) {
+    withString(url, (p) => engine._manganese_navigate(p));
+  },
+  resize(message) {
+    const { width, height, scale } = message;
+    if (!started) {
+      earlyResize = message;
+      return;
+    }
+    if (width === size.width && height === size.height) return;
+    size = { width, height };
+    context.canvas.width = width;
+    context.canvas.height = height;
+    engine._manganese_resize(width, height, scale);
+  },
+  mouse({ kind, x, y, button, clicks, modifiers }) {
+    engine._manganese_mouse(kind, x, y, button, clicks, modifiers);
+  },
+  wheel({ x, y, dx, dy, modifiers }) {
+    engine._manganese_wheel(x, y, dx, dy, modifiers);
+  },
+  key({ kind, key, code, keyCode, text, modifiers }) {
+    withString(key, (k) => withString(code, (c) => withString(text, (t) =>
+        engine._manganese_key(kind, k, c, keyCode, t, modifiers))));
+  },
+  filesChosen({ id, files }) {
+    for (const { name, type, lastModified, bytes } of files) {
+      const data = new Uint8Array(bytes);
+      const pointer = engine._malloc(data.length || 1);
+      if (!pointer) {
+        host.console(3, `${name}: too large to open`);
+        continue;
+      }
+      engine.HEAPU8.set(data, pointer >>> 0);
+      try {
+        withString(name, (n) => withString(type, (t) =>
+            engine._manganese_file_chosen(id, n, t, lastModified, pointer,
+                                          data.length)));
+      } finally {
+        engine._free(pointer);
+      }
+    }
+    engine._manganese_files_done(id);
+  },
+  execute({ script }) {
+    withString(script, (p) => engine._manganese_execute(p));
+  },
+};
+
+self.onmessage = async ({ data }) => {
+  // Input during startup is dropped.
+  if (!started && data.type !== 'start' && data.type !== 'resize') return;
+  try {
+    await commands[data.type](data);
+    if (started) {
+      idleTicks = 0;
+      schedule(0);
+    }
+  } catch (error) {
+    postMessage({ type: 'crash', text: `${error.message}\n${error.stack}` });
+  }
+};
+self.addEventListener('error', (event) => {
+  postMessage({ type: 'crash', text: `${event.message}\n${event.error?.stack}` });
+});
+self.addEventListener('unhandledrejection', ({ reason }) => {
+  postMessage({ type: 'crash', text: `${reason?.message}\n${reason?.stack}` });
+});

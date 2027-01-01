@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en" data-site="static">
+<head>
+<meta charset="utf-8">
+<title>manganese</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<link rel="stylesheet" href="shell.css">
+</head>
+<body>
+<header>
+  <button id="back" aria-label="Back" disabled>‹</button>
+  <button id="forward" aria-label="Forward" disabled>›</button>
+  <button id="reload" aria-label="Reload">⟳</button>
+  <form id="go"><input id="address" type="text" inputmode="url" autocapitalize="off" autocorrect="off" spellcheck="false" aria-label="Address"></form>
+  <button id="relay-change" type="button" hidden>Relay</button>
+  <output id="status">Starting…</output>
+</header>
+<main id="view">
+  <canvas id="page"></canvas>
+  <textarea id="keys" aria-label="Page input" autocapitalize="off" autocorrect="off" spellcheck="false"></textarea>
+  <form id="relay" hidden>
+    <h1>Connect your relay</h1>
+    <p>Web pages cannot open connections to other sites, so manganese needs a <a href="https://github.com/MercuryWorkshop/wisp-protocol">Wisp</a> server that you run. It can see which sites you visit, but not what you do on HTTPS ones. Any Wisp server works, or start manganese's own with <code>ALLOW_ORIGIN=<span id="relay-origin"></span></code>, as the <a href="https://github.com/vrwarp/manganese#using-a-hosted-page">README</a> says.</p>
+    <label>Address <input id="relay-url" type="text" inputmode="url" autocapitalize="off" autocorrect="off" spellcheck="false" required></label>
+    <button>Connect</button>
+    <p id="relay-problem" role="status"></p>
+  </form>
+  <div id="chooser" role="dialog" aria-label="The page asks for a file" hidden>
+    <button id="choose" type="button">Choose file…</button>
+    <button id="choose-cancel" type="button">Cancel</button>
+  </div>
+</main>
+<script type="module" src="shell.js"></script>
+</body>
+</html>

@@ -3,22 +3,26 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-// The relay a manganese user runs for themselves. It serves the page and
-// fetches what the engine asks for. No dependencies: `node relay.mjs`.
+// A relay for one person to run: a server for version 1 of the Wisp protocol
+// (https://github.com/MercuryWorkshop/wisp-protocol), which opens the TCP
+// connections a web page cannot, and a file server for the page itself. Any
+// other Wisp server does as well. No dependencies: `node relay.mjs`.
 //
-// PROTOTYPE: this relays whole HTTP requests, so whoever runs it can read
-// everything that passes through, passwords included. The plan replaces it
-// with a TCP tunnel and TLS inside the engine. Run it only for yourself.
+// The page does its own TLS, so this sees the names of the sites it visits but
+// not what passes between them, unless a site is plain HTTP.
 //
 //   PORT           8080
 //   HOST           127.0.0.1; set 0.0.0.0 to reach it from a tablet
-//   TOKEN          required in the page's URL (#token=...) when set, and
-//                  mandatory unless HOST is a loopback address
+//   TOKEN          a secret that goes in the address, ws://host:port/wisp/TOKEN/.
+//                  Made up if absent, unless HOST is a loopback address
 //   TLS_CERT       certificate file, and TLS_KEY its key, to serve HTTPS. Away
 //   TLS_KEY        from localhost browsers offer WebGPU only over HTTPS
+//   ALLOW_ORIGIN   without a TOKEN, a page served elsewhere that may use this,
+//                  such as https://someone.github.io; several with commas
 //   ALLOW_PRIVATE  1 to let pages reach private and loopback addresses
+//   NODE_USE_ENV_PROXY  1 to connect through the proxy in HTTPS_PROXY
 
-import { randomBytes, timingSafeEqual } from 'node:crypto';
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import dns from 'node:dns';
 import { createReadStream, existsSync, readFileSync, statSync } from 'node:fs';
 import http from 'node:http';
@@ -35,10 +39,16 @@ const HOST = process.env.HOST ?? '127.0.0.1';
 const ALLOW_PRIVATE = process.env.ALLOW_PRIVATE === '1';
 const LOOPBACK = ['127.0.0.1', '::1', 'localhost'].includes(HOST);
 const TOKEN = process.env.TOKEN ?? (LOOPBACK ? '' : randomBytes(12).toString('hex'));
-const MAX_BODY = 64 * 1024 * 1024;
-const MAX_REDIRECTS = 10;
-// Node's 16 KB is too small for large cookies and security policies.
-const MAX_HEADERS = 256 * 1024;
+const ALLOW_ORIGIN = new Set((process.env.ALLOW_ORIGIN ?? '').split(',')
+    .map((origin) => origin.trim()).filter(Boolean));
+const PROXY = process.env.NODE_USE_ENV_PROXY === '1' && process.env.HTTPS_PROXY
+    ? new URL(process.env.HTTPS_PROXY) : null;
+
+const CREDIT = 128;  // Packets a client may send before hearing from us.
+const MAX_STREAMS = 512;
+const MAX_MESSAGE = 1024 * 1024;
+const MAX_WAITING = 4 * 1024 * 1024;  // Bytes a slow page may leave unread.
+const CONNECT_MS = 30000;
 
 const blocked = new net.BlockList();
 for (const [range, bits] of [
@@ -62,140 +72,283 @@ function guardedLookup(hostname, options, callback) {
     if (error) return callback(error);
     const allowed = ALLOW_PRIVATE ? addresses
                                   : addresses.filter((a) => !isBlocked(a.address));
-    if (!allowed.length) return callback(new Error('address not allowed'));
+    if (!allowed.length) {
+      return callback(Object.assign(new Error('address not allowed'),
+                                    { code: 'EBLOCKED' }));
+    };
     if (options.all) return callback(null, allowed);
     callback(null, allowed[0].address, allowed[0].family);
   });
 }
 
-const HOP_BY_HOP = new Set(['connection', 'keep-alive', 'transfer-encoding',
-  'upgrade', 'proxy-authenticate', 'proxy-authorization', 'te', 'trailer',
-  'host', 'content-length', 'accept-encoding']);
-
-function requestOnce(url, method, headers, body, signal) {
+// A connected socket to the host, or an error with a `code`.
+function connect(host, port, signal) {
   return new Promise((resolve, reject) => {
-    const target = new URL(url);
-    if (!['http:', 'https:'].includes(target.protocol)) {
-      return reject(new Error('scheme not allowed'));
+    const refuse = (code) => reject(Object.assign(new Error(code), { code }));
+    if (net.isIP(host) && !ALLOW_PRIVATE && isBlocked(host)) {
+      return refuse('EBLOCKED');
     }
-    const literal = target.hostname.replace(/^\[|\]$/g, '');
-    if (net.isIP(literal) && !ALLOW_PRIVATE && isBlocked(literal)) {
-      return reject(new Error('address not allowed'));
+    if (PROXY) {
+      const authority = `${net.isIPv6(host) ? `[${host}]` : host}:${port}`;
+      const headers = { host: authority };
+      if (PROXY.username) {
+        headers['proxy-authorization'] = `Basic ${Buffer.from(
+            `${decodeURIComponent(PROXY.username)}:${decodeURIComponent(PROXY.password)}`)
+            .toString('base64')}`;
+      }
+      const request = http.request({
+        host: PROXY.hostname, port: PROXY.port || 80, method: 'CONNECT',
+        path: authority, headers, signal });
+      request.on('connect', (reply, tunnel, head) => {
+        if (reply.statusCode !== 200) {
+          tunnel.destroy();
+          return refuse('ECONNREFUSED');
+        }
+        if (head.length) tunnel.unshift(head);
+        resolve(tunnel);
+      });
+      request.on('error', reject);
+      request.end();
+      return;
     }
-    const out = { 'accept-encoding': 'gzip, deflate, br' };
-    for (const [name, value] of headers) {
-      if (!HOP_BY_HOP.has(name.toLowerCase())) out[name] = value;
-    }
-    if (body.length) out['content-length'] = body.length;
-    const request = (target.protocol === 'https:' ? https : http).request(
-        target, { method, headers: out, lookup: guardedLookup, timeout: 30000,
-                  maxHeaderSize: MAX_HEADERS, signal }, resolve);
-    request.on('timeout', () => request.destroy(new Error('timed out')));
-    request.on('error', reject);
-    request.end(body);
+    const socket = net.connect({ host, port, lookup: guardedLookup, signal });
+    socket.once('error', reject);
+    socket.once('connect', () => {
+      socket.off('error', reject);
+      resolve(socket);
+    });
   });
 }
 
-async function follow(url, method, headers, body, signal) {
-  for (let i = 0; i <= MAX_REDIRECTS; ++i) {
-    const response = await requestOnce(url, method, headers, body, signal);
-    const location = response.headers.location;
-    if (![301, 302, 303, 307, 308].includes(response.statusCode) || !location) {
-      return { response, url };
-    }
-    response.resume();
-    const next = new URL(location, url);
-    if (next.origin !== new URL(url).origin) {
-      headers = headers.filter(([name]) =>
-          !['authorization', 'cookie'].includes(name.toLowerCase()));
-    }
-    url = next.href;
-    if ((response.statusCode === 303 && method !== 'HEAD') ||
-        (response.statusCode < 303 && method === 'POST')) {
-      method = 'GET';
-      body = Buffer.alloc(0);
-      headers = headers.filter(([name]) => !/^content-/i.test(name));
-    }
+const CONNECT = 1, DATA = 2, CONTINUE = 3, CLOSE = 4;
+function closeReason(error) {
+  switch (error?.code) {
+    case 'EBLOCKED': return 0x48;
+    case 'ENOTFOUND': case 'EAI_AGAIN': case 'EHOSTUNREACH': case 'ENETUNREACH':
+      return 0x42;
+    case 'ABORT_ERR': case 'ETIMEDOUT': return 0x43;
+    case 'ECONNREFUSED': return 0x44;
+    default: return 0x03;
   }
-  throw new Error('too many redirects');
 }
 
-// The streams that turn a response's bytes into its body.
-function decoders(method, response) {
-  // No body to decode, whatever the headers say.
-  if (method === 'HEAD' || [204, 304].includes(response.statusCode)) return [];
-  switch ((response.headers['content-encoding'] ?? '').toLowerCase()) {
-    case 'gzip': case 'x-gzip': return [zlib.createGunzip()];
-    case 'deflate': return [zlib.createInflate()];
-    case 'br': return [zlib.createBrotliDecompress()];
-    default: return [];
+// One page's connection. `send` takes a message and says whether to go on.
+class Wisp {
+  #streams = new Map();
+  #send;
+
+  constructor(send) {
+    this.#send = send;
+    this.#packet(CONTINUE, 0, Wisp.#uint32(CREDIT));
   }
+
+  static #uint32(value) {
+    const bytes = Buffer.alloc(4);
+    bytes.writeUInt32LE(value);
+    return bytes;
+  }
+
+  #packet(type, id, payload) {
+    const head = Buffer.alloc(5);
+    head[0] = type;
+    head.writeUInt32LE(id, 1);
+    return this.#send(Buffer.concat([head, payload]));
+  }
+
+  receive(message) {
+    if (message.length < 5) return;
+    const id = message.readUInt32LE(1);
+    const payload = message.subarray(5);
+    const stream = this.#streams.get(id);
+    if (message[0] === CONNECT && !stream && id) this.#connect(id, payload);
+    if (message[0] === DATA && stream) this.#data(id, stream, payload);
+    if (message[0] === CLOSE && stream) this.#end(id, stream);
+  }
+
+  async #connect(id, payload) {
+    const refuse = (reason) => this.#packet(CLOSE, id, Buffer.from([reason]));
+    if (payload.length < 4 || payload[0] !== 1) return refuse(0x41);  // No UDP.
+    if (this.#streams.size >= MAX_STREAMS) return refuse(0x49);
+    const abort = new AbortController();
+    const stream = { socket: null, early: [], packets: 0, abort };
+    this.#streams.set(id, stream);
+    const timer = setTimeout(() => abort.abort(), CONNECT_MS);
+    try {
+      const socket = await connect(payload.toString('utf8', 3),
+                                   payload.readUInt16LE(1), abort.signal);
+      if (this.#streams.get(id) !== stream) return socket.destroy();
+      stream.socket = socket;
+      socket.setNoDelay(true);
+      const ended = (error) => {
+        if (this.#streams.get(id) !== stream) return;
+        refuse(error ? closeReason(error) : 0x02);
+        this.#end(id, stream);
+      };
+      socket.on('data', (bytes) => {
+        if (!this.#packet(DATA, id, bytes)) socket.pause();
+      });
+      socket.on('end', () => ended());
+      socket.on('error', ended);
+      socket.on('close', () => ended());
+      for (const bytes of stream.early) this.#write(id, stream, bytes);
+      stream.early = [];
+    } catch (error) {
+      if (this.#streams.get(id) !== stream) return;
+      this.#streams.delete(id);
+      refuse(closeReason(error));
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  #data(id, stream, bytes) {
+    if (stream.socket) this.#write(id, stream, bytes);
+    else if (stream.early.length < CREDIT) stream.early.push(bytes);
+  }
+
+  // More credit once half is used, and only as the site takes the bytes.
+  #write(id, stream, bytes) {
+    stream.socket.write(bytes, () => {
+      if (++stream.packets < CREDIT / 2) return;
+      stream.packets = 0;
+      this.#packet(CONTINUE, id, Wisp.#uint32(CREDIT / 2));
+    });
+  }
+
+  #end(id, stream) {
+    this.#streams.delete(id);
+    stream.abort.abort();
+    stream.socket?.destroy();
+  }
+
+  resume() {
+    for (const { socket } of this.#streams.values()) socket?.resume();
+  }
+
+  close() {
+    for (const [id, stream] of this.#streams) this.#end(id, stream);
+  }
+}
+
+// WebSocket (RFC 6455), as much as Wisp needs: messages of bytes.
+function serveWebSocket(socket, head) {
+  const frame = (opcode, payload) => {
+    const length = payload.length;
+    const size = length < 126 ? 2 : length < 65536 ? 4 : 10;
+    const header = Buffer.alloc(size);
+    header[0] = 0x80 | opcode;
+    header[1] = size === 2 ? length : size === 4 ? 126 : 127;
+    if (size === 4) header.writeUInt16BE(length, 2);
+    if (size === 10) header.writeBigUInt64BE(BigInt(length), 2);
+    socket.write(header);
+    return socket.write(payload);
+  };
+  socket.setNoDelay(true);
+  const wisp = new Wisp((message) => {
+    if (!socket.writable) return false;
+    frame(2, message);
+    return socket.writableLength < MAX_WAITING;
+  });
+  let waiting = [head];
+  let size = head.length;
+  let message = [];
+  let messageSize = 0;
+  const take = () => {
+    for (;;) {
+      if (size < 2) return;
+      if (waiting.length > 1) waiting = [Buffer.concat(waiting)];
+      const all = waiting[0];
+      const opcode = all[0] & 15;
+      let length = all[1] & 127;
+      let at = 2;
+      if (length === 126) {
+        if (size < 4) return;
+        length = all.readUInt16BE(2);
+        at = 4;
+      } else if (length === 127) {
+        if (size < 10) return;
+        length = Number(all.readBigUInt64BE(2));
+        at = 10;
+      }
+      // Clients must mask what they send.
+      if (!(all[1] & 128) || length + messageSize > MAX_MESSAGE) {
+        return socket.destroy();
+      }
+      if (size < at + 4 + length) return;
+      const mask = all.subarray(at, at + 4);
+      const payload = Buffer.from(all.subarray(at + 4, at + 4 + length));
+      for (let i = 0; i < length; ++i) payload[i] ^= mask[i & 3];
+      waiting = [all.subarray(at + 4 + length)];
+      size = waiting[0].length;
+      if (opcode === 8) {
+        frame(8, payload.subarray(0, 2));
+        return socket.end();
+      }
+      if (opcode === 9) frame(10, payload);
+      if (opcode > 2) continue;
+      message.push(payload);
+      messageSize += length;
+      if (!(all[0] & 128)) continue;  // More to come.
+      wisp.receive(Buffer.concat(message));
+      message = [];
+      messageSize = 0;
+    }
+  };
+  socket.on('data', (bytes) => {
+    waiting.push(bytes);
+    size += bytes.length;
+    take();
+  });
+  socket.on('drain', () => wisp.resume());
+  socket.on('error', () => socket.destroy());
+  socket.on('close', () => wisp.close());
+  take();
 }
 
 function authorized(request) {
-  // Without a token, only a page this relay served: a name that some site has
-  // pointed at this machine arrives as that name.
-  if (!TOKEN) {
-    return /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i.test(
-        request.headers.host ?? '');
+  if (TOKEN) {
+    const given = Buffer.from(/^\/wisp\/([^/]*)/.exec(request.url)?.[1] ?? '');
+    const wanted = Buffer.from(TOKEN);
+    return given.length === wanted.length && timingSafeEqual(given, wanted);
   }
-  const given = Buffer.from(String(request.headers['x-manganese-token'] ?? ''));
-  const wanted = Buffer.from(TOKEN);
-  return given.length === wanted.length && timingSafeEqual(given, wanted);
+  // Any page can open a WebSocket to this machine, so without a token it must
+  // be one this relay served or was told of. The host is checked because a
+  // site can point its own name at this machine.
+  const { host = '', origin } = request.headers;
+  if (!/^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i.test(host)) return false;
+  return !origin || ALLOW_ORIGIN.has(origin) ||
+      origin.replace(/^https?:\/\//, '') === host;
 }
 
-async function handleFetch(request, reply) {
-  if (!authorized(request)) return reply.writeHead(401).end('token required');
-  const chunks = [];
-  let size = 0;
-  for await (const chunk of request) {
-    size += chunk.length;
-    if (size > MAX_BODY) return reply.writeHead(413).end();
-    chunks.push(chunk);
+function onUpgrade(request, socket, head) {
+  const refuse = (status) =>
+      socket.end(`HTTP/1.1 ${status}\r\nConnection: close\r\n\r\n`);
+  socket.on('error', () => socket.destroy());
+  const key = request.headers['sec-websocket-key'];
+  if (!/^\/wisp(\/|$)/.test(request.url) || !key ||
+      !/^websocket$/i.test(request.headers.upgrade ?? '')) {
+    return refuse('404 Not Found');
   }
-  // The page cancels a request by hanging up.
-  const cancel = new AbortController();
-  reply.on('close', () => {
-    if (!reply.writableFinished) cancel.abort();
-  });
-  try {
-    const { url, method, headers } = JSON.parse(Buffer.from(
-        String(request.headers['x-manganese-request']), 'base64').toString());
-    const result = await follow(url, method, headers, Buffer.concat(chunks),
-                                cancel.signal);
-    const { rawHeaders } = result.response;
-    const pairs = [];
-    for (let i = 0; i < rawHeaders.length; i += 2) {
-      if (!/^(content-encoding|content-length|transfer-encoding)$/i
-               .test(rawHeaders[i])) {
-        pairs.push([rawHeaders[i], rawHeaders[i + 1]]);
-      }
-    }
-    reply.writeHead(200, {
-      'content-type': 'application/octet-stream',
-      'cache-control': 'no-store',
-      'x-manganese-response': Buffer.from(JSON.stringify({
-        status: result.response.statusCode, url: result.url, headers: pairs,
-      })).toString('base64'),
-    });
-    // A failure anywhere cuts the reply off, so the page sees an error.
-    pipeline(result.response, ...decoders(method, result.response), reply,
-             () => {});
-  } catch (error) {
-    reply.writeHead(502, { 'content-type': 'text/plain' }).end(error.message);
-  }
+  if (!authorized(request)) return refuse('403 Forbidden');
+  const accept = createHash('sha1')
+      .update(`${key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`).digest('base64');
+  socket.write('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n' +
+               `Connection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
+  serveWebSocket(socket, head);
 }
 
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript',
   '.mjs': 'text/javascript', '.css': 'text/css', '.wasm': 'application/wasm',
-  '.ttf': 'font/ttf', '.woff2': 'font/woff2', '.png': 'image/png',
+  '.ttf': 'font/ttf', '.pem': 'application/x-pem-file', '.woff2': 'font/woff2', '.png': 'image/png',
   '.json': 'application/json', '.webmanifest': 'application/manifest+json' };
 
 function handleStatic(request, reply) {
-  let name = decodeURIComponent(new URL(request.url, 'http://x').pathname);
+  // Normalized before anything looks at it: an encoded "../" decodes here.
+  let name = path.posix.normalize(
+      decodeURIComponent(new URL(request.url, 'http://x').pathname));
   if (name === '/') name = '/index.html';
   const base = name.startsWith('/dist/') ? ROOT : path.join(ROOT, 'shell');
-  const file = path.join(base, path.normalize(name));
+  const file = path.join(base, name);
   // A .br beside a file is sent in its place, or alone if there is only that.
   const compressed = `${file}.br`;
   const plain = existsSync(file) && statSync(file).isFile();
@@ -229,10 +382,7 @@ function handleStatic(request, reply) {
 
 const onRequest = (request, reply) => {
   try {
-    const { pathname } = new URL(request.url, 'http://x');
-    if (pathname === '/fetch' && request.method === 'POST') {
-      handleFetch(request, reply).catch(() => reply.destroy());
-    } else if (request.method === 'GET' || request.method === 'HEAD') {
+    if (request.method === 'GET' || request.method === 'HEAD') {
       handleStatic(request, reply);
     } else {
       reply.writeHead(405).end();
@@ -247,8 +397,9 @@ const tls = process.env.TLS_CERT && {
   key: readFileSync(process.env.TLS_KEY),
 };
 const server = tls
-    ? https.createServer({ maxHeaderSize: MAX_HEADERS, ...tls }, onRequest)
-    : http.createServer({ maxHeaderSize: MAX_HEADERS }, onRequest);
+    ? https.createServer(tls, onRequest)
+    : http.createServer(onRequest);
+server.on('upgrade', onUpgrade);
 server.listen(PORT, HOST, () => {
   console.log(`manganese: ${tls ? 'https' : 'http'}://${HOST}:${PORT}/${TOKEN ? `#token=${TOKEN}` : ''}`);
 });

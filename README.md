@@ -15,9 +15,9 @@ With a built or downloaded `dist/`, and Node 22 or later:
     node relay/relay.mjs
 
 and open <http://localhost:8080/>. To start elsewhere, add `#url=` and an
-address. The relay serves the page and makes its network requests, because a web
-page cannot make arbitrary ones itself. Everyone runs their own: **it sees all
-traffic unencrypted, passwords included.**
+address. A web page cannot open connections to other sites, so the relay does,
+and everyone runs their own. The page does its own TLS: the relay sees which
+sites you visit, but not what passes between you and the HTTPS ones.
 
 On an iPad, browsers offer WebGPU only over HTTPS, so give the relay a
 certificate the iPad trusts:
@@ -28,6 +28,32 @@ It prints the address to open, with the token it requires; put your computer's
 name in place of `0.0.0.0`. A tunnel that adds HTTPS, such as `tailscale serve`,
 works too. Without WebGPU the page falls back to drawing on the CPU.
 
+## Using a hosted page
+
+The page is static files, so any host can serve it, GitHub Pages included.
+Whoever opens it brings their own relay and types its address in once.
+
+The relay can be any [Wisp](https://github.com/MercuryWorkshop/wisp-protocol)
+server that speaks version 1. wisp-server-python and wisp-js are tested. A page
+served over HTTPS needs a `wss://` address, so put one behind the reverse proxy
+you already use; `ws://localhost` works only on the same computer, and not in
+every browser. Most Wisp servers let anybody in, so keep the address private.
+
+Or run manganese's own, a single file, in Docker's stock Node image:
+
+    docker run -d --init --name manganese-relay -p 8080:8080 \
+      -v "$PWD/relay/relay.mjs:/app/relay/relay.mjs:ro" \
+      -e HOST=0.0.0.0 -e TOKEN=choose-a-long-secret \
+      node:22-alpine node /app/relay/relay.mjs
+
+Its address is then `wss://your.host/wisp/choose-a-long-secret/`. Without Docker
+or a token, `ALLOW_ORIGIN=https://someone.github.io node relay/relay.mjs` lets a
+page at that origin use `ws://localhost:8080/wisp/`.
+
+`tools/build_site.sh <emsdk dir>` makes the static site in `docs/` from `dist/`.
+To publish it, open the repository's Settings → Pages, choose "Deploy from a
+branch", and pick the branch and its `/docs` folder.
+
 ## How it works
 
 | Part | What it is |
@@ -35,7 +61,8 @@ works too. Without WebGPU the page falls back to drawing on the CPU.
 | `engine/` | The embedder: Blink's renderer with no browser process, compositor or threads, and stand-ins for the services those provide |
 | `patches/` | Changes to Chromium. V8 generates 32-bit ARM code and runs it in its own ARM simulator, compiled to WebAssembly; pages can use WebAssembly too |
 | `shell/` | The page around the engine, and the Worker it runs in |
-| `relay/` | The server each user runs. No dependencies |
+| `relay/` | A Wisp server for each user to run. No dependencies |
+| `tls/` | The page's TLS client: Chromium's BoringSSL and root certificates |
 | `tools/` | Setting up, building, packaging and checking |
 
 Page JavaScript therefore runs at a small fraction of native speed. Tailwind's

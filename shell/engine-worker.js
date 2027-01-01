@@ -5,14 +5,17 @@
 // Runs the engine. One thread: the engine never blocks, so this Worker's own
 // event loop drives it and presents its frames.
 
-import createEngine from '/dist/manganese.mjs';
+import createEngine from './dist/manganese.mjs';
+import createTls from './dist/tls.mjs';
+import { HttpClient } from './http.js';
 
 Error.stackTraceLimit = 40;  // The engine's calls nest deeply.
 
 let engine;
 let context;  // GPUCanvasContext, or 2D where there is no GPU.
 let gpuQueue;
-let token = '';
+let http;  // HttpClient
+let packed = false;  // The engine and fonts are stored as .gz files.
 const inFlight = new Map();
 let size = { width: 0, height: 0 };
 let started = false;  // The engine takes no calls before manganese_start.
@@ -40,6 +43,29 @@ function withBytes(bytes, use) {
   }
 }
 
+// One of this page's own large files.
+async function load(path, type) {
+  const url = new URL(packed ? `${path}.gz` : path, import.meta.url);
+  const reply = await fetch(url);
+  if (!reply.ok) throw new Error(`${url.pathname}: ${reply.status}`);
+  if (!packed) return reply;
+  return new Response(reply.body.pipeThrough(new DecompressionStream('gzip')),
+                      { headers: { 'content-type': type } });
+}
+
+async function openHttp(relay) {
+  const [tls, roots] = await Promise.all([
+    createTls(), fetch(new URL('./dist/roots.pem', import.meta.url))]);
+  const pem = new Uint8Array(await roots.arrayBuffer());
+  const address = tls._malloc(pem.length);
+  tls.HEAPU8.set(pem, address);
+  if (!tls._tls_add_roots(address, pem.length)) {
+    throw new Error('dist/roots.pem holds no certificates');
+  }
+  tls._free(address);
+  return new HttpClient(relay, tls);
+}
+
 function answer(id, status, url, headers, body) {
   withString(url, (u) => withString(headers, (h) => withBytes(body, (b) =>
       engine._manganese_response(id, status, u, h, b, body.length))));
@@ -56,22 +82,10 @@ const host = {
       return [line.slice(0, colon), line.slice(colon + 1).trim()];
     });
     try {
-      const reply = await fetch('/fetch', {
-        method: 'POST',
-        headers: {
-          'x-manganese-request': btoa(unescape(encodeURIComponent(
-              JSON.stringify({ url, method, headers: pairs })))),
-          'x-manganese-token': token,
-        },
-        body,
-        signal: controller.signal,
-      });
-      if (!reply.ok) throw new Error(`relay: ${reply.status} ${await reply.text()}`);
-      const meta = JSON.parse(decodeURIComponent(escape(atob(
-          reply.headers.get('x-manganese-response')))));
-      const bytes = new Uint8Array(await reply.arrayBuffer());
-      response = [meta.status, meta.url,
-                  meta.headers.map(([n, v]) => `${n}: ${v}`).join('\n'), bytes];
+      const reply = await http.fetch(url, method, pairs, body, controller.signal);
+      response = [reply.status, reply.url,
+                  reply.headers.map(([n, v]) => `${n}: ${v}`).join('\n'),
+                  reply.body];
     } catch (error) {
       if (!inFlight.has(id)) return;  // Cancelled.
       postMessage({ type: 'console', level: 3, text: `${url}: ${error.message}` });
@@ -172,22 +186,32 @@ function tick() {
 }
 
 const commands = {
-  async start({ canvas, width, height, scale, fonts, relayToken, siteStorage }) {
-    token = relayToken;
+  async start({ canvas, width, height, scale, fonts, relay, siteStorage, ...site }) {
+    ({ packed } = site);
     storage = siteStorage;
     size = { width, height };
+    const opening = openHttp(relay);
     const device = await openGpu(canvas);
     context ??= canvas.getContext('2d', { alpha: false });
     engine = await createEngine({
       host,
       preinitializedWebGPUDevice: device,
+      instantiateWasm(imports, done) {
+        load('./dist/manganese.wasm', 'application/wasm')
+            .then((reply) => WebAssembly.instantiateStreaming(reply, imports))
+            .then(({ instance, module }) => done(instance, module))
+            .catch((error) => postMessage({
+              type: 'crash', text: `The engine did not load: ${error.message}` }));
+        return {};
+      },
       print: (text) => host.console(1, text),
       printErr: (text) => host.console(2, text),
     });
     for (const url of fonts) {
-      const bytes = new Uint8Array(await (await fetch(url)).arrayBuffer());
+      const bytes = new Uint8Array(await (await load(url, 'font/ttf')).arrayBuffer());
       withBytes(bytes, (p) => engine._manganese_add_font(p, bytes.length));
     }
+    http = await opening;
     engine._manganese_start(width, height, scale);
     started = true;
     if (earlyResize) commands.resize(earlyResize);

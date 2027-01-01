@@ -38,3 +38,13 @@ fetch NotoSansSC.ttf a3041811a78c361b1de50f953c805e0244951c21c5bd412f7232ef0d899
   "$GF/notosanssc/NotoSansSC%5Bwght%5D.ttf"
 fetch NotoColorEmoji.ttf b8e25ea68db82f9e4d0aee921f4420be2be39887bd5c893a2ad98710531f9d0c \
   "$EMOJI/2D/fonts/Noto-COLRv1.ttf"
+
+# Their license, which goes wherever they do. Tinos has no copy of its own, only
+# the same license and a copyright line in the font.
+license() { curl -fsSL --retry 5 "$GF/$1/OFL.txt"; }
+{
+  for family in arimo cousine notosanssc notocoloremoji; do
+    echo "== $family"; license $family; echo
+  done
+  echo "== tinos"; license arimo | sed 's/Arimo/Tinos/; s/arimo/tinos/'
+} > "$DIR/OFL.txt"

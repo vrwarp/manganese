@@ -1,0 +1,299 @@
+// Copyright 2026 The Manganese Authors
+// Use of this source code is governed by a BSD-style license that can be
+// found in the LICENSE file.
+
+import { Wisp } from './wisp.js';
+
+const $ = (id) => document.getElementById(id);
+const canvas = $('page');
+const keys = $('keys');
+const parameters = new URLSearchParams(location.hash.slice(1));
+const START = parameters.get('url') ?? 'https://vibe-grimoire.vrwarp.com/';
+// Laid out in CSS pixels, drawn at this multiple of them.
+const scale = Number(parameters.get('scale') ?? devicePixelRatio);
+
+// The address of the Wisp relay that opens connections for the engine. The one
+// that served this page is it, except for a static copy of the page, which
+// tools/build_site.sh makes: then each user names their own.
+const isStatic = document.documentElement.dataset.site === 'static';
+const RELAY = 'manganese:relay';
+
+async function relayProblem(url) {
+  const wisp = new Wisp(url);
+  try {
+    await wisp.ready();
+    return '';
+  } catch {
+    return 'No Wisp relay answered at that address.';
+  } finally {
+    wisp.close();
+  }
+}
+
+function askForRelay(known) {
+  const form = $('relay');
+  $('relay-origin').textContent = location.origin;
+  $('relay-url').value = known ?? 'ws://localhost:8080/wisp/';
+  form.hidden = false;
+  return new Promise((resolve) => {
+    form.onsubmit = async (event) => {
+      event.preventDefault();
+      $('relay-problem').textContent = 'Connecting…';
+      let url = $('relay-url').value.trim().replace(/^http/i, 'ws');
+      if (!/^wss?:/i.test(url)) url = `wss://${url}`;
+      url = url.replace(/\/?$/, '/');  // Wisp addresses end in one.
+      const problem = await relayProblem(url);
+      $('relay-problem').textContent = problem;
+      if (problem) return;
+      localStorage.setItem(RELAY, url);
+      form.hidden = true;
+      resolve(url);
+    };
+  });
+}
+
+async function findRelay() {
+  if (!isStatic) {
+    const token = parameters.get('token');
+    return new URL(token ? `wisp/${token}/` : 'wisp/', location.href).href
+        .replace(/^http/, 'ws');
+  }
+  const known = localStorage.getItem(RELAY);
+  $('relay-change').hidden = false;
+  $('relay-change').onclick = async () => {
+    if (!$('relay').hidden) return;
+    await askForRelay(known);
+    location.reload();  // The engine keeps the relay it started with.
+  };
+  if (known && !await relayProblem(known)) return known;
+  return askForRelay(known);
+}
+
+// Sites' localStorage is kept in this page's own, under this prefix.
+const STORAGE = 'site:';
+
+const history = [];
+let position = -1;
+let moving = false;
+let ready = false;
+let first = START;  // What to load once the engine is ready.
+
+const worker = new Worker('engine-worker.js', { type: 'module' });
+const send = (type, values = {}) => worker.postMessage({ type, ...values });
+const status = (text) => { $('status').textContent = text; };
+
+function viewSize() {
+  const box = $('view').getBoundingClientRect();
+  return { width: Math.max(1, Math.round(box.width * scale)),
+           height: Math.max(1, Math.round(box.height * scale)), scale };
+}
+
+function navigate(url) {
+  // A colon before a digit is a port, not a scheme.
+  if (!/^[a-z][a-z0-9+.-]*:(?!\d)/i.test(url)) url = `https://${url}`;
+  status('Loading…');
+  if (ready) send('navigate', { url });
+  else first = url;
+}
+
+function step(by) {
+  if (history[position + by] === undefined) return;
+  position += by;
+  moving = true;
+  navigate(history[position]);
+}
+
+// The engine's file chooser, as one of this page's. The click that asked for it
+// reached the engine in a message, so its user activation may have expired, and
+// WebKit does not carry it that far at all: then a button here opens it.
+let endChoice = null;  // Cancels the choice in progress.
+
+function chooseFiles({ id, accept, multiple }) {
+  endChoice?.();
+  const input = document.createElement('input');
+  input.type = 'file';
+  input.accept = accept;
+  input.multiple = multiple;
+  input.hidden = true;
+  document.body.append(input);
+  let done = false;
+  const finish = async (chosen) => {
+    if (done) return;
+    done = true;
+    endChoice = null;
+    input.remove();
+    $('chooser').hidden = true;
+    const files = [];
+    for (const file of chosen) {
+      try {
+        files.push({ name: file.name, type: file.type,
+                     lastModified: file.lastModified,
+                     bytes: await file.arrayBuffer() });
+      } catch (error) {
+        console.warn(`${file.name} was not read: ${error.message}`);
+      }
+    }
+    worker.postMessage({ type: 'filesChosen', id, files },
+                       files.map((file) => file.bytes));
+  };
+  endChoice = () => finish([]);
+  input.addEventListener('change', () => finish([...input.files]));
+  input.addEventListener('cancel', () => finish([]));
+  $('choose').textContent = multiple ? 'Choose files…' : 'Choose file…';
+  $('choose').onclick = () => {
+    $('chooser').hidden = true;
+    input.click();
+  };
+  $('choose-cancel').onclick = () => finish([]);
+  const webKit = navigator.vendor === 'Apple Computer, Inc.';
+  if (!webKit && navigator.userActivation?.isActive) input.click();
+  else $('chooser').hidden = false;
+}
+
+const handlers = {
+  ready() {
+    ready = true;
+    navigate(first);
+  },
+  committed({ url }) {
+    if (moving) {
+      moving = false;
+      history[position] = url;  // It may have redirected.
+    } else if (url !== history[position]) {
+      history.splice(++position, Infinity, url);
+    }
+    $('address').value = url;
+    $('back').disabled = position <= 0;
+    $('forward').disabled = position >= history.length - 1;
+  },
+  storage({ origin, json }) {
+    try {
+      localStorage.setItem(STORAGE + origin, json);
+    } catch (error) {
+      console.warn(`${origin} was not saved: ${error.message}`);
+    }
+  },
+  title({ title }) { document.title = title || 'manganese'; },
+  chooseFiles,
+  frame({ time }) { status(`${Math.round(time)} ms`); },
+  console({ level, text }) {
+    (level >= 3 ? console.error : level === 2 ? console.warn : console.log)(text);
+  },
+  crash({ text }) { status('Crashed'); console.error(text); },
+};
+worker.onmessage = ({ data }) => handlers[data.type]?.(data);
+worker.onerror = (event) =>
+    handlers.crash({ text: event.message || 'engine worker failed to load' });
+
+$('go').addEventListener('submit', (event) => {
+  event.preventDefault();
+  $('address').blur();
+  navigate($('address').value.trim());
+});
+$('back').onclick = () => step(-1);
+$('forward').onclick = () => step(1);
+$('reload').onclick = () => { moving = true; navigate(history[position] ?? START); };
+
+// WebInputEvent::Modifiers.
+const modifiers = (e) => (e.shiftKey ? 1 : 0) | (e.ctrlKey ? 2 : 0) |
+    (e.altKey ? 4 : 0) | (e.metaKey ? 8 : 0) |
+    (e.buttons & 1 ? 1 << 6 : 0);
+const point = (e) => {
+  const box = canvas.getBoundingClientRect();
+  return { x: (e.clientX - box.left) * scale, y: (e.clientY - box.top) * scale };
+};
+
+// A finger scrolls; if it did not move, it was a click.
+let touch = null;
+let clicks = { time: 0, count: 0, x: 0, y: 0 };
+function clickCount(p) {
+  const now = performance.now();
+  const near = Math.hypot(p.x - clicks.x, p.y - clicks.y) < 8 * scale;
+  clicks = { time: now, x: p.x, y: p.y,
+             count: near && now - clicks.time < 400 ? clicks.count + 1 : 1 };
+  return clicks.count;
+}
+canvas.addEventListener('pointerdown', (e) => {
+  canvas.setPointerCapture(e.pointerId);
+  const p = point(e);
+  if (e.pointerType === 'touch') {
+    touch = { id: e.pointerId, ...p, startX: p.x, startY: p.y, moved: false };
+  } else {
+    send('mouse', { kind: 0, ...p, button: e.button, clicks: clickCount(p), modifiers: modifiers(e) });
+  }
+});
+canvas.addEventListener('pointermove', (e) => {
+  const p = point(e);
+  if (e.pointerType !== 'touch') {
+    send('mouse', { kind: 2, ...p, button: e.buttons & 1 ? 0 : -1, clicks: 0, modifiers: modifiers(e) });
+  } else if (touch?.id === e.pointerId) {
+    touch.moved ||= Math.hypot(p.x - touch.startX, p.y - touch.startY) > 8 * scale;
+    if (touch.moved) {
+      send('wheel', { x: touch.startX, y: touch.startY, dx: touch.x - p.x, dy: touch.y - p.y, modifiers: 0 });
+      touch.x = p.x;
+      touch.y = p.y;
+    }
+  }
+});
+canvas.addEventListener('pointerup', (e) => {
+  const p = point(e);
+  if (e.pointerType === 'touch') {
+    if (touch && !touch.moved) {
+      const count = clickCount(p);
+      send('mouse', { kind: 2, ...p, button: -1, clicks: 0, modifiers: 0 });
+      send('mouse', { kind: 0, ...p, button: 0, clicks: count, modifiers: 1 << 6 });
+      send('mouse', { kind: 1, ...p, button: 0, clicks: count, modifiers: 0 });
+    }
+    touch = null;
+  } else {
+    send('mouse', { kind: 1, ...p, button: e.button, clicks: clicks.count, modifiers: modifiers(e) });
+  }
+  keys.focus({ preventScroll: true });
+});
+canvas.addEventListener('wheel', (e) => {
+  e.preventDefault();
+  const unit = e.deltaMode === 1 ? 40 : 1;
+  send('wheel', { ...point(e), dx: e.deltaX * unit * scale, dy: e.deltaY * unit * scale, modifiers: modifiers(e) });
+}, { passive: false });
+canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+
+keys.addEventListener('keydown', (e) => {
+  if (e.isComposing || e.metaKey) return;
+  const common = { key: e.key, code: e.code, keyCode: e.keyCode, modifiers: modifiers(e) };
+  send('key', { kind: 0, ...common, text: '' });
+  const text = e.key === 'Enter' ? '\r' : e.key.length === 1 && !e.ctrlKey ? e.key : '';
+  if (text) send('key', { kind: 1, ...common, text });
+  if (e.key !== 'Unidentified') e.preventDefault();
+});
+keys.addEventListener('keyup', (e) => {
+  send('key', { kind: 2, key: e.key, code: e.code, keyCode: e.keyCode, modifiers: modifiers(e), text: '' });
+});
+// Software keyboards and input methods report text, not keys.
+function sendText() {
+  for (const character of keys.value) {
+    send('key', { kind: 1, key: character, code: '', keyCode: 0, modifiers: 0, text: character });
+  }
+  keys.value = '';
+}
+keys.addEventListener('input', (e) => { if (!e.isComposing) sendText(); });
+// Not every browser sends an input event after composing ends.
+keys.addEventListener('compositionend', sendText);
+
+new ResizeObserver(() => send('resize', viewSize())).observe($('view'));
+
+const siteStorage = Object.fromEntries(Object.entries(localStorage)
+    .filter(([key]) => key.startsWith(STORAGE))
+    .map(([key, value]) => [key.slice(STORAGE.length), value]));
+
+const relay = await findRelay();
+const { width, height } = viewSize();
+canvas.width = width;
+canvas.height = height;
+const offscreen = canvas.transferControlToOffscreen();
+worker.postMessage({
+  type: 'start', canvas: offscreen, siteStorage, width, height, scale,
+  relay, packed: isStatic,
+  fonts: ['./dist/fonts/Arimo.ttf', './dist/fonts/Arimo-Italic.ttf',
+          './dist/fonts/Tinos.ttf', './dist/fonts/Cousine.ttf',
+          './dist/fonts/NotoSansSC.ttf', './dist/fonts/NotoColorEmoji.ttf'],
+}, [offscreen]);
