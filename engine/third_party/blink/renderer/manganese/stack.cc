@@ -1,0 +1,56 @@
+// Copyright 2027 The Manganese Authors
+// Use of this source code is governed by a BSD-style license that can be
+// found in the LICENSE file.
+
+#include "third_party/blink/renderer/manganese/stack.h"
+
+#include <emscripten/em_js.h>
+#include <emscripten/emscripten.h>
+
+#include <limits>
+#include <utility>
+
+#include "v8/include/manganese-stack.h"
+
+// The host puts another in its place, which suspends the caller and has
+// manganese_run_on_stack() called from an empty stack. It is called only while
+// the host has allowed that, with manganese_set_stack_limit().
+EM_JS(void, manganese_js_fresh_stack, (void (*run)(void*), void* data), {
+  Module["_manganese_run_on_stack"](run, data);
+});
+
+extern "C" {
+
+int manganese_stack_level = 0;
+int manganese_stack_limit = std::numeric_limits<int>::max();
+
+void manganese_on_fresh_stack(void (*run)(void*), void* data) {
+  const int level = std::exchange(manganese_stack_level, 0);
+  manganese_js_fresh_stack(run, data);
+  manganese_stack_level = level;
+}
+
+EMSCRIPTEN_KEEPALIVE void manganese_run_on_stack(void (*run)(void*),
+                                                 void* data) {
+  run(data);
+}
+
+// How many calls may nest before the rest goes to an empty stack. Zero for no
+// limit, which is for calls that the host cannot suspend.
+EMSCRIPTEN_KEEPALIVE void manganese_set_stack_limit(int limit) {
+  manganese_stack_limit = limit ? limit : std::numeric_limits<int>::max();
+}
+
+}  // extern "C"
+
+namespace manganese {
+
+StayOnStack::StayOnStack()
+    : limit_(std::exchange(manganese_stack_limit,
+                           std::numeric_limits<int>::max())) {}
+
+StayOnStack::~StayOnStack() {
+  manganese_stack_limit = limit_;
+}
+
+}  // namespace manganese

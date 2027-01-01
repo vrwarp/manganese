@@ -1547,6 +1547,119 @@ index 3279815..80fc33a 100644
  
  if (is_android) {
    java_cpp_enum("cc_android_java_enums_srcjar") {
+diff --git a/cc/trees/layer_tree_frame_sink.cc b/cc/trees/layer_tree_frame_sink.cc
+index 3ef06da..0e4d6e0 100644
+--- a/cc/trees/layer_tree_frame_sink.cc
++++ b/cc/trees/layer_tree_frame_sink.cc
+@@ -15,6 +15,7 @@
+ #include "base/task/single_thread_task_runner.h"
+ #include "base/trace_event/trace_event.h"
+ #include "cc/trees/layer_context.h"
++#include "cc/raster/raster_buffer_provider.h"
+ #include "cc/trees/layer_tree_frame_sink_client.h"
+ #include "components/viz/common/features.h"
+ #include "components/viz/common/gpu/context_lost_observer.h"
+@@ -168,6 +169,11 @@ std::unique_ptr<LayerContext> LayerTreeFrameSink::CreateLayerContext(
+   return nullptr;
+ }
+ 
++std::unique_ptr<RasterBufferProvider>
++LayerTreeFrameSink::CreateRasterBufferProvider() {
++  return nullptr;
++}
++
+ void LayerTreeFrameSink::OnContextLost() {
+   DCHECK(client_);
+   DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
+diff --git a/cc/trees/layer_tree_frame_sink.h b/cc/trees/layer_tree_frame_sink.h
+index 99ae0e4..ff2d633 100644
+--- a/cc/trees/layer_tree_frame_sink.h
++++ b/cc/trees/layer_tree_frame_sink.h
+@@ -36,6 +36,7 @@ namespace cc {
+ 
+ class LayerContext;
+ class LayerTreeFrameSinkClient;
++class RasterBufferProvider;
+ class LayerTreeHostImpl;
+ 
+ // An interface for submitting CompositorFrames to a display compositor
+@@ -142,6 +143,10 @@ class CC_EXPORT LayerTreeFrameSink : public viz::ContextLostObserver,
+   virtual std::unique_ptr<LayerContext> CreateLayerContext(
+       LayerTreeHostImpl& host_impl);
+ 
++  // A sink whose resources are its own kind also draws tiles into them. Null,
++  // for the usual providers, if they are not.
++  virtual std::unique_ptr<RasterBufferProvider> CreateRasterBufferProvider();
++
+   class ContextLostForwarder;
+ 
+   // viz::ContextLostObserver:
+diff --git a/cc/trees/layer_tree_host_impl.cc b/cc/trees/layer_tree_host_impl.cc
+index 7ca3816..4d177e9 100644
+--- a/cc/trees/layer_tree_host_impl.cc
++++ b/cc/trees/layer_tree_host_impl.cc
+@@ -4326,6 +4326,11 @@ std::unique_ptr<RasterBufferProvider>
+ LayerTreeHostImpl::CreateRasterBufferProvider() {
+   DCHECK(!settings_.trees_in_viz_in_viz_process);
+   DCHECK(GetTaskRunner());
++  if (std::unique_ptr<RasterBufferProvider> own =
++          layer_tree_frame_sink_->CreateRasterBufferProvider()) {
++    return own;
++  }
++
+   viz::RasterContextProvider* compositor_context_provider =
+       layer_tree_frame_sink_->context_provider();
+ 
+@@ -5596,6 +5601,13 @@ void LayerTreeHostImpl::CreateUIResource(UIResourceId uid,
+     upload_size = gfx::ScaleToCeiledSize(source_size, scale, scale);
+   }
+ 
++#if defined(__EMSCRIPTEN__)
++  // There is no context provider and no memory to share, but
++  // ManganeseSharedImageInterface takes pixels.
++  const bool uploads_pixels = true;
++#else
++  const bool uploads_pixels = !!layer_tree_frame_sink_->context_provider();
++#endif
+   scoped_refptr<gpu::ClientSharedImage> client_shared_image;
+   gpu::SharedImageUsageSet shared_image_usage =
+       gpu::SHARED_IMAGE_USAGE_DISPLAY_READ;
+@@ -5603,7 +5615,7 @@ void LayerTreeHostImpl::CreateUIResource(UIResourceId uid,
+   // UIResource will be copied into it.
+   std::unique_ptr<gpu::ClientSharedImage::ScopedMapping> shared_mapping;
+ 
+-  if (layer_tree_frame_sink_->context_provider()) {
++  if (uploads_pixels) {
+     const auto& shared_image_caps =
+         layer_tree_frame_sink_->shared_image_interface()->GetCapabilities();
+     const bool overlay_candidate =
+@@ -5632,7 +5644,7 @@ void LayerTreeHostImpl::CreateUIResource(UIResourceId uid,
+   if (!scaled) {
+     // If not scaled, we can copy the pixels 1:1 from the source bitmap to our
+     // destination backing of a texture or shared bitmap.
+-    if (layer_tree_frame_sink_->context_provider()) {
++    if (uploads_pixels) {
+       auto sii = layer_tree_frame_sink_->shared_image_interface();
+       client_shared_image = sii->CreateSharedImage(
+           {format, upload_size, color_space, shared_image_usage,
+@@ -5675,7 +5687,7 @@ void LayerTreeHostImpl::CreateUIResource(UIResourceId uid,
+     // then upload from there into a texture. For software compositing, we scale
+     // directly into the shared memory backing.
+     sk_sp<SkSurface> scaled_surface;
+-    if (layer_tree_frame_sink_->context_provider()) {
++    if (uploads_pixels) {
+       scaled_surface = SkSurfaces::Raster(SkImageInfo::MakeN32Premul(
+           upload_size.width(), upload_size.height()));
+       CHECK(scaled_surface);  // This would fail in OOM situations.
+@@ -5696,7 +5708,7 @@ void LayerTreeHostImpl::CreateUIResource(UIResourceId uid,
+     scaled_canvas->clear(SK_ColorTRANSPARENT);
+     scaled_canvas->drawImage(source_bitmap.asImage(), 0, 0);
+ 
+-    if (layer_tree_frame_sink_->context_provider()) {
++    if (uploads_pixels) {
+       SkPixmap pixmap;
+       scaled_surface->peekPixels(&pixmap);
+       auto sii = layer_tree_frame_sink_->shared_image_interface();
 diff --git a/components/crash/core/common/BUILD.gn b/components/crash/core/common/BUILD.gn
 index 9f9da75..8d19d06 100644
 --- a/components/crash/core/common/BUILD.gn
@@ -1740,6 +1853,26 @@ index 3cbfae8..b61c585 100644
  namespace wgpu::dawn::wire::client {
  class Device;
  class Texture;
+diff --git a/gpu/command_buffer/client/shared_image_interface.h b/gpu/command_buffer/client/shared_image_interface.h
+index 119f10c..5f3f2c2 100644
+--- a/gpu/command_buffer/client/shared_image_interface.h
++++ b/gpu/command_buffer/client/shared_image_interface.h
+@@ -60,6 +60,7 @@ struct SharedImageCapabilities;
+ class SharedImageInterfaceHolder;
+ class SharedImageInterfaceInProcessBase;
+ class TestSharedImageInterface;
++class ManganeseSharedImageInterface;
+ 
+ // An interface to create shared images and swap chains that can be imported
+ // into other APIs. This interface is thread-safe and (essentially) stateless.
+@@ -397,6 +398,7 @@ class GPU_COMMAND_BUFFER_CLIENT_EXPORT SharedImageInterface
+   friend class ClientSharedImageInterface;
+   friend class SharedImageInterfaceInProcessBase;
+   friend class TestSharedImageInterface;
++  friend class ManganeseSharedImageInterface;
+   friend class media::MockSharedImageInterface;
+ 
+   // Make the constructor private to ensure that any new subclassing of this
 diff --git a/gpu/command_buffer/service/shared_image/dawn_copy_strategy.h b/gpu/command_buffer/service/shared_image/dawn_copy_strategy.h
 index 6862d5e..a5b5395 100644
 --- a/gpu/command_buffer/service/shared_image/dawn_copy_strategy.h
@@ -1767,6 +1900,22 @@ index 42b433d..4007d2a 100644
  #elif BUILDFLAG(IS_OZONE)
    return OzoneImageBackingFactory::CreateGpuMemoryBufferHandle(
        shared_image_manager_->vulkan_context_provider(), size, format, usage);
+diff --git a/gpu/config/BUILD.gn b/gpu/config/BUILD.gn
+index 09bedb0..505adf7 100644
+--- a/gpu/config/BUILD.gn
++++ b/gpu/config/BUILD.gn
+@@ -167,6 +167,11 @@ component("config") {
+     deps += [ "//gpu/ipc/common:vulkan_interface" ]
+   }
+ 
++  if (is_wasm) {
++    # webgpu_blocklist_impl.cc includes what this generates.
++    deps += [ "//third_party/dawn/include/dawn:cpp_headers_gen" ]
++  }
++
+   if (use_dawn || skia_use_dawn) {
+     public_deps += [ "//third_party/dawn/include/dawn:headers" ]
+ 
 diff --git a/gpu/config/gpu_test_config.cc b/gpu/config/gpu_test_config.cc
 index 5156741..e754520 100644
 --- a/gpu/config/gpu_test_config.cc
@@ -5297,11 +5446,90 @@ index 0000000..ab25ebf
 +}  // namespace blink
 +
 +#endif  // THIRD_PARTY_BLINK_RENDERER_PLATFORM_HEAP_WASM_HEAP_PLATFORM_H_
+diff --git b/third_party/blink/renderer/platform/widget/manganese_compositor_hooks.h b/third_party/blink/renderer/platform/widget/manganese_compositor_hooks.h
+new file mode 100644
+index 0000000..c435488
+--- /dev/null
++++ b/third_party/blink/renderer/platform/widget/manganese_compositor_hooks.h
+@@ -0,0 +1,32 @@
++// Copyright 2027 The Manganese Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef THIRD_PARTY_BLINK_RENDERER_PLATFORM_WIDGET_MANGANESE_COMPOSITOR_HOOKS_H_
++#define THIRD_PARTY_BLINK_RENDERER_PLATFORM_WIDGET_MANGANESE_COMPOSITOR_HOOKS_H_
++
++#include <memory>
++
++#include "base/functional/callback.h"
++#include "base/memory/raw_ptr.h"
++#include "third_party/blink/renderer/platform/platform_export.h"
++
++namespace cc {
++class LayerTreeFrameSink;
++class TaskGraphRunner;
++}  // namespace cc
++
++namespace blink {
++
++// What the embedder, which has no GPU process, gives the compositor instead.
++struct ManganeseCompositorHooks {
++  base::RepeatingCallback<std::unique_ptr<cc::LayerTreeFrameSink>()>
++      make_frame_sink;
++  raw_ptr<cc::TaskGraphRunner> task_graph_runner = nullptr;
++};
++
++PLATFORM_EXPORT ManganeseCompositorHooks& GetManganeseCompositorHooks();
++
++}  // namespace blink
++
++#endif  // THIRD_PARTY_BLINK_RENDERER_PLATFORM_WIDGET_MANGANESE_COMPOSITOR_HOOKS_H_
 diff --git a/third_party/blink/renderer/platform/widget/widget_base.cc b/third_party/blink/renderer/platform/widget/widget_base.cc
-index e35a983..ba94e7d 100644
+index e35a983..24b2a81 100644
 --- a/third_party/blink/renderer/platform/widget/widget_base.cc
 +++ b/third_party/blink/renderer/platform/widget/widget_base.cc
-@@ -423,9 +423,11 @@ scheduler::WidgetScheduler* WidgetBase::WidgetScheduler() {
+@@ -6,6 +6,7 @@
+ 
+ #include <algorithm>
+ 
++#include "base/no_destructor.h"
+ #include "base/check.h"
+ #include "base/command_line.h"
+ #include "base/debug/dump_without_crashing.h"
+@@ -56,6 +57,7 @@
+ #include "third_party/blink/renderer/platform/widget/compositing/render_frame_metadata_observer_impl.h"
+ #include "third_party/blink/renderer/platform/widget/compositing/widget_compositor.h"
+ #include "third_party/blink/renderer/platform/widget/frame_widget.h"
++#include "third_party/blink/renderer/platform/widget/manganese_compositor_hooks.h"
+ #include "third_party/blink/renderer/platform/widget/input/ime_event_guard.h"
+ #include "third_party/blink/renderer/platform/widget/input/main_thread_event_queue.h"
+ #include "third_party/blink/renderer/platform/widget/input/widget_input_handler_manager.h"
+@@ -197,6 +199,11 @@ void WidgetBase::SetInitialFrameSink(
+       std::move(initial_viz_rir_client);
+ }
+ 
++ManganeseCompositorHooks& GetManganeseCompositorHooks() {
++  static base::NoDestructor<ManganeseCompositorHooks> hooks;
++  return *hooks;
++}
++
+ void WidgetBase::InitializeCompositing(
+     PageScheduler& page_scheduler,
+     const display::ScreenInfos& screen_infos,
+@@ -241,8 +248,10 @@ void WidgetBase::InitializeCompositing(
+         compositing_thread_scheduler
+             ? compositing_thread_scheduler->DefaultTaskRunner()
+             : nullptr,
+-        cc::CategorizedWorkerPool::GetOrCreate(
+-            &BlinkCategorizedWorkerPoolDelegate::Get()));
++        GetManganeseCompositorHooks().task_graph_runner
++            ? GetManganeseCompositorHooks().task_graph_runner.get()
++            : cc::CategorizedWorkerPool::GetOrCreate(
++                  &BlinkCategorizedWorkerPoolDelegate::Get()));
+   }
+ 
+   screen_infos_ = screen_infos;
+@@ -423,9 +432,11 @@ scheduler::WidgetScheduler* WidgetBase::WidgetScheduler() {
  void WidgetBase::ForceRedraw(
      mojom::blink::Widget::ForceRedrawCallback callback) {
    TRACE_EVENT0("renderer", "WidgetBase::ForceRedraw");
@@ -5315,7 +5543,7 @@ index e35a983..ba94e7d 100644
  
    // ScheduleAnimationForWebTests() which is implemented by
    // WebTestWebFrameWidgetImpl, providing the additional control over the
-@@ -558,10 +560,12 @@ void WidgetBase::UpdateVisualProperties(
+@@ -558,10 +569,12 @@ void WidgetBase::UpdateVisualProperties(
    Platform::Current()->SetRenderingColorSpace(
        screen_info.display_color_spaces.GetScreenInfoColorSpace());
  
@@ -5330,7 +5558,7 @@ index e35a983..ba94e7d 100644
        gfx::ScaleToCeiledSize(visual_properties.visible_viewport_size_device_px,
                               screen_info.device_scale_factor));
  
-@@ -611,7 +615,8 @@ void WidgetBase::WasShown(
+@@ -611,7 +624,8 @@ void WidgetBase::WasShown(
      // Requests with saved frames should be sent to the DelegatedFrameHost.
      CHECK(!record_tab_switch_time_request
                 ->AllEventsAreTabSwitchesWithSavedFrame());
@@ -5340,7 +5568,7 @@ index e35a983..ba94e7d 100644
          tab_switch_time_recorder_.TabWasShown(*record_tab_switch_time_request));
    }
  
-@@ -631,7 +636,8 @@ void WidgetBase::RequestSuccessfulPresentationTimeForNextFrame(
+@@ -631,7 +645,8 @@ void WidgetBase::RequestSuccessfulPresentationTimeForNextFrame(
  
    // Tab was shown while widget was already painting, eg. due to being
    // captured.
@@ -5350,7 +5578,19 @@ index e35a983..ba94e7d 100644
        tab_switch_time_recorder_.TabWasShown(visible_time_request));
  }
  
-@@ -1385,7 +1391,8 @@ void WidgetBase::UpdateTextInputStateInternal(bool show_virtual_keyboard,
+@@ -723,6 +738,11 @@ void WidgetBase::RequestNewLayerTreeFrameSink(
+     std::move(callback).Run(std::move(sink), nullptr);
+     return;
+   }
++  if (GetManganeseCompositorHooks().make_frame_sink) {
++    std::move(callback).Run(GetManganeseCompositorHooks().make_frame_sink.Run(),
++                            nullptr);
++    return;
++  }
+ 
+   const bool for_web_tests = WebTestMode();
+   // Misconfigured bots (eg. crbug.com/780757) could run web tests on a
+@@ -1385,7 +1405,8 @@ void WidgetBase::UpdateTextInputStateInternal(bool show_virtual_keyboard,
      // Compositing might not be initialized but input can still be dispatched
      // to non-composited widgets so LayerTreeHost may be null.
      if (layer_tree_view_)
@@ -5360,7 +5600,7 @@ index e35a983..ba94e7d 100644
  #endif
    }
  }
-@@ -1773,7 +1780,8 @@ bool WidgetBase::ShouldHandleImeEvents() {
+@@ -1773,7 +1794,8 @@ bool WidgetBase::ShouldHandleImeEvents() {
  
  void WidgetBase::RequestPresentationAfterScrollAnimationEnd(
      mojom::blink::Widget::ForceRedrawCallback callback) {
@@ -5370,7 +5610,7 @@ index e35a983..ba94e7d 100644
        base::BindOnce(&WidgetBase::ForceRedraw, weak_ptr_factory_.GetWeakPtr(),
                       std::move(callback)));
  }
-@@ -1884,18 +1892,22 @@ void WidgetBase::UpdateSurfaceAndScreenInfo(
+@@ -1884,18 +1906,22 @@ void WidgetBase::UpdateSurfaceAndScreenInfo(
  
    // Note carefully that the DSF specified in |new_screen_info| is not the
    // DSF used by the compositor during device emulation!
@@ -5397,7 +5637,7 @@ index e35a983..ba94e7d 100644
          screen_infos_.current().display_color_spaces);
    }
  
-@@ -1987,7 +1999,7 @@ gfx::Rect WidgetBase::ViewRect() {
+@@ -1987,7 +2013,7 @@ gfx::Rect WidgetBase::ViewRect() {
  }
  
  gfx::Rect WidgetBase::CompositorViewportRect() const {
@@ -5406,7 +5646,7 @@ index e35a983..ba94e7d 100644
  }
  
  LCDTextPreference WidgetBase::ComputeLCDTextPreference() const {
-@@ -2086,7 +2098,8 @@ void WidgetBase::OnDevToolsSessionConnectionChanged(bool attached) {
+@@ -2086,7 +2112,8 @@ void WidgetBase::OnDevToolsSessionConnectionChanged(bool attached) {
  }
  
  void WidgetBase::RequestBeginMainFrameNotExpected(bool requested) {

@@ -16,6 +16,8 @@
 #include "base/no_destructor.h"
 #include "base/task/single_thread_task_runner.h"
 #include "base/time/time.h"
+#include "cc/trees/layer_tree_host.h"
+#include "cc/trees/layer_tree_settings.h"
 #include "components/viz/common/surfaces/frame_sink_id.h"
 #include "third_party/blink/public/common/dom_storage/session_storage_namespace_id.h"
 #include "third_party/blink/public/common/page/color_provider_color_maps.h"
@@ -40,8 +42,12 @@
 #include "third_party/blink/renderer/core/page/page.h"
 #include "third_party/blink/renderer/manganese/blob_store.h"
 #include "third_party/blink/renderer/manganese/browser_interfaces.h"
+#include "third_party/blink/renderer/manganese/compositor.h"
 #include "third_party/blink/renderer/manganese/frame_client.h"
 #include "third_party/blink/renderer/platform/scheduler/public/thread_scheduler.h"
+#include "ui/display/screen_info.h"
+#include "ui/display/screen_infos.h"
+#include "ui/gfx/geometry/rect_conversions.h"
 
 // A message to the host about tabs, as JSON.
 EM_JS_DEPS(manganese_tabs, "$UTF8ToString");
@@ -81,6 +87,15 @@ gfx::Size& ScreenSize() {
   return size;
 }
 float g_screen_scale = 1;
+bool g_composited = false;  // Tabs draw through Chromium's compositor.
+
+display::ScreenInfos ScreenOf(const gfx::Size& size, float scale) {
+  display::ScreenInfo screen;
+  screen.device_scale_factor = scale;
+  screen.rect = gfx::ScaleToEnclosingRect(gfx::Rect(size), 1 / scale);
+  screen.available_rect = screen.rect;
+  return display::ScreenInfos(screen);
+}
 
 viz::FrameSinkId NextFrameSinkId() {
   static uint32_t next = 0;
@@ -139,7 +154,12 @@ void NotifyHost(base::DictValue message) {
 }
 
 // static
-void Tab::Initialize(blink::scheduler::WebThreadScheduler* scheduler) {
+void Tab::Initialize(blink::scheduler::WebThreadScheduler* scheduler,
+                     bool composited) {
+  g_composited = composited;
+  if (composited) {
+    UseCompositor();
+  }
   AgentGroup() = scheduler->CreateWebAgentGroupScheduler();
   blink::SetManganeseHistoryHandler(&OnHistoryRequest);
   blink::SetManganeseWindowHooks(
@@ -208,8 +228,8 @@ Tab::Tab(int id, OpenedBy* by, bool visible)
       by && by->frame ? by->frame->View() : nullptr;
   web_view_ = blink::To<blink::WebViewImpl>(blink::WebView::Create(
       this, /*is_hidden=*/!visible, /*prerender_param=*/nullptr,
-      /*fenced_frame_mode=*/std::nullopt, /*compositing_enabled=*/false,
-      /*widgets_never_composited=*/true, opener,
+      /*fenced_frame_mode=*/std::nullopt, /*compositing_enabled=*/g_composited,
+      /*widgets_never_composited=*/!g_composited, opener,
       mojo::NullAssociatedReceiver(), *AgentGroup(), session_,
       /*page_base_background_color=*/std::nullopt, browsing_context_group_,
       /*color_provider_colors=*/nullptr,
@@ -279,7 +299,15 @@ void Tab::InitializeWidget(blink::WebLocalFrame* frame) {
   blink::WebFrameWidget* frame_widget_impl = frame->InitializeFrameWidget(
       frame_widget_host.Unbind(), std::move(frame_widget_receiver),
       widget_host.Unbind(), std::move(widget_receiver), NextFrameSinkId());
-  frame_widget_impl->InitializeNonCompositing(this);
+  if (g_composited) {
+    const cc::LayerTreeSettings settings =
+        CompositorSettings(ScreenSize(), g_screen_scale);
+    frame_widget_impl->InitializeCompositing(
+        ScreenOf(ScreenSize(), g_screen_scale), &settings, mojo::NullRemote(),
+        mojo::NullReceiver(), mojo::NullReceiver());
+  } else {
+    frame_widget_impl->InitializeNonCompositing(this);
+  }
   frame_widget_remote_ = std::move(frame_widget);
   widget_remote_ = std::move(widget);
 }
@@ -292,6 +320,13 @@ void Tab::Fit() {
   scale_ = g_screen_scale;
   web_view_->SetZoomFactorForDeviceScaleFactor(scale_,
                                                /*text_scale_multiplier=*/1);
+  if (g_composited) {
+    // The compositor draws nothing for a surface without an id.
+    surface_ids_.GenerateId();
+    Widget()->UpdateSurfaceAndScreenInfo(surface_ids_.GetCurrentLocalSurfaceId(),
+                                         gfx::Rect(size_),
+                                         ScreenOf(size_, scale_));
+  }
   Widget()->Resize(size_);
   // What window.outerWidth and screenX answer from: every tab is the window.
   const gfx::Rect rect(static_cast<int>(size_.width() / scale_),
@@ -310,6 +345,10 @@ void Tab::Show() {
   web_view_->GetPage()->GetFocusController().SetActive(true);
   web_view_->GetPage()->GetFocusController().SetFocused(true);
   needs_frame_ = true;
+  // The canvas has another tab's page, which the compositor does not know.
+  if (g_composited && MainFrame()) {
+    Widget()->LayerTreeHost()->SetNeedsCommitWithForcedRedraw();
+  }
 }
 
 void Tab::Hide() {

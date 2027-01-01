@@ -18,6 +18,7 @@
 #include "base/memory/weak_ptr.h"
 #include "base/unguessable_token.h"
 #include "base/values.h"
+#include "components/viz/common/surfaces/parent_local_surface_id_allocator.h"
 #include "mojo/public/cpp/bindings/associated_remote.h"
 #include "services/network/public/mojom/web_sandbox_flags.mojom-shared.h"
 #include "third_party/blink/public/mojom/page/widget.mojom-blink.h"
@@ -66,7 +67,9 @@ class Tab final : public blink::WebViewClient,
                   public blink::WebNonCompositedWidgetClient {
  public:
   // Call once, before any tab is made.
-  static void Initialize(blink::scheduler::WebThreadScheduler* scheduler);
+  // `composited`: they draw through Chromium's compositor (compositor.h).
+  static void Initialize(blink::scheduler::WebThreadScheduler* scheduler,
+                         bool composited);
   static Tab* Find(int id);
   // The tab that `view` is the view of, or null.
   static Tab* Of(const blink::WebView* view);
@@ -151,6 +154,7 @@ class Tab final : public blink::WebViewClient,
   mojo::AssociatedRemote<blink::mojom::blink::Widget> widget_remote_;
   gfx::Size size_;
   float scale_ = 0;
+  viz::ParentLocalSurfaceIdAllocator surface_ids_;
   bool shown_ = false;
   bool needs_frame_ = true;
   bool opened_popup_ = false;

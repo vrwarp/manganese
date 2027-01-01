@@ -11,6 +11,18 @@ const WASM = 'AGFzbQEAAAABDAJgA39/fwF/YAABfwMDAgABBgsCfwFBAAt/AUEACwcJAgFmAAABbg
     'QgEFfyMAQQFqJAAgAEEDbCEDIAEgA3MhBCACIARqIQUgBSADbCEGIAYgBCAFEAAhByADIARq' +
     'IAUgBmpqIAcgAGpqCw4BAX8jACEAQQAkACAACw==';
 
+function recursion() {
+  const { f, n } = new WebAssembly.Instance(new WebAssembly.Module(
+      Uint8Array.from(atob(WASM), (c) => c.charCodeAt(0)))).exports;
+  return () => {
+    try { f(1, 2, 3); } catch {}
+    return n();
+  };
+}
+
+// Levels of calls of a small WebAssembly function that fit from here.
+export const stackDepth = () => recursion()();
+
 // Levels of calls that fit from here: of a small JavaScript function, and of a
 // WebAssembly one, the first time and once it has run often.
 export function measureStack() {
@@ -18,12 +30,7 @@ export function measureStack() {
     let js = 0;
     const down = (a, b) => { ++js; return down(a + 1, b) + b; };
     try { down(1, 2); } catch {}
-    const { f, n } = new WebAssembly.Instance(new WebAssembly.Module(
-        Uint8Array.from(atob(WASM), (c) => c.charCodeAt(0)))).exports;
-    const run = () => {
-      try { f(1, 2, 3); } catch {}
-      return n();
-    };
+    const run = recursion();
     const first = run();
     for (let i = 0; i < 20; ++i) run();
     return `js ${js}, wasm ${first} then ${run()}`;

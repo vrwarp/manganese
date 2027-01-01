@@ -450,7 +450,7 @@ const commands = {
     }
     http = await opening;
     startMedia(engine, mediaTypes, gpuQueue);
-    engine._manganese_start(width, height, scale);
+    engine._manganese_start(width, height, scale, site.compositor ? 1 : 0);
     // Before anything is loaded.
     const jar = await cookies;
     if (jar) withString(jar, (p) => engine._manganese_cookies_load(p));

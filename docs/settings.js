@@ -65,8 +65,8 @@ function segments(element, choices, onchange = () => {}) {
 }
 
 // Nothing changes before Save. `restart` loads the app again.
-export function createSettings({ isStatic, token, scale, setScale, clearCookies,
-                                 restart }) {
+export function createSettings({ isStatic, token, scale, setScale, compositor,
+                                 setCompositor, clearCookies, restart }) {
   const dialog = $('settings');
   // The relay that served this page is the one it uses. A static copy of the
   // page (tools/build_site.sh) has none, so its user picks one.
@@ -94,6 +94,7 @@ export function createSettings({ isStatic, token, scale, setScale, clearCookies,
   function open({ show, problem } = {}) {
     const isPublic = relay?.url === PUBLIC.url;
     resolution.value = scale;
+    $('compositor').checked = compositor;
     $('relay-url').value = isPublic ? '' : relay?.url ?? '';
     $('relay-user').value = relay?.user ?? '';
     $('relay-password').value = relay?.password ?? '';
@@ -143,9 +144,16 @@ export function createSettings({ isStatic, token, scale, setScale, clearCookies,
       scale = resolution.value;
       setScale(scale);
     }
+    const switched = $('compositor').checked !== compositor;
+    if (switched) {
+      compositor = !compositor;
+      setCompositor(compositor);
+    }
     const starting = waiting;
     dialog.close();
-    if (starting) starting(relay);
+    // Before the engine has started too: what starts it has read the setting.
+    if (switched) restart();
+    else if (starting) starting(relay);
     else if (changed) restart();
   };
   // The second tap does it, at once: there is no taking it back.

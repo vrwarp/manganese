@@ -14,6 +14,7 @@
 #include "base/containers/span.h"
 #include "base/no_destructor.h"
 #include "base/run_loop.h"
+#include "cc/paint/paint_recorder.h"
 #include "cc/paint/skia_paint_canvas.h"
 #include "third_party/blink/public/common/input/web_coalesced_input_event.h"
 #include "third_party/blink/public/common/input/web_keyboard_event.h"
@@ -41,12 +42,14 @@
 #include "third_party/blink/renderer/core/page/page_animator.h"
 #include "third_party/blink/renderer/core/paint/paint_layer_scrollable_area.h"
 #include "third_party/blink/renderer/manganese/autofill.h"
+#include "third_party/blink/renderer/manganese/compositor.h"
 #include "third_party/blink/renderer/manganese/drag.h"
 #include "third_party/blink/renderer/manganese/frame_client.h"
 #include "third_party/blink/renderer/manganese/gpu_presenter.h"
 #include "third_party/blink/renderer/manganese/host_fonts.h"
 #include "third_party/blink/renderer/manganese/media_player.h"
 #include "third_party/blink/renderer/manganese/runtime.h"
+#include "third_party/blink/renderer/manganese/stack.h"
 #include "third_party/blink/renderer/manganese/tab.h"
 #include "third_party/blink/renderer/platform/heap/thread_state.h"
 #include "third_party/blink/renderer/platform/scheduler/main_thread/main_thread_scheduler_impl.h"
@@ -70,10 +73,11 @@ class Engine final {
     return *engine;
   }
 
-  void Start(int width, int height, float scale) {
+  void Start(int width, int height, float scale, bool use_compositor) {
     blink::scheduler::WebThreadScheduler* scheduler = InitializeRuntime();
     has_gpu_ = InitializeGpu();
-    Tab::Initialize(scheduler);
+    composited_ = use_compositor && has_gpu_;
+    Tab::Initialize(scheduler, composited_);
     Resize(width, height, scale);
     // Lets idle callbacks run whenever nothing else is ready. Nothing ends the
     // idle time again: no compositor announces frames to this scheduler.
@@ -131,6 +135,12 @@ class Engine final {
   static constexpr uintptr_t kNoFrame = 0;
   static constexpr uintptr_t kPresented = 1;
   uintptr_t Frame() {
+    if (composited_) {
+      // One may have been finished by a timer since the last call.
+      BeginCompositorFrame();
+      Tick();
+      return TakeCompositorFrameDrawn() ? kPresented : kNoFrame;
+    }
     Tab* tab = Active();
     if (!tab || !tab->TakeNeedsFrame()) {
       return kNoFrame;
@@ -149,10 +159,16 @@ class Engine final {
       view->DidBeginMainFrame();
       View()->GetPage()->Animator().PostAnimate();
     }
+    // Apart from drawing it: this may leave the task, and with it the canvas's
+    // texture would be gone.
+    cc::PaintRecorder recorder;
+    Paint(*recorder.beginRecording());
+    cc::PaintRecord record = recorder.finishRecordingAsPicture();
+    const StayOnStack stay_on_stack;
     if (SkCanvas* gpu_canvas = has_gpu_ ? BeginGpuFrame() : nullptr) {
       gpu_canvas->clear(SK_ColorWHITE);
       cc::SkiaPaintCanvas canvas(gpu_canvas);
-      Paint(canvas);
+      canvas.drawPicture(std::move(record));
       EndGpuFrame();
       SetPaintingForGpu(false);
       return kPresented;
@@ -166,7 +182,7 @@ class Engine final {
     SkCanvas sk_canvas(bitmap_);
     sk_canvas.clear(SK_ColorWHITE);
     cc::SkiaPaintCanvas canvas(&sk_canvas);
-    Paint(canvas);
+    canvas.drawPicture(std::move(record));
     return reinterpret_cast<uintptr_t>(bitmap_.getPixels());
   }
 
@@ -514,6 +530,7 @@ class Engine final {
   int active_ = 0;  // The id of the tab in front.
   gfx::Size size_;
   bool has_gpu_ = false;
+  bool composited_ = false;  // Draws through Chromium's compositor.
   SkBitmap bitmap_;
 };
 
@@ -535,8 +552,11 @@ EMSCRIPTEN_KEEPALIVE int manganese_add_font(const uint8_t* bytes, int length) {
       UNSAFE_BUFFERS(base::span(bytes, static_cast<size_t>(length))));
 }
 
-EMSCRIPTEN_KEEPALIVE void manganese_start(int width, int height, float scale) {
-  Engine::Get().Start(width, height, scale);
+EMSCRIPTEN_KEEPALIVE void manganese_start(int width,
+                                          int height,
+                                          float scale,
+                                          int use_compositor) {
+  Engine::Get().Start(width, height, scale, use_compositor);
 }
 
 EMSCRIPTEN_KEEPALIVE void manganese_resize(int width, int height, float scale) {

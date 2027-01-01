@@ -6,6 +6,8 @@
 // engine's commands to the media elements of the page (media.js), and keeps
 // what they report, which the engine reads without waiting.
 
+import { after } from './calls.js';
+
 const players = new Map();
 let playable = {};
 let engine;
@@ -58,11 +60,11 @@ function state(id, player, values) {
   const length = engine.lengthBytesUTF8(values.message) + 1;
   const message = engine._malloc(length);
   engine.stringToUTF8(values.message, message, length);
-  engine._manganese_media_state(
-      id, values.readyState, values.networkState, values.duration,
-      values.width, values.height, values.hasAudio, values.ended,
-      values.seeking, values.error, message);
-  engine._free(message);
+  after(engine._manganese_media_state(
+            id, values.readyState, values.networkState, values.duration,
+            values.width, values.height, values.hasAudio, values.ended,
+            values.seeking, values.error, message),
+        () => engine._free(message));
 }
 
 // Web Audio's devices. Each renders as time passes, a little ahead, whether or
@@ -72,7 +74,8 @@ const BEHIND = 0.5;    // Beyond this, time is skipped rather than caught up.
 const TICK_MS = 15;
 const outputs = new Map();
 
-function render(output) {
+async function render(output) {
+  if (output.rendering) return;
   const { id, rate, channels, frames, port } = output;
   const due = (now() - output.start) / 1000 + AHEAD;
   if (due - output.rendered / rate > BEHIND) {
@@ -83,7 +86,9 @@ function render(output) {
   if (buffers <= 0) return;
   const count = buffers * channels * frames;
   const pointer = engine._malloc(count * 4);
-  engine._manganese_audio_render(id, pointer, buffers);
+  output.rendering = true;
+  await engine._manganese_audio_render(id, pointer, buffers);
+  output.rendering = false;
   const from = (pointer >>> 0) / 4;
   const heap = new Float32Array(engine.HEAPU8.buffer);
   const all = heap.slice(from, from + count);

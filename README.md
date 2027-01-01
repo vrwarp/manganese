@@ -67,7 +67,7 @@ branch", and pick the branch and its `/docs` folder.
 
 | Part | What it is |
 | --- | --- |
-| `engine/` | The embedder: Blink's renderer with no browser process, compositor or threads, and stand-ins for the services those provide |
+| `engine/` | The embedder: Blink's renderer with no browser process or threads, a compositor behind a setting, and stand-ins for the services those provide |
 | `patches/` | Changes to Chromium. V8 generates 32-bit ARM code and runs it in its own ARM simulator, compiled to WebAssembly; pages can use WebAssembly too |
 | `shell/` | The page around the engine, and the Worker it runs in. In Safari the page makes the engine's WebGPU calls for it, because Safari copies what a Worker draws |
 | `relay/` | A Wisp server for each user to run. No dependencies |

@@ -11,6 +11,7 @@
 
 class SkCanvas;
 class SkImage;
+class SkSurface;
 
 namespace manganese {
 
@@ -25,6 +26,11 @@ bool InitializeGpu();
 // Every BeginGpuFrame() that returns one is followed by EndGpuFrame().
 SkCanvas* BeginGpuFrame();
 void EndGpuFrame();
+
+// A surface to draw into outside of the frame, or null, and what has been drawn
+// there, without a copy. Drawn in the order of the calls, with the frames.
+sk_sp<SkSurface> MakeGpuSurface(int width, int height);
+sk_sp<SkImage> ImageOfGpuSurface(const sk_sp<SkSurface>& surface);
 
 // A texture the host copies video frames into, and the image Skia draws it as.
 class VideoTexture {
