@@ -136,7 +136,7 @@ const browser = await playwright.chromium.launch({ args: [
   '--enable-features=Vulkan', '--use-vulkan=swiftshader',
   '--use-angle=swiftshader'] });
 
-const STALLED = 40000;
+const STALLED = 1000 * Number(process.env.STALLED ?? 40);
 async function run() {
   const page = await (await browser.newContext(
       { viewport: { width: 1024, height: 860 } })).newPage();

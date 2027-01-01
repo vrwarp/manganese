@@ -13,6 +13,7 @@
 #include <malloc.h>
 #include <stdint.h>
 
+#include "manganese/translator/translated-code.h"
 #include "base/containers/span.h"
 #include "base/no_destructor.h"
 #include "base/run_loop.h"
@@ -594,6 +595,11 @@ blink::WebViewImpl* ActiveView() {
 using manganese::Engine;
 
 extern "C" {
+
+// Before manganese_start(): whether V8's built-in functions run as WebAssembly.
+EMSCRIPTEN_KEEPALIVE void manganese_set_translated(int on) {
+  manganese::translated::Enable(on);
+}
 
 EMSCRIPTEN_KEEPALIVE int manganese_add_font(const uint8_t* bytes, int length) {
   // SAFETY: the host passes a buffer it allocated with this length.

@@ -25,6 +25,7 @@ action("translate_builtins") {
 
 source_set("translator") {
   sources = [
+    "translated-code-internal.h",
     "translated-code.cc",
     "translated-code.h",
   ]

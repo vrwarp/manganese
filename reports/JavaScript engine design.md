@@ -1,7 +1,7 @@
 # Design: V8's ARM code as WebAssembly
 
 Status, 2027-01-01: the user has approved the direction, and the iPad's numbers
-allow it. Stage 1 begins. It answers "JavaScript engine brief.md".
+allow it. The first 20 functions of stage 1 run; see "What stage 1 gives so far". It answers "JavaScript engine brief.md".
 
 ## In short
 
@@ -214,12 +214,36 @@ which are kinder than real code, and code it has not reaches two to three.
 | New code gets fast soon enough | the curve in `jit-bench.html` | Higher threshold; less from stage 2 |
 | The memory for compiled code suffices | Speedometer with ten iterations | Fewer translations |
 
+## What stage 1 gives so far
+
+The 20 built-in functions that ran most, in Chromium on x86:
+
+| | Off | On |
+| --- | --- | --- |
+| Score, twice each | 0.94, 1.04 | 1.30, 1.35 |
+| Time in those functions, in a profile | 9.7 s (41% of the simulator's) | 1.3 s |
+
+They are **7.4 times as fast**, where 3 was asked for. Every suite gained, from 1.07
+times (WebComponents) to 1.67 (Vue). The iPad has not run it.
+
+Two things differ from the design above:
+
+- Each address behind a call is a place to start at, too. So whatever is out of the
+  ordinary returns to the simulator's loop, which goes on from there, and no frame
+  has to be told from another by its stack pointer.
+- C++ is never called from translated code, only from that loop. So translated
+  calls nest no deeper than a fixed number, 12, and never under the engine's own.
+
+In a build with `manganese_verify_translation`, some 20 million runs of these
+functions over all of Speedometer came to what the simulator did, register by
+register and write by write. Two faults put in on purpose were found by the 1st and
+the 20th run.
+
 ## Checking
 
-- **Each instruction against the simulator:** random registers, flags and operands,
-  the same result from both.
-- **Whole functions against it:** a build that runs a translated leaf function twice,
-  from a copy of the state, and compares registers and stack.
+- **Each run against the simulator:** `manganese_verify_translation = true` in
+  `args.gn`. What translated code wrote is undone, the simulator carries out the same
+  instructions one at a time, and registers and memory are compared.
 - V8's `mjsunit` in `d8`, on and off, with the same failures. `d8` has yet to be
   built for this.
 - All of AGENTS.md's checks on and off, also with `#stack=40`, and Speedometer.

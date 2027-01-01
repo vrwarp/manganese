@@ -10,6 +10,7 @@
 //
 //   --page-gpu      draw from the page, as in Safari
 //   --compositor    draw through Chromium's compositor
+//   --translated    with V8's built-in functions as WebAssembly
 //   --shots DIR     screenshots of the end of each check
 //
 // Needs dist/ and Playwright. Exits with 1 if something failed.
@@ -28,6 +29,7 @@ const { values: options, positionals } = parseArgs({
   options: {
     'page-gpu': { type: 'boolean', default: false },
     compositor: { type: 'boolean', default: false },
+    translated: { type: 'boolean', default: false },
     shots: { type: 'string' },
   },
 });
@@ -90,6 +92,7 @@ class App {
     await page.goto(`http://127.0.0.1:${port}/#scale=${scale}${hash}` +
         (options['page-gpu'] ? '&gpu=page' : '') +
         (options.compositor ? '&compositor=1' : '') +
+        (options.translated ? '&translated=1' : '') +
         `&url=${encodeURIComponent(app.url('/'))}`);
     await app.hears('ready', 40000);
     await app.rest(800);  // To be drawn and take input.

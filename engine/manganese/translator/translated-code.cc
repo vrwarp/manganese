@@ -52,10 +52,14 @@ uint64_t Peek(uint32_t at, size_t size) {
 }  // namespace
 
 void LogStore(uint32_t at, size_t size) {
+  if (Log().size() > 5'000'000) {
+    fprintf(stderr, "FATAL: translated code does not end\n");
+    abort();
+  }
   Log().push_back({at, static_cast<uint8_t>(size), Peek(at, size), 0});
 }
 
-uint32_t RunVerified(State* state, uint32_t pc, void (*step)(void*), void* data) {
+uint32_t Run(State* state, uint32_t pc, void (*step)(void*), void* data) {
   static uint64_t runs = 0;
   while (Function function = Find(pc)) {
     std::vector<Written>& log = Log();
@@ -87,7 +91,15 @@ uint32_t RunVerified(State* state, uint32_t pc, void (*step)(void*), void* data)
           }
         }
         if (!wrong) break;
-        if (state->registers[13] > after.registers[13]) break;
+        // With this stack pointer it is where the translation left, though.
+        if (state->registers[13] >= after.registers[13]) break;
+      }
+      if (state->registers[15] -
+              static_cast<uint32_t>(reinterpret_cast<uintptr_t>(
+                  v8_Default_embedded_blob_code_)) >= g_map_size) {
+        wrong = "leaves for another place";
+        where = static_cast<int>(state->registers[15]);
+        break;
       }
       step(data);
     }
@@ -101,13 +113,20 @@ uint32_t RunVerified(State* state, uint32_t pc, void (*step)(void*), void* data)
         fprintf(stderr, "FATAL r%d: %08x translated, %08x simulated, %08x before\n", i,
                 after.registers[i], state->registers[i], before.registers[i]);
       }
-      abort();
+      // Goes on with what the simulator has, where that came to the same place.
+      static int reported = 0;
+      if (++reported == 5 || state->registers[15] != left_at) abort();
     }
     if (++runs % 5'000'000 == 0) {
       fprintf(stderr, "Verified %llu runs\n", static_cast<unsigned long long>(runs));
     }
     pc = left_at;
   }
+  return pc;
+}
+#else
+uint32_t Run(State* state, uint32_t pc, void (*step)(void*), void* data) {
+  while (Function function = Find(pc)) pc = function(state, pc);
   return pc;
 }
 #endif  // MANGANESE_VERIFY_TRANSLATION
