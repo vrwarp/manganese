@@ -239,6 +239,9 @@ const handlers = {
   title({ title }) { document.title = title || 'manganese'; },
   chooseFiles,
   download,
+  dragEffect({ id, effect }) {
+    if (drag?.id === id) drag.effect = DROP_EFFECTS[effect] ?? 'none';
+  },
   frame({ time }) { status(`${Math.round(time)} ms`); },
   console({ level, text }) {
     (level >= 3 ? console.error : level === 2 ? console.warn : console.log)(text);
@@ -342,6 +345,150 @@ function sendText() {
 keys.addEventListener('input', (e) => { if (!e.isComposing) sendText(); });
 // Not every browser sends an input event after composing ends.
 keys.addEventListener('compositionend', sendText);
+
+// Dragging files, text and links in from outside. The engine answers each
+// dragover with what a drop would do, which this page's next one shows. While
+// the drag moves only the kinds and types of its data can be read.
+const DRAGGED_TEXT = ['text/plain', 'text/html', 'text/uri-list'];
+// DataTransfer.effectAllowed as a mask of DragOperations, and one of those as a
+// dropEffect.
+const OPERATIONS = { none: 0, copy: 1, link: 2, move: 16, copyLink: 3,
+                     copyMove: 17, linkMove: 18, all: 19, uninitialized: 19 };
+const DROP_EFFECTS = { 0: 'none', 1: 'copy', 2: 'link', 16: 'move' };
+let drag = null;  // The drag now over the page: {id, effect}.
+let drags = 0;
+let dragOver = null;  // The latest dragover, to be sent with the next frame.
+// Keeps the order of what is sent: a drop waits for its files to be read, and
+// whatever comes after it waits too.
+let dragSent = Promise.resolve();
+
+function sendDrag(message) {
+  dragSent = dragSent.then(async () => {
+    const ready = await message;
+    const buffers = (ready.items ?? []).flatMap((item) => item.bytes ?? []);
+    worker.postMessage({ type: 'drag', ...ready }, buffers);
+  }).catch((error) => console.warn(`A drag was lost: ${error.message}`));
+}
+
+const dragStep = (phase, e) => ({
+  phase, id: drag.id, ...point(e), modifiers: modifiers(e),
+  allowed: OPERATIONS[e.dataTransfer.effectAllowed] ?? OPERATIONS.all,
+});
+
+function flushDragOver() {
+  if (dragOver) sendDrag(dragOver);
+  dragOver = null;
+}
+
+function enterDrag(e) {
+  const items = [...e.dataTransfer.items]
+      .filter(({ kind, type }) => kind === 'file' || DRAGGED_TEXT.includes(type))
+      .map(({ kind, type }) => ({ kind, type }));
+  // WebKit may name no items before the drop.
+  if (!items.length && e.dataTransfer.types.includes('Files')) {
+    items.push({ kind: 'file', type: '' });
+  }
+  if (!items.length) return;
+  drag = { id: ++drags, effect: null };
+  sendDrag({ ...dragStep(0, e), items,
+             effectAllowed: e.dataTransfer.effectAllowed });
+}
+
+function leaveDrag(e) {
+  if (!drag) return;
+  dragOver = null;
+  sendDrag(dragStep(2, e));
+  drag = null;
+}
+
+// What a drop brought. Everything is taken from `transfer` before the first
+// await, as it can be read only during the event.
+async function readDrop(transfer) {
+  const taken = [];
+  for (const item of transfer.items) {
+    if (item.kind === 'file') {
+      // Folders are not offered to pages.
+      if (item.webkitGetAsEntry?.()?.isDirectory) continue;
+      const file = item.getAsFile();
+      if (file) taken.push(file);
+    } else if (DRAGGED_TEXT.includes(item.type)) {
+      taken.push({ kind: 'string', type: item.type,
+                   text: transfer.getData(item.type) });
+    }
+  }
+  const items = [];
+  for (const one of taken) {
+    if (!(one instanceof File)) {
+      items.push(one);
+      continue;
+    }
+    try {
+      items.push({ kind: 'file', name: one.name, type: one.type,
+                   lastModified: one.lastModified,
+                   bytes: await one.arrayBuffer() });
+    } catch (error) {
+      console.warn(`${one.name} was not read: ${error.message}`);
+    }
+  }
+  return items;
+}
+
+const overPage = (e) => e === canvas || e === keys;
+// This page's own text fields take dragged text as usual.
+const ownTextDrag = (e) => e.target instanceof HTMLInputElement &&
+    !e.dataTransfer.types.includes('Files');
+
+// Everywhere in this page: a file dropped beside the site's page must not make
+// the browser leave manganese to open it.
+function dragMoved(e) {
+  if (ownTextDrag(e)) {
+    leaveDrag(e);
+    return;
+  }
+  e.preventDefault();
+  if (!overPage(e.target)) {
+    leaveDrag(e);
+    e.dataTransfer.dropEffect = 'none';
+    return;
+  }
+  if (!drag) {
+    enterDrag(e);
+  } else if (e.type === 'dragover') {
+    if (!dragOver) requestAnimationFrame(flushDragOver);
+    dragOver = dragStep(1, e);
+  }
+  if (!drag) {
+    e.dataTransfer.dropEffect = 'none';
+    return;
+  }
+  // Until the engine has answered, let the drop happen.
+  const allowed = OPERATIONS[e.dataTransfer.effectAllowed] ?? OPERATIONS.all;
+  e.dataTransfer.dropEffect =
+      drag.effect ?? DROP_EFFECTS[allowed & -allowed];
+}
+addEventListener('dragenter', dragMoved);
+addEventListener('dragover', dragMoved);
+addEventListener('dragleave', (e) => {
+  if (overPage(e.target) && !overPage(e.relatedTarget)) leaveDrag(e);
+});
+addEventListener('drop', (e) => {
+  if (ownTextDrag(e)) return;
+  e.preventDefault();
+  if (overPage(e.target) && !drag) enterDrag(e);
+  if (!drag) return;
+  if (!overPage(e.target)) {
+    leaveDrag(e);
+    return;
+  }
+  flushDragOver();
+  const step = dragStep(3, e);
+  const effectAllowed = e.dataTransfer.effectAllowed;
+  sendDrag(readDrop(e.dataTransfer).then((items) => items.length
+      ? { ...step, items, effectAllowed }
+      : { ...step, phase: 2 }));
+  drag = null;
+  keys.focus({ preventScroll: true });
+});
 
 new ResizeObserver(() => send('resize', viewSize())).observe($('view'));
 

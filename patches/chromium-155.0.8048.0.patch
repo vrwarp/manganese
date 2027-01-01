@@ -3163,6 +3163,34 @@ index bde26da..f9b9ae2 100644
    } else {
      assert(false, "Unknown current CPU: $current_cpu")
    }
+diff --git a/third_party/blink/public/platform/web_drag_data.h b/third_party/blink/public/platform/web_drag_data.h
+index ce5b71f..8eb5967 100644
+--- a/third_party/blink/public/platform/web_drag_data.h
++++ b/third_party/blink/public/platform/web_drag_data.h
+@@ -31,10 +31,12 @@
+ #ifndef THIRD_PARTY_BLINK_PUBLIC_PLATFORM_WEB_DRAG_DATA_H_
+ #define THIRD_PARTY_BLINK_PUBLIC_PLATFORM_WEB_DRAG_DATA_H_
+ 
++#include <optional>
+ #include <variant>
+ #include <vector>
+ 
+ #include "base/memory/scoped_refptr.h"
++#include "base/time/time.h"
+ #include "services/network/public/mojom/referrer_policy.mojom-shared.h"
+ #include "third_party/blink/public/mojom/file_system_access/file_system_access_data_transfer_token.mojom-shared.h"
+ #include "third_party/blink/public/platform/cross_variant_mojo_util.h"
+@@ -91,6 +93,10 @@ class BLINK_PLATFORM_EXPORT WebDragData {
+     int64_t size;
+     WebString file_system_id;
+     WebBlobInfo blob_info;
++#if defined(__EMSCRIPTEN__)
++    // For File.lastModified, which would otherwise be the time of reading.
++    std::optional<base::Time> modification_time;
++#endif
+   };
+ 
+   using Item = std::
 diff --git a/third_party/blink/renderer/BUILD.gn b/third_party/blink/renderer/BUILD.gn
 index 703d8e7..91d3586 100644
 --- a/third_party/blink/renderer/BUILD.gn
@@ -3213,6 +3241,20 @@ index b5ae482..21e31eb 100644
    "system_clipboard.cc",
    "system_clipboard.h",
  ]
+diff --git a/third_party/blink/renderer/core/clipboard/data_object.cc b/third_party/blink/renderer/core/clipboard/data_object.cc
+index 145ab62..0d44362 100644
+--- a/third_party/blink/renderer/core/clipboard/data_object.cc
++++ b/third_party/blink/renderer/core/clipboard/data_object.cc
+@@ -422,6 +422,9 @@ DataObject* DataObject::Create(ExecutionContext* context,
+               has_file_system = true;
+               FileMetadata file_metadata;
+               file_metadata.length = item.size;
++#if defined(__EMSCRIPTEN__)
++              file_metadata.modification_time = item.modification_time;
++#endif
+               data_object->Add(
+                   File::CreateForFileSystemFile(item.url, file_metadata,
+                                                 File::kIsNotUserVisible,
 diff --git a/third_party/blink/renderer/core/clipboard/data_object_item.h b/third_party/blink/renderer/core/clipboard/data_object_item.h
 index 0cb1dfd..debf64a 100644
 --- a/third_party/blink/renderer/core/clipboard/data_object_item.h
@@ -3460,7 +3502,7 @@ index 0000000..3571689
 +
 +#endif  // THIRD_PARTY_BLINK_RENDERER_CORE_FRAME_MANGANESE_DOWNLOAD_HOOK_H_
 diff --git a/third_party/blink/renderer/core/frame/web_frame_widget_impl.cc b/third_party/blink/renderer/core/frame/web_frame_widget_impl.cc
-index aae6a60..2112314 100644
+index aae6a60..c53e8c6 100644
 --- a/third_party/blink/renderer/core/frame/web_frame_widget_impl.cc
 +++ b/third_party/blink/renderer/core/frame/web_frame_widget_impl.cc
 @@ -1640,11 +1640,13 @@ bool WebFrameWidgetImpl::IsScrollGestureActive() const {
@@ -3479,7 +3521,23 @@ index aae6a60..2112314 100644
  }
  
  void WebFrameWidgetImpl::OnDevToolsSessionConnectionChanged(bool attached) {
-@@ -1706,32 +1708,37 @@ void WebFrameWidgetImpl::Trace(Visitor* visitor) const {
+@@ -1686,7 +1688,15 @@ void WebFrameWidgetImpl::RequestDecode(const cc::DrawImage& image,
+   if (auto* layer_tree_host = widget_base_->LayerTreeHost()) {
+     layer_tree_host->QueueImageDecode(image, std::move(callback), speculative);
+   } else {
++#if defined(__EMSCRIPTEN__)
++    // With no compositor, images are decoded as they are painted. Answer that
++    // it worked, and later: ImageLoader asks while walking its list of
++    // requests, which the answer changes.
++    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
++        FROM_HERE, base::BindOnce(std::move(callback), true));
++#else
+     std::move(callback).Run(false);
++#endif
+   }
+ }
+ 
+@@ -1706,32 +1716,37 @@ void WebFrameWidgetImpl::Trace(Visitor* visitor) const {
  void WebFrameWidgetImpl::SetNeedsRecalculateRasterScales() {
    if (!View()->does_composite())
      return;
@@ -3522,7 +3580,7 @@ index aae6a60..2112314 100644
        prefers_reduced_motion);
  }
  
-@@ -1739,7 +1746,8 @@ void WebFrameWidgetImpl::StartPageScaleAnimation(const gfx::Point& destination,
+@@ -1739,7 +1754,8 @@ void WebFrameWidgetImpl::StartPageScaleAnimation(const gfx::Point& destination,
                                                   bool use_anchor,
                                                   float new_page_scale,
                                                   base::TimeDelta duration) {
@@ -3532,7 +3590,7 @@ index aae6a60..2112314 100644
        destination, use_anchor, new_page_scale, duration);
  }
  
-@@ -1926,7 +1934,8 @@ void WebFrameWidgetImpl::ScheduleAnimation(cc::BeginMainFrameReason reason,
+@@ -1926,7 +1942,8 @@ void WebFrameWidgetImpl::ScheduleAnimation(cc::BeginMainFrameReason reason,
      return;
    }
  
@@ -3542,7 +3600,7 @@ index aae6a60..2112314 100644
  }
  
  void WebFrameWidgetImpl::FocusChanged(mojom::blink::FocusState focus_state) {
-@@ -2036,7 +2045,8 @@ void WebFrameWidgetImpl::UpdateVisualProperties(
+@@ -2036,7 +2053,8 @@ void WebFrameWidgetImpl::UpdateVisualProperties(
      // the compositor does in order to produce its output at the correct scale.
      float combined_scale_factor = visual_properties.page_scale_factor *
                                    visual_properties.compositing_scale_factor;
@@ -3552,7 +3610,7 @@ index aae6a60..2112314 100644
          combined_scale_factor, visual_properties.is_pinch_gesture_active);
  
      NotifyPageScaleFactorChanged(visual_properties.page_scale_factor,
-@@ -2047,7 +2057,8 @@ void WebFrameWidgetImpl::UpdateVisualProperties(
+@@ -2047,7 +2065,8 @@ void WebFrameWidgetImpl::UpdateVisualProperties(
    } else {
      // Ensure the external scale factor in top-level widgets is reset as it may
      // be leftover from when a widget was nested and was promoted to top level.
@@ -3562,7 +3620,7 @@ index aae6a60..2112314 100644
          1.f,
          /*is_external_pinch_gesture_active=*/false);
    }
-@@ -2216,12 +2227,14 @@ void WebFrameWidgetImpl::UpdateBrowserControlsState(
+@@ -2216,12 +2235,14 @@ void WebFrameWidgetImpl::UpdateBrowserControlsState(
      base::optional_ref<const cc::BrowserControlsOffsetTagModifications>
          offset_tag_modifications) {
    DCHECK(View()->does_composite());
@@ -3579,7 +3637,7 @@ index aae6a60..2112314 100644
  }
  
  void WebFrameWidgetImpl::SetEventListenerProperties(
-@@ -2231,7 +2244,8 @@ void WebFrameWidgetImpl::SetEventListenerProperties(
+@@ -2231,7 +2252,8 @@ void WebFrameWidgetImpl::SetEventListenerProperties(
      return;
    }
  
@@ -3589,7 +3647,7 @@ index aae6a60..2112314 100644
        listener_class, listener_properties);
  
    if (listener_class == cc::EventListenerClass::kTouchStartOrMove ||
-@@ -2259,6 +2273,9 @@ void WebFrameWidgetImpl::SetEventListenerProperties(
+@@ -2259,6 +2281,9 @@ void WebFrameWidgetImpl::SetEventListenerProperties(
  
  cc::EventListenerProperties WebFrameWidgetImpl::EventListenerProperties(
      cc::EventListenerClass listener_class) const {
@@ -3599,7 +3657,7 @@ index aae6a60..2112314 100644
    return widget_base_->LayerTreeHost()->event_listener_properties(
        listener_class);
  }
-@@ -2294,7 +2311,8 @@ bool WebFrameWidgetImpl::StartDeferringCommits(base::TimeDelta timeout,
+@@ -2294,7 +2319,8 @@ bool WebFrameWidgetImpl::StartDeferringCommits(base::TimeDelta timeout,
  void WebFrameWidgetImpl::StopDeferringCommits() {
    if (!View()->does_composite())
      return;
@@ -3609,7 +3667,7 @@ index aae6a60..2112314 100644
  }
  
  std::unique_ptr<cc::ScopedPauseRendering> WebFrameWidgetImpl::PauseRendering() {
-@@ -2307,7 +2325,8 @@ std::unique_ptr<cc::ScopedPauseRendering> WebFrameWidgetImpl::PauseRendering() {
+@@ -2307,7 +2333,8 @@ std::unique_ptr<cc::ScopedPauseRendering> WebFrameWidgetImpl::PauseRendering() {
  void WebFrameWidgetImpl::RequestMainFrameOnCompositorAnimation(
      cc::PropertyChangeForcesCommitCriteria criteria,
      bool force_propagation) {
@@ -3619,7 +3677,7 @@ index aae6a60..2112314 100644
        criteria, force_propagation);
  }
  
-@@ -2320,28 +2339,35 @@ std::optional<int> WebFrameWidgetImpl::GetMaxRenderBufferBounds() const {
+@@ -2320,28 +2347,35 @@ std::optional<int> WebFrameWidgetImpl::GetMaxRenderBufferBounds() const {
  
  std::unique_ptr<cc::ScopedDeferMainFrameUpdate>
  WebFrameWidgetImpl::DeferMainFrameUpdate() {
@@ -3659,7 +3717,7 @@ index aae6a60..2112314 100644
                                                    base::OnceClosure());
  }
  
-@@ -2350,7 +2376,8 @@ void WebFrameWidgetImpl::SetDeviceColorSpaceForTesting(
+@@ -2350,7 +2384,8 @@ void WebFrameWidgetImpl::SetDeviceColorSpaceForTesting(
    DCHECK(ForMainFrame());
    // We are changing the device color space from the renderer, so allocate a
    // new viz::LocalSurfaceId to avoid surface invariants violations in tests.
@@ -3669,7 +3727,7 @@ index aae6a60..2112314 100644
  
    display::ScreenInfos screen_infos = widget_base_->screen_infos();
    for (display::ScreenInfo& screen_info : screen_infos.screen_infos)
-@@ -2461,7 +2488,8 @@ void WebFrameWidgetImpl::ApplyViewportIntersection(
+@@ -2461,7 +2496,8 @@ void WebFrameWidgetImpl::ApplyViewportIntersection(
      // embedded pages (see Frame::IsOutermostMainFrame()).
      child_data().compositor_visible_rect =
          intersection_state->compositor_visible_rect;
@@ -3679,7 +3737,7 @@ index aae6a60..2112314 100644
          intersection_state->compositor_visible_rect);
    }
    LocalRootImpl()->GetFrame()->SetViewportIntersectionFromParent(
-@@ -2601,7 +2629,8 @@ void WebFrameWidgetImpl::DidAutoResize(const gfx::Size& size) {
+@@ -2601,7 +2637,8 @@ void WebFrameWidgetImpl::DidAutoResize(const gfx::Size& size) {
    gfx::Rect size_with_dsf = gfx::Rect(gfx::ScaleToCeiledSize(
        gfx::Rect(size_in_dips).size(),
        widget_base_->GetScreenInfo().device_scale_factor));
@@ -3689,7 +3747,7 @@ index aae6a60..2112314 100644
    widget_base_->UpdateCompositorViewportRect(size_with_dsf);
  }
  
-@@ -3325,6 +3354,9 @@ void WebFrameWidgetImpl::ObserveGestureEventAndResult(
+@@ -3325,6 +3362,9 @@ void WebFrameWidgetImpl::ObserveGestureEventAndResult(
      const gfx::Vector2dF& unused_delta,
      const cc::OverscrollBehavior& overscroll_behavior,
      bool event_processed) {
@@ -3699,7 +3757,7 @@ index aae6a60..2112314 100644
    const cc::LayerTreeSettings& settings =
        widget_base_->LayerTreeHost()->GetSettings();
    if (!settings.enable_elastic_overscroll_on_root &&
-@@ -3861,7 +3893,8 @@ void WebFrameWidgetImpl::SetRootLayer(scoped_refptr<cc::Layer> layer) {
+@@ -3861,7 +3901,8 @@ void WebFrameWidgetImpl::SetRootLayer(scoped_refptr<cc::Layer> layer) {
    // Set up some initial state before we are setting the layer.
    if (ForSubframe() && layer) {
      // Child local roots will always have a transparent background color.
@@ -3709,7 +3767,7 @@ index aae6a60..2112314 100644
      // Pass the limits even though this is for subframes, as the limits will
      // be needed in setting the raster scale.
      SetPageScaleStateAndLimits(1.f, false /* is_pinch_gesture_active */,
-@@ -3873,7 +3906,8 @@ void WebFrameWidgetImpl::SetRootLayer(scoped_refptr<cc::Layer> layer) {
+@@ -3873,7 +3914,8 @@ void WebFrameWidgetImpl::SetRootLayer(scoped_refptr<cc::Layer> layer) {
    if (widget_base_->WillBeDestroyed()) {
      CHECK(!layer);
    } else {
@@ -3719,7 +3777,7 @@ index aae6a60..2112314 100644
    }
  
    // Notify the WebView that we did set a layer.
-@@ -3887,7 +3921,8 @@ WebFrameWidgetImpl::EnsureCompositorMutatorDispatcher(
+@@ -3887,7 +3929,8 @@ WebFrameWidgetImpl::EnsureCompositorMutatorDispatcher(
      scoped_refptr<base::SingleThreadTaskRunner> mutator_task_runner) {
    if (!mutator_task_runner_) {
      mutator_task_runner_ = std::move(mutator_task_runner);
@@ -3729,7 +3787,7 @@ index aae6a60..2112314 100644
          AnimationWorkletMutatorDispatcherImpl::CreateCompositorThreadClient(
              mutator_dispatcher_, mutator_task_runner_));
    }
-@@ -3917,7 +3952,8 @@ WebFrameWidgetImpl::EnsureCompositorPaintDispatcher(
+@@ -3917,7 +3960,8 @@ WebFrameWidgetImpl::EnsureCompositorPaintDispatcher(
    // We check paint_task_runner_ not paint_dispatcher_ because the dispatcher is
    // a base::WeakPtr that should only be used on the compositor thread.
    if (!paint_task_runner_) {
@@ -3739,7 +3797,7 @@ index aae6a60..2112314 100644
          PaintWorkletPaintDispatcher::CreateCompositorThreadPainter(
              &paint_dispatcher_));
      paint_task_runner_ = Thread::CompositorThread()->GetTaskRunner();
-@@ -3929,7 +3965,8 @@ WebFrameWidgetImpl::EnsureCompositorPaintDispatcher(
+@@ -3929,7 +3973,8 @@ WebFrameWidgetImpl::EnsureCompositorPaintDispatcher(
  
  void WebFrameWidgetImpl::SetDelegatedInkMetadata(
      std::unique_ptr<gfx::DelegatedInkMetadata> metadata) {
@@ -3749,7 +3807,7 @@ index aae6a60..2112314 100644
  }
  
  // Enables measuring and reporting both presentation times and swap times in
-@@ -4144,7 +4181,8 @@ void WebFrameWidgetImpl::NotifySwapAndPresentationTime(
+@@ -4144,7 +4189,8 @@ void WebFrameWidgetImpl::NotifySwapAndPresentationTime(
    if (!View()->does_composite())
      return;
  
@@ -3759,7 +3817,7 @@ index aae6a60..2112314 100644
        std::make_unique<ReportTimeSwapPromise>(std::move(callbacks),
                                                widget_base_->LayerTreeHost()
                                                    ->GetTaskRunnerProvider()
-@@ -5336,7 +5374,8 @@ void WebFrameWidgetImpl::SetLayerTreeDebugState(
+@@ -5336,7 +5382,8 @@ void WebFrameWidgetImpl::SetLayerTreeDebugState(
    if (!View()->does_composite()) {
      return;
    }
@@ -3769,7 +3827,7 @@ index aae6a60..2112314 100644
  }
  
  void WebFrameWidgetImpl::NotifyCompositingScaleFactorChanged(
-@@ -5379,7 +5418,8 @@ void WebFrameWidgetImpl::SetPageScaleStateAndLimits(
+@@ -5379,7 +5426,8 @@ void WebFrameWidgetImpl::SetPageScaleStateAndLimits(
      bool is_pinch_gesture_active,
      float minimum,
      float maximum) {
@@ -3779,7 +3837,7 @@ index aae6a60..2112314 100644
                                                               minimum, maximum);
  
    // Only propagate page scale from the main frame.
-@@ -5399,7 +5439,8 @@ void WebFrameWidgetImpl::UpdateViewportDescription(
+@@ -5399,7 +5447,8 @@ void WebFrameWidgetImpl::UpdateViewportDescription(
      const ViewportDescription& viewport) {
    bool is_device_width = viewport.max_width.IsDeviceWidth();
    bool is_zoom_at_least_one = viewport.zoom >= 1.0 || viewport.min_zoom >= 1;
@@ -3789,7 +3847,7 @@ index aae6a60..2112314 100644
        (is_device_width && is_zoom_at_least_one) ||
        (is_device_width && !viewport.zoom_is_explicit) ||
        (viewport.max_width.IsAuto() && is_zoom_at_least_one));
-@@ -5733,7 +5774,8 @@ void WebFrameWidgetImpl::SetDeviceScaleFactorForTesting(float factor) {
+@@ -5733,7 +5782,8 @@ void WebFrameWidgetImpl::SetDeviceScaleFactorForTesting(float factor) {
  
    // We are changing the device scale factor from the renderer, so allocate a
    // new viz::LocalSurfaceId to avoid surface invariants violations in tests.
@@ -3799,7 +3857,7 @@ index aae6a60..2112314 100644
  
    display::ScreenInfos screen_infos = widget_base_->screen_infos();
    screen_infos.mutable_current().device_scale_factor = factor;
-@@ -5779,14 +5821,16 @@ void WebFrameWidgetImpl::ApplyLocalSurfaceIdUpdate(
+@@ -5779,14 +5829,16 @@ void WebFrameWidgetImpl::ApplyLocalSurfaceIdUpdate(
    if (!View()->does_composite()) {
      return;
    }
@@ -3818,7 +3876,7 @@ index aae6a60..2112314 100644
        may_throttle_if_undrawn_frames);
  }
  
-@@ -5822,13 +5866,17 @@ WebPlugin* WebFrameWidgetImpl::GetFocusedPluginContainer() {
+@@ -5822,13 +5874,17 @@ WebPlugin* WebFrameWidgetImpl::GetFocusedPluginContainer() {
  }
  
  bool WebFrameWidgetImpl::HasPendingPageScaleAnimation() {
@@ -3837,7 +3895,7 @@ index aae6a60..2112314 100644
    PropagateHistorySequenceNumberToCompositor();
  }
  
-@@ -5836,7 +5884,8 @@ void WebFrameWidgetImpl::PropagateHistorySequenceNumberToCompositor() {
+@@ -5836,7 +5892,8 @@ void WebFrameWidgetImpl::PropagateHistorySequenceNumberToCompositor() {
    DocumentLoader* loader =
        local_root_->GetFrame()->Loader().GetDocumentLoader();
    CHECK(loader->GetHistoryItem());
@@ -3847,7 +3905,7 @@ index aae6a60..2112314 100644
        loader->GetHistoryItem()->ItemSequenceNumber());
  }
  
-@@ -5978,7 +6027,8 @@ void WebFrameWidgetImpl::SetWindowRectSynchronouslyForTesting(
+@@ -5978,7 +6035,8 @@ void WebFrameWidgetImpl::SetWindowRectSynchronouslyForTesting(
  
    // We are resizing the window from the renderer, so allocate a new
    // viz::LocalSurfaceId to avoid surface invariants violations in tests.
@@ -3898,6 +3956,51 @@ index 413283b..5314645 100644
  }
  
  void CanvasPerformanceMonitor::RecordMetrics(TimeTicks start_time,
+diff --git a/third_party/blink/renderer/core/html/forms/file_input_type.cc b/third_party/blink/renderer/core/html/forms/file_input_type.cc
+index 8e52955..38e88ad 100644
+--- a/third_party/blink/renderer/core/html/forms/file_input_type.cc
++++ b/third_party/blink/renderer/core/html/forms/file_input_type.cc
+@@ -25,6 +25,7 @@
+ #include "third_party/blink/public/platform/file_path_conversion.h"
+ #include "third_party/blink/public/strings/grit/blink_strings.h"
+ #include "third_party/blink/renderer/core/accessibility/ax_object_cache.h"
++#include "third_party/blink/renderer/core/clipboard/data_object.h"
+ #include "third_party/blink/renderer/core/dom/events/event.h"
+ #include "third_party/blink/renderer/core/dom/shadow_root.h"
+ #include "third_party/blink/renderer/core/events/keyboard_event.h"
+@@ -556,6 +557,24 @@ void FileInputType::SetFilesFromPaths(const Vector<String>& paths) {
+ }
+ 
+ bool FileInputType::ReceiveDroppedFiles(const DragData* drag_data) {
++#if defined(__EMSCRIPTEN__)
++  // Dropped files have no paths here, and are already Files.
++  auto* dropped = MakeGarbageCollected<FileList>();
++  DataObject* data = drag_data->PlatformData();
++  for (wtf_size_t i = 0; i < data->length(); ++i) {
++    const DataObjectItem* item = data->Item(i);
++    if (item->IsFilename() &&
++        (dropped->IsEmpty() ||
++         GetElement().FastHasAttribute(html_names::kMultipleAttr))) {
++      dropped->Append(item->GetAsFile());
++    }
++  }
++  if (dropped->IsEmpty()) {
++    return false;
++  }
++  SetFilesAndDispatchEvents(dropped);
++  return true;
++#else
+   Vector<String> paths;
+   drag_data->AsFilePaths(paths);
+   if (paths.empty())
+@@ -566,6 +585,7 @@ bool FileInputType::ReceiveDroppedFiles(const DragData* drag_data) {
+   }
+   SetFilesFromPaths(paths);
+   return true;
++#endif
+ }
+ 
+ String FileInputType::DroppedFileSystemId() {
 diff --git a/third_party/blink/renderer/core/layout/build.gni b/third_party/blink/renderer/core/layout/build.gni
 index fd9840c..d74a39a 100644
 --- a/third_party/blink/renderer/core/layout/build.gni
@@ -3933,6 +4036,27 @@ index 892d245..023028c 100644
    // The font code in FontPlatformData does not have a direct connection to the
    // document, the frame or anything from which we could retrieve the device
    // scale factor. After using zoom for DSF, the GraphicsContext does only ever
+diff --git a/third_party/blink/renderer/core/page/drag_controller.cc b/third_party/blink/renderer/core/page/drag_controller.cc
+index cdeab8c..5c9ae24 100644
+--- a/third_party/blink/renderer/core/page/drag_controller.cc
++++ b/third_party/blink/renderer/core/page/drag_controller.cc
+@@ -325,6 +325,16 @@ void DragController::PerformDrop(DragData* drag_data,
+     return;
+   }
+ 
++#if defined(__EMSCRIPTEN__)
++  // An editable element that accepts a drag and then takes nothing from it, as
++  // a text field does of a file, falls through to here even with load drops
++  // off. There is no new tab to open it in: this page would be lost.
++  if (!page_->GetChromeClient().AcceptsLoadDrops()) {
++    document_under_mouse_ = nullptr;
++    return;
++  }
++#endif
++
+   if (OperationForLoad(drag_data, local_root) != DragOperation::kNone) {
+     Vector<String> urls;
+     if (base::FeatureList::IsEnabled(
 diff --git a/third_party/blink/renderer/core/precompile_core.h b/third_party/blink/renderer/core/precompile_core.h
 index 00cbcd2..8e66e95 100644
 --- a/third_party/blink/renderer/core/precompile_core.h

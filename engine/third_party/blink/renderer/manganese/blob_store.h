@@ -18,6 +18,7 @@
 #include "url/gurl.h"
 
 namespace blink {
+class BlobDataHandle;
 class WebLocalFrame;
 }
 
@@ -47,6 +48,10 @@ void ProvideBlobUrlStore(blink::WebLocalFrame* frame);
 // that is unknown, and is never given before this returns.
 void ReadBlobUrl(const GURL& url,
                  base::OnceCallback<void(std::optional<BlobContents>)> callback);
+
+// A blob of `type` holding `bytes`, ready to be read.
+scoped_refptr<blink::BlobDataHandle> CreateBlob(const std::string& type,
+                                                std::vector<uint8_t> bytes);
 
 // Keeps a file the user chose until Blink makes a File of the returned URL,
 // which ends in the file's name.

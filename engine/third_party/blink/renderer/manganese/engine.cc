@@ -31,6 +31,8 @@
 #include "third_party/blink/public/common/input/web_mouse_event.h"
 #include "third_party/blink/public/common/input/web_mouse_wheel_event.h"
 #include "third_party/blink/public/common/page/color_provider_color_maps.h"
+#include "third_party/blink/public/common/page/drag_operation.h"
+#include "third_party/blink/public/common/renderer_preferences/renderer_preferences.h"
 #include "third_party/blink/public/mojom/frame/policy_container.mojom-blink.h"
 #include "third_party/blink/public/mojom/page/prerender_page_param.mojom.h"
 #include "third_party/blink/public/mojom/page/widget.mojom-blink.h"
@@ -63,6 +65,7 @@
 #include "third_party/blink/renderer/manganese/blob_store.h"
 #include "third_party/blink/renderer/manganese/browser_interfaces.h"
 #include "third_party/blink/renderer/manganese/downloads.h"
+#include "third_party/blink/renderer/manganese/drag.h"
 #include "third_party/blink/renderer/manganese/fetch_loader.h"
 #include "third_party/blink/renderer/manganese/gpu_presenter.h"
 #include "third_party/blink/renderer/manganese/host_fonts.h"
@@ -291,6 +294,12 @@ class Engine final : public blink::WebViewClient,
     preferences.dom_paste_enabled = true;
     preferences.plugins_enabled = false;
     web_view_->SetWebPreferences(preferences);
+    // A file or link dropped where the page does not take it is left alone: a
+    // browser would open it, in a tab that there is not.
+    blink::RendererPreferences renderer_preferences =
+        web_view_->GetRendererPreferences();
+    renderer_preferences.can_accept_load_drops = false;
+    web_view_->SetRendererPreferences(renderer_preferences);
     web_view_->UpdateColorProviders(
         blink::ColorProviderColorMaps::CreateDefault());
     web_view_->SetDefaultPageScaleLimits(1, 1);
@@ -378,6 +387,53 @@ class Engine final : public blink::WebViewClient,
     Send(event);
   }
 
+  // A step of a drag that started outside the page: 0 enter, 1 over, 2 leave,
+  // 3 drop. Returns the DragOperation that a drop would now perform.
+  int Drag(int phase, float x, float y, int modifiers, int allowed) {
+    if (!MainFrame()) {
+      return 0;
+    }
+    Widget()->UpdateLifecycle(blink::WebLifecycleUpdate::kLayout,
+                              blink::DocumentUpdateReason::kInput);
+    // The widget takes these through its mojo interface, which a browser
+    // process would call. The replies are made before each call returns.
+    blink::mojom::blink::FrameWidget* widget = Widget();
+    const gfx::PointF point(x, y);
+    const auto operations = static_cast<blink::DragOperationsMask>(allowed);
+    int effect = 0;
+    auto reply = [](int* out, ui::mojom::blink::DragOperation operation, bool) {
+      *out = static_cast<int>(operation);
+    };
+    auto over = [&] {
+      widget->DragTargetDragOver(
+          point, point, operations, modifiers,
+          base::BindOnce(reply, base::Unretained(&effect)));
+    };
+    switch (phase) {
+      case 0:
+        widget->DragTargetDragEnter(
+            HostDragData(), point, point, operations, modifiers,
+            base::BindOnce(reply, base::Unretained(&effect)));
+        break;
+      case 1:
+        over();
+        break;
+      case 2:
+        widget->DragTargetDragLeave(point, point);
+        break;
+      case 3:
+        // A drop goes by the last answer. Ask where it happens, twice: over a
+        // new element the first only sends dragenter, and dragover decides.
+        over();
+        over();
+        widget->DragTargetDrop(HostDragData(), point, point, modifiers,
+                               base::DoNothing());
+        break;
+    }
+    needs_frame_ = true;
+    return effect;
+  }
+
   void Wheel(float x, float y, float dx, float dy, int modifiers) {
     blink::WebMouseWheelEvent event(blink::WebInputEvent::Type::kMouseWheel,
                                     modifiers, base::TimeTicks::Now());
@@ -447,8 +503,23 @@ class Engine final : public blink::WebViewClient,
     Widget()->UpdateLifecycle(blink::WebLifecycleUpdate::kLayout,
                               blink::DocumentUpdateReason::kInput);
     blink::WebFrameWidget* widget = Widget();
-    return widget->HandleInputEvent(
+    const blink::WebInputEventResult result = widget->HandleInputEvent(
         blink::WebCoalescedInputEvent(event, ui::LatencyInfo()));
+    EndPageDrag();
+    return result;
+  }
+
+  // A drag that starts in the page waits for a browser process to run it, and
+  // until then the widget takes no input. Nothing runs it here, so end it at
+  // once, as if the user had given up: the page gets dragstart and dragend.
+  void EndPageDrag() {
+    if (!MainFrame() || !Widget()->DoingDragAndDrop()) {
+      return;
+    }
+    blink::mojom::blink::FrameWidget* widget = Widget();
+    widget->DragSourceEndedAt(gfx::PointF(), gfx::PointF(),
+                              ui::mojom::blink::DragOperation::kNone,
+                              base::DoNothing());
   }
 
   // Scrolls the nearest box under `point` that can move that way.
@@ -575,6 +646,17 @@ EMSCRIPTEN_KEEPALIVE void manganese_wheel(float x,
                                           float dy,
                                           int modifiers) {
   Engine::Get().Wheel(x, y, dx, dy, modifiers);
+}
+
+// `phase`: 0 enter, 1 over, 2 leave, 3 drop. The data is the one last
+// described (drag.h). `allowed` is a mask of DragOperations, and the result is
+// one of them: what the page would do with a drop here.
+EMSCRIPTEN_KEEPALIVE int manganese_drag(int phase,
+                                        float x,
+                                        float y,
+                                        int modifiers,
+                                        int allowed) {
+  return Engine::Get().Drag(phase, x, y, modifiers, allowed);
 }
 
 // `type`: 0 raw key down, 1 character, 2 key up.

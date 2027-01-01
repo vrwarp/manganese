@@ -817,6 +817,11 @@ void ReadBlobUrl(
                      std::move(callback)));
 }
 
+scoped_refptr<blink::BlobDataHandle> CreateBlob(const std::string& type,
+                                                std::vector<uint8_t> bytes) {
+  return HandleFor(blink::String::FromUtf8(type), MakeBytes(std::move(bytes)));
+}
+
 GURL AddChosenFile(const std::string& name,
                    const std::string& type,
                    std::vector<uint8_t> bytes) {

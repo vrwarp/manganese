@@ -189,6 +189,23 @@ function tick() {
   schedule(idleTicks > 200 ? 30 : 4);
 }
 
+// Hands one of the host's files to the engine, which copies what it keeps.
+function withFile(name, type, bytes, use) {
+  const data = new Uint8Array(bytes);
+  const pointer = engine._malloc(data.length || 1);
+  if (!pointer) {
+    host.console(3, `${name}: too large to open`);
+    return;
+  }
+  engine.HEAPU8.set(data, pointer >>> 0);
+  try {
+    withString(name, (n) => withString(type, (t) =>
+        use(n, t, pointer, data.length)));
+  } finally {
+    engine._free(pointer);
+  }
+}
+
 const commands = {
   async start({ canvas, width, height, scale, fonts, relay, siteStorage, ...site }) {
     ({ packed } = site);
@@ -249,22 +266,31 @@ const commands = {
   },
   filesChosen({ id, files }) {
     for (const { name, type, lastModified, bytes } of files) {
-      const data = new Uint8Array(bytes);
-      const pointer = engine._malloc(data.length || 1);
-      if (!pointer) {
-        host.console(3, `${name}: too large to open`);
-        continue;
-      }
-      engine.HEAPU8.set(data, pointer >>> 0);
-      try {
-        withString(name, (n) => withString(type, (t) =>
-            engine._manganese_file_chosen(id, n, t, lastModified, pointer,
-                                          data.length)));
-      } finally {
-        engine._free(pointer);
-      }
+      withFile(name, type, bytes, (n, t, pointer, length) =>
+          engine._manganese_file_chosen(id, n, t, lastModified, pointer,
+                                        length));
     }
     engine._manganese_files_done(id);
+  },
+  // One step of a drag from outside. Entering and dropping describe the data.
+  drag({ phase, id, x, y, modifiers, allowed, items, effectAllowed }) {
+    if (items) {
+      withString(effectAllowed, (e) => engine._manganese_drag_begin(e));
+      for (const { kind, type, text, name, lastModified, bytes } of items) {
+        if (kind === 'string') {
+          withString(type, (t) => withString(text ?? '', (s) =>
+              engine._manganese_drag_string(t, s)));
+        } else {
+          withFile(name ?? '', type, bytes ?? new ArrayBuffer(0),
+                   (n, t, pointer, length) => engine._manganese_drag_file(
+                       n, t, lastModified ?? 0, pointer, length));
+        }
+      }
+    }
+    const operation =
+        engine._manganese_drag(phase, x, y, modifiers, allowed);
+    // Only dragover's: dragenter alone does not say whether a drop is taken.
+    if (phase === 1) postMessage({ type: 'dragEffect', id, effect: operation });
   },
   execute({ script }) {
     withString(script, (p) => engine._manganese_execute(p));
