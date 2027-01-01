@@ -150,27 +150,48 @@ Chromium.
   a page's own button depends on starting the write during the tap.
 - No WebRTC. `<video>`, `<audio>` and Web Audio's output are played by your
   browser, with its codecs, so what plays depends on it; they have been tried
-  in Chromium only, not in Safari. Not there: Media Source Extensions (so no
-  YouTube) and HLS, `decodeAudioData()`, sound of a media element routed
-  through Web Audio (it plays directly), protected media,
-  picture-in-picture, and fullscreen. On iPadOS a page cannot set a player's
-  volume, only mute it. A server that answers no range requests has its whole
-  file read first, up to 256 MB.
+  in Chromium only, not in Safari. Media Source Extensions go the same way: what
+  a page appends is handed to a `MediaSource` of your browser, or to a
+  `ManagedMediaSource` on an iPad, and `isTypeSupported()` is your browser's
+  answer. Appends finish only when your browser has finished them, and buffer
+  limits are the engine's estimate (8 MB of sound, 100 MB of video). There are
+  no workers, so no `MediaSource` in one. Not there: HLS played by a `<video>`
+  itself, `decodeAudioData()`, sound of a media element routed through Web Audio
+  (it plays directly), protected media and picture-in-picture. On iPadOS a page
+  cannot set a player's volume, only mute it. A server that answers no range
+  requests has its whole file read first, up to 256 MB.
+- Fullscreen gives the page the whole window, and the screen too where your
+  browser allows it. Neither this nor Media Source Extensions has been tried in
+  Safari.
+- YouTube's pages load and search, but whether its videos play depends on
+  YouTube accepting where you connect from: from the build machine it refused
+  them. There is no Cache Storage (`caches` is absent).
 - WebSockets, server-sent events and streamed `fetch` bodies work, over
   HTTP/1.1. WebSockets have no `permessage-deflate`. A Wisp
   client cannot slow a sender, so what a page is slow to read waits in the
   browser's memory. Documents are still loaded whole before they are shown, and
   request bodies are sent whole.
-- Dragging and dropping within a page: a drag that starts there ends at once,
-  so the page gets `dragstart` and `dragend` and nothing between. Dropping
-  files, text and links from your computer onto a page works, but not folders,
+- Dragging within a page works with a mouse, and on a touch screen after a long
+  press that moves. Nothing can be dragged out to another app. Dropping files,
+  text and links from your computer onto a page works, but not folders,
   `webkitGetAsEntry()` returns `null`, and a file or link dropped where the
-  page does not take it is not opened. Dropping has not been tried in Safari.
+  page does not take it is not opened. Neither has been tried in Safari.
+- Fingers and Apple Pencil give pages touch and pointer events, with Chromium's
+  own gesture recognizer for taps, long presses, scrolls, flings and pinches.
+  There is no overscroll bounce, no double tap to zoom, and scrolling is not as
+  smooth as a browser's compositor makes it. `TOUCH` in `shell/touch.js` turns
+  it off. Tried with Chromium's emulated touch only, not on an iPad.
 - Choosing files works, and so does saving them: `<a download>` with `blob:`,
   `data:` and same-origin addresses, and pages served as attachments. Where the
   browser would not save unasked, a button asks first; that has not been tried
-  in Safari. More than ten downloads in a second are dropped, as in Chromium,
-  and there is no "Save as" dialog (`showSaveFilePicker`).
+  in Safari. More than ten downloads in a second are dropped, as in Chromium.
+- `showOpenFilePicker()` and `showSaveFilePicker()` have no files of yours
+  behind them: what a page writes, to a new file or one it opened, is
+  downloaded as a copy each time it closes the file. No dialog lets you name it.
+  `showDirectoryPicker()` is absent. The origin private file system is kept in
+  your browser's, a directory to a site; its files are held in memory while
+  written (512 MB at most), handles cannot be stored in IndexedDB, and
+  `navigator.storage.estimate()` counts only those files.
 - The JavaScript engine is the slow part. The plan's next step for it is
   generating WebAssembly instead of ARM code.
 
