@@ -35,6 +35,33 @@ const native = {
       keep = stage.offsetHeight;
     },
   },
+  // The same without text, and then text alone, in one block.
+  'layout of boxes': {
+    before() {
+      stage.innerHTML = '<div style="padding:1px"><div style="height:9px"></div></div>'
+          .repeat(ROWS);
+    },
+    run() {
+      stage.style.width = `${300 + ++turn % 200}px`;
+      keep = stage.offsetHeight;
+    },
+  },
+  'layout of text': {
+    before() { stage.textContent = 'some words that wrap '.repeat(ROWS); },
+    run() {
+      stage.style.width = `${300 + ++turn % 200}px`;
+      keep = stage.offsetHeight;
+    },
+  },
+  // Whether it gets faster when it goes on for longer.
+  'layout for 4 s': {
+    long: 4000,
+    before() { stage.innerHTML = rows; },
+    run() {
+      stage.style.width = `${300 + ++turn % 200}px`;
+      keep = stage.offsetHeight;
+    },
+  },
   'build DOM': {
     run() {
       const all = document.createDocumentFragment();
@@ -101,25 +128,31 @@ const script = {
 const median = (values) => values.sort((a, b) => a - b)[values.length >> 1];
 const rest = () => new Promise((resolve) => setTimeout(resolve, 30));
 
-async function measure(job) {
+async function measure(name, job) {
   await rest();
   job.before?.();
   await rest();
   const times = [];
+  // The timing report tells the jobs apart by these, as it does Speedometer's.
+  performance.mark(`${name}.-start`);
   // Several to a look, as a clock may be coarse; the first alone.
   const began = performance.now();
   job.run();
   times.push(performance.now() - began);
   const batch = Math.max(1, Math.ceil(12 / Math.max(times[0], .5)));
   const later = [];
-  while (performance.now() - began < LONG) {
+  while (performance.now() - began < (job.long ?? LONG)) {
     const start = performance.now();
     for (let i = 0; i < batch; ++i) job.run();
     later.push((performance.now() - start) / batch);
+    // As pages do: a browser may be able to tidy up only between tasks.
+    await new Promise((resolve) => setTimeout(resolve));
   }
-  // By then it is as fast as it gets here.
-  const last = later.slice(later.length >> 1);
-  return [times[0], median(last.length ? last : times)];
+  performance.mark(`${name}.-sync-end`);
+  if (!later.length) later.push(times[0]);
+  // By the last half it is as fast as it gets here.
+  return [times[0], median(later.slice(0, Math.ceil(later.length / 4))),
+          median(later.slice(later.length >> 1)), Math.max(...later)];
 }
 
 async function waits() {
@@ -155,20 +188,20 @@ async function waits() {
   const out = document.getElementById('out');
   const lines = [navigator.userAgent,
     `${innerWidth}x${innerHeight} at ${devicePixelRatio}`, '',
-    'ms'.padEnd(22) + 'first'.padStart(9) + 'later'.padStart(9)];
+    'ms'.padEnd(22) + ['first', 'early', 'later', 'slowest'].map((name) => name.padStart(9)).join('')];
   for (const [kind, jobs] of Object.entries({ native, script })) {
     lines.push(`- ${kind}`);
     for (const [name, job] of Object.entries(jobs)) {
       out.value = `Running: ${name}…`;
-      const [first, later] = await measure(job);
-      lines.push(name.padEnd(22) + first.toFixed(1).padStart(9) +
-                 later.toFixed(2).padStart(9));
+      const times = await measure(name, job);
+      lines.push(name.padEnd(22) +
+                 times.map((time) => time.toFixed(2).padStart(9)).join(''));
     }
   }
   stage.replaceChildren();
   lines.push('- waits');
   for (const [name, time] of Object.entries(await waits())) {
-    lines.push(name.padEnd(22) + ''.padStart(9) + time.toFixed(2).padStart(9));
+    lines.push(name.padEnd(22) + ''.padStart(18) + time.toFixed(2).padStart(9));
   }
   out.value = lines.join('\n');
   console.log('COMPARED\n' + out.value);
