@@ -9,6 +9,7 @@
 // a new tab is in the toolbar instead.
 
 import { badge } from './home.js';
+import { iconOf, onIcons } from './favicons.js';
 
 const KEY = 'manganese:tabs';
 const MOST = 100;    // Tabs.
@@ -27,11 +28,14 @@ const hostOf = (url) => {
 // onActivate(tab) is called when another tab comes to the front, and
 // onClose(tab) to close one that the engine holds, which answers with
 // removed() unless the page objects.
-export function createTabs({ element, header, appleHost, onActivate, onClose }) {
+// onRemove(tab) says that one not in front is gone.
+export function createTabs({ element, header, appleHost, onActivate, onClose,
+                             onRemove }) {
   const list = element.querySelector('[role=tablist]');
   const tabs = [];
   const closed = [];  // {url, title, index}, the latest last.
   let active = null;
+  let ground = null;  // The ordinary tab shown, which a pop-up may lie over.
   let nextId = 0;  // The engine numbers the tabs that pages open below zero.
   let saveTimer = 0;
 
@@ -48,6 +52,7 @@ export function createTabs({ element, header, appleHost, onActivate, onClose }) 
     live: false,  // The engine holds its page.
     returnTo: null,  // The tab to go back to if this one closes first.
     blocked: null,  // Pop-ups not opened: {origin, count, openable}.
+    popup: null,  // {width, height} if it is one. See popups.js. Not in the strip.
     ...values,
   });
 
@@ -138,7 +143,8 @@ export function createTabs({ element, header, appleHost, onActivate, onClose }) 
   }
 
   function render() {
-    const several = tabs.length > 1;
+    const several = tabs.filter((tab) => !tab.popup).length > 1;
+    const front = ground;
     // The page is made shorter or taller only as the second tab comes or goes.
     document.documentElement.toggleAttribute('data-tabs', several);
     element.hidden = !several;
@@ -149,17 +155,19 @@ export function createTabs({ element, header, appleHost, onActivate, onClose }) 
       const text = label(tab);
       const page = tab.home ? '' : tab.pending ?? tab.url;
       const of = isWeb(page) ? hostOf(page) : '';
-      if (tab.view.badged !== of) {
-        tab.view.badged = of;
+      const shows = of && (iconOf(page) ?? of);
+      if (tab.view.badged !== shows) {
+        tab.view.badged = shows;
         tab.view.badge?.remove();
         tab.view.badge = of ? badge(page) : null;
         if (tab.view.badge) select.prepend(tab.view.badge);
       }
       name.textContent = text;
       select.title = text;
-      select.setAttribute('aria-selected', tab === active);
+      item.hidden = !!tab.popup;
+      select.setAttribute('aria-selected', tab === front);
       close.setAttribute('aria-label', `Close ${text}`);
-      item.classList.toggle('active', tab === active);
+      item.classList.toggle('active', tab === front);
       // Moved only if out of place: moving an element ends a press on it.
       if (list.children[index] !== item) {
         list.insertBefore(item, list.children[index] ?? null);
@@ -175,13 +183,14 @@ export function createTabs({ element, header, appleHost, onActivate, onClose }) 
     clearTimeout(saveTimer);
     saveTimer = 0;
     if (!active) return;
-    const kept = tabs.map((tab) => {
+    const ordinary = tabs.filter((tab) => !tab.popup);
+    const kept = ordinary.map((tab) => {
       const url = tab.url ?? tab.pending;
       return !tab.home && isWeb(url) ? { url, title: tab.title } : {};
     });
     try {
       localStorage.setItem(KEY, JSON.stringify(
-          { tabs: kept, active: tabs.indexOf(active) }));
+          { tabs: kept, active: ordinary.indexOf(ground) }));
     } catch (error) {
       console.warn(`The tabs were not saved: ${error.message}`);
     }
@@ -198,6 +207,7 @@ export function createTabs({ element, header, appleHost, onActivate, onClose }) 
     // The user went elsewhere: closing either no longer leads back.
     if (active && tab.returnTo !== active) active.returnTo = null;
     active = tab;
+    if (!tab.popup) ground = tab;
     changed();
     reveal();
     onActivate(tab);
@@ -225,9 +235,9 @@ export function createTabs({ element, header, appleHost, onActivate, onClose }) 
 
   // A tab that the engine made, for a pop-up or a link. It has no address until
   // its page commits one.
-  function adopt({ id, opener, foreground }) {
+  function adopt({ id, opener, foreground, popup }) {
     const from = byId(opener);
-    const tab = make({ opener, live: true, id,
+    const tab = make({ opener, live: true, id, popup: popup ?? null,
                        returnTo: foreground ? from : null });
     insert(tab, from);
     if (foreground) activate(tab);
@@ -250,15 +260,30 @@ export function createTabs({ element, header, appleHost, onActivate, onClose }) 
     for (const one of tabs) {
       if (one.returnTo === tab) one.returnTo = null;
     }
-    if (tab !== active) {
+    if (tab === ground) ground = null;
+    if (tab !== active && ground) {
       changed();
+      onRemove(tab);
       return;
     }
-    active = null;
-    // As in Chrome: back to the page that opened it, or else the neighbor.
-    if (!tabs.length) open();
-    else activate(tabs.includes(tab.returnTo) ? tab.returnTo
-        : tabs[Math.min(index, tabs.length - 1)]);
+    if (tab === active) active = null;
+    // As in Chrome: back to the page that opened it, or else the neighbor. From a
+    // pop-up, to the page that it was over.
+    const ordinary = tabs.filter((one) => !one.popup);
+    if (!ordinary.length) open();
+    else if (ground) activate(ground);
+    else if (ordinary.includes(tab.returnTo)) activate(tab.returnTo);
+    else activate(ordinary.find((one) => tabs.indexOf(one) >= index) ??
+                  ordinary.at(-1));
+  }
+
+  // Makes an ordinary tab of a pop-up.
+  function promote(tab) {
+    tab.popup = null;
+    ground = tab;
+    changed();
+    reveal();
+    onActivate(tab);
   }
 
   function requestClose(tab) {
@@ -299,8 +324,9 @@ export function createTabs({ element, header, appleHost, onActivate, onClose }) 
     const mod = appleHost ? e.metaKey : e.ctrlKey;
     let act = null;
     if (e.ctrlKey && e.key === 'Tab') {
-      act = () => activate(tabs[(tabs.indexOf(active) +
-          (e.shiftKey ? tabs.length - 1 : 1)) % tabs.length]);
+      const ordinary = tabs.filter((tab) => !tab.popup);
+      act = () => activate(ordinary[(ordinary.indexOf(ground) +
+          (e.shiftKey ? ordinary.length - 1 : 1)) % ordinary.length]);
     } else if (!mod || e.altKey) {
       return;
     } else if (e.code === 'KeyT') {
@@ -309,7 +335,8 @@ export function createTabs({ element, header, appleHost, onActivate, onClose }) 
       act = () => requestClose(active);
     } else if (/^Digit[1-9]$/.test(e.code) && !e.shiftKey) {
       const digit = Number(e.code[5]);
-      act = () => activate(tabs[digit === 9 ? tabs.length - 1 : digit - 1]);
+      const ordinary = tabs.filter((tab) => !tab.popup);
+      act = () => activate(ordinary.at(digit === 9 ? -1 : digit - 1));
     }
     if (!act || document.querySelector('dialog[open]')) return;
     e.preventDefault();
@@ -321,13 +348,16 @@ export function createTabs({ element, header, appleHost, onActivate, onClose }) 
   for (const button of header.querySelectorAll('.new-tab')) {
     button.onclick = () => open();
   }
+  onIcons(render);
   addEventListener('pagehide', save);
   new ResizeObserver(reveal).observe(element);
 
   return {
     get active() { return active; },
+    // The one that the toolbar is about.
+    get front() { return ground ?? active; },
     get all() { return [...tabs]; },
-    byId, open, adopt, activate, changed, save, start, remove, reopen,
+    byId, promote, open, adopt, activate, changed, save, start, remove, reopen,
     close: requestClose,
   };
 }
