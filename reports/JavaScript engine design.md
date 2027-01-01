@@ -1,8 +1,7 @@
 # Design: V8's ARM code as WebAssembly
 
-Status, 2027-01-01: proposed. Nothing of it is built. It answers
-"JavaScript engine brief.md", and waits for a run of `shell/jit-bench.html` on the
-iPad and for the user's word.
+Status, 2027-01-01: the user has approved the direction, and the iPad's numbers
+allow it. Stage 1 begins. It answers "JavaScript engine brief.md".
 
 ## In short
 
@@ -66,28 +65,47 @@ A CPU profile of the same gives the simulator 57% and garbage collection 19%, wh
 the brief's has 63% and 8%. The simulator took some 5 ns for an instruction there,
 with the profiler's own cost, against 3 in the small loops below.
 
-The same few instructions, simulated and as WebAssembly (`jit-bench.html`, in
-Chromium; **Safari's numbers are still missing**, and decide the points below that
-are marked with *):
+The same few instructions, simulated and as WebAssembly (`jit-bench.html`), in ns
+for each ARM instruction:
 
-| | ns per ARM instruction |
-| --- | --- |
-| Simulated | 3.1 to 3.4 |
-| A loop, registers in locals, in globals or in memory | 0.4 |
-| Calls that nest, within and between modules | 0.3 to 0.5 |
-| Tail calls, within and between modules | 0.5 and 1.7 |
-| Back to a loop that calls the next function | 2.5 |
+| | iPad, Safari 27.2 | x86, Chromium |
+| --- | --- | --- |
+| Simulated: a loop, and calls | 3.0, 3.8 | 3.1, 3.4 |
+| A loop, registers in locals | 0.34 | 0.38 |
+| The same, registers in memory | 1.27 | 0.39 |
+| Calls that nest, within and between modules | 0.32, 0.40 | 0.46, 0.53 |
+| Tail calls, within and between modules | 1.38, 1.48 | 0.54, 1.70 |
+| Back to a loop that calls the next function | 2.33 | 2.50 |
+| A function of 512 blocks, 49 KB | 0.34 | 0.37 |
+| A function of 2048 blocks, 196 KB | 0.95 | 0.37 |
+| 800 functions of 100 instructions: calls 2 to 10 | 7.0 | 1.3 |
+| Calls 11 to 50 | 6.0 | 1.0 |
+| Calls 51 to 200 | 1.4 | 0.8 |
+| Calls 1001 to 5000 | 1.2 | 0.8 |
 
-A module of one function of 1 KB takes 57 us to make, one of a hundred takes 3 us
-for each. A function of 2048 blocks runs as fast as one of four.
+A module of one function of 1 KB takes 28 us to make on the iPad, one of a hundred
+2.5 us for each. Calls nested 319 to 2764 deep there, without a clear pattern.
+
+What the iPad adds:
+
+- **Hot code is 9 times as fast as simulated**, more than the 5 asked for.
+- **New code is slower than simulated, twice, for some 50 calls.** Then it is 2 to 3
+  times as fast, and 9 times only once Safari has optimized it. So the gain depends
+  on how much of the time is in code that gets that far. Translating what runs
+  seldom loses.
+- **Registers have to be in locals**: in memory they cost four times as much.
+- **Somewhere between 49 and 196 KB, Safari stops optimizing a function.**
+- Making modules is cheap. Waiting for them to get fast is not.
+- At worst some 300 small calls fit on the stack.
 
 ### What that rules out
 
 - **A compiler from bytecode, as the first step.** Bytecode handlers are 4%. Code
   made from bytecode would call the same inline caches, in the simulator.
 - **A way to call that leaves the WebAssembly stack empty**, by tail calls or by
-  going back to a loop. It loses most of the gain between modules.*
-- **One module per function.***
+  going back to a loop. It loses most of the gain between
+  modules, and on the iPad within one too.
+- **Translating code when it is new.**
 
 ## How it works
 
@@ -142,8 +160,9 @@ The same translator in the engine, writing WebAssembly itself, as clang is not
 there.
 
 - **What:** code that the simulator has entered or looped in often enough. The
-  count is kept by piece of code. The threshold comes from the iPad.*
-- **When:** in batches, between tasks or once enough has gathered.* Instances share
+  count is kept by piece of code. At
+  first 200 calls.
+- **When:** in batches, between tasks or once enough has gathered Instances share
   the engine's memory and table.
 - **Change:** `FlushICache()` is called for all code that V8 writes, moves or
   patches. It drops the translations there. A function that is running checks after
@@ -181,7 +200,8 @@ each instruction to cost the same:
 | Stage 2, eight times, 3% for translating | 8x | 8x | 3.4 |
 
 So **3 is within reach but without much to spare**: it takes about five times the
-speed in practice. The loops above reach eight, but are kinder than real code.
+speed in practice. Code that Safari has optimized reaches nine in the loops above,
+which are kinder than real code, and code it has not reaches two to three.
 
 ### How we would notice being wrong
 
