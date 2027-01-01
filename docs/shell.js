@@ -302,7 +302,7 @@ const menu = createMenu({
   view: $('view'), getScale: () => scale, clipboard, navigate, step, focusPage,
   reload: () => $('reload').onclick(),
   canGo: (by) => (by < 0 ? tabs.active.back : tabs.active.forward),
-  inspect: ({ x, y }) => devtools.open({ x, y }),
+  inspect: ({ node }) => devtools.open(node),
 });
 const cookieAsks = new Map();  // By id: who waits for the engine's answer.
 let lastCookieAsk = 0;

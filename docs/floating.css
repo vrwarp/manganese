@@ -1,0 +1,6 @@
+.floating { position: fixed !important; z-index: 4; margin: 0 !important; overflow: hidden; border: 1px solid #c8c8cc !important; border-radius: 12px; box-shadow: 0 10px 40px #0005; }
+.floating.collapsed { visibility: hidden; pointer-events: none; }
+.floating-corner { position: absolute; right: 0; bottom: 0; z-index: 1; width: 26px; height: 26px; cursor: nwse-resize; touch-action: none; background: linear-gradient(135deg, transparent 55%, #8e8e93 55% 60%, transparent 60% 70%, #8e8e93 70% 75%, transparent 75%); }
+.floating-corner[hidden] { display: none; }
+.bubble { position: fixed; z-index: 4; display: grid; place-items: center; width: 56px; height: 56px; padding: 0; border: 1px solid #c8c8cc; border-radius: 28px; background: #f2f2f4; box-shadow: 0 4px 18px #0005; touch-action: none; }
+.bubble[hidden] { display: none; }
