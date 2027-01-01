@@ -116,6 +116,10 @@ difference over by hand.
   has read them does not write that code. Parts of `reports/` and `research_notes/`
   describe them; "JavaScript engine brief.md" in `reports/` says which, and is where
   that work starts.
+- The engine is linked for threads, but none is started yet, and it has to go on
+  working without: `shell/unshare.js` runs the same file where memory cannot be
+  shared. What the host takes out of `HEAPU8` it has to copy (`slice()`), since
+  many of the browser's functions refuse shared memory.
 - There is one thread. What waits for a thread pool, a browser process or a GPU
   process waits for ever, or fails a `CHECK`. Look for how others were answered.
 - Exports (`EMSCRIPTEN_KEEPALIVE`) return promises in the Worker, as the engine
@@ -132,6 +136,7 @@ difference over by hand.
     node tools/check_features.mjs                 # what a user does, a minute
     node tools/check_features.mjs --page-gpu      # drawn as in Safari
     node tools/check_features.mjs --compositor
+    node tools/check_features.mjs --no-threads    # where memory cannot be shared
     node tools/check_pages.mjs                    # nine real pages, from the internet
     node tools/check_pages.mjs --page-gpu
 

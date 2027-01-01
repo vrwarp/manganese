@@ -10,6 +10,7 @@
 //
 //   --page-gpu      draw from the page, as in Safari
 //   --compositor    draw through Chromium's compositor
+//   --no-threads    without shared memory, as where browsers give none
 //   --shots DIR     screenshots of the end of each check
 //
 // Needs dist/ and Playwright. Exits with 1 if something failed.
@@ -28,6 +29,7 @@ const { values: options, positionals } = parseArgs({
   options: {
     'page-gpu': { type: 'boolean', default: false },
     compositor: { type: 'boolean', default: false },
+    'no-threads': { type: 'boolean', default: false },
     shots: { type: 'string' },
   },
 });
@@ -89,6 +91,7 @@ class App {
     await page.goto(`http://127.0.0.1:${port}/#scale=${scale}${hash}` +
         (options['page-gpu'] ? '&gpu=page' : '') +
         (options.compositor ? '&compositor=1' : '') +
+        (options['no-threads'] ? '&threads=0' : '') +
         `&url=${encodeURIComponent(app.url('/'))}`);
     await app.hears('ready', 40000);
     await app.rest(800);  // To be drawn and take input.
