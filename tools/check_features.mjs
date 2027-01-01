@@ -403,6 +403,30 @@ const checks = {
     await app.hears('got b.txt');
     return app;
   },
+  // What sites are told the browser is: pages, and their servers.
+  async agent(name) {
+    const app = await App.open(name, { '/': `${READY}<script>
+      addEventListener('load', () => console.log('T is ' + navigator.userAgent));
+      </script>` });
+    await app.hears('is Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36');
+    let sent;
+    app.site.prependListener('request', (request) => {
+      if (request.url === '/') sent = request.headers['user-agent'];
+    });
+    const set = async (text) => {
+      await app.page.click('#settings-button');
+      await app.page.click('#tab-connection');
+      await app.page.fill('#user-agent', text);
+      await app.page.click('#settings-save');
+    };
+    await set('Tést/1.0 (mine)');
+    await app.hears('is Tst/1.0 (mine)', 40000);
+    equal(sent, 'Tst/1.0 (mine)', 'the header');
+    await app.rest(500);
+    await set('');
+    await app.hears('is Mozilla/5.0 (X11', 40000);
+    return app;
+  },
   async cursor(name) {
     const dot = '<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20">' +
         '<rect width="20" height="20" fill="red"/></svg>';
@@ -448,6 +472,7 @@ const checks = {
         console.log('T laid out');
       });</script>` });
     await app.page.click('#settings-button');
+    await app.page.click('#tab-developer');
     await app.page.click('#timing-start');
     await app.hears('laid out');
     await app.page.click('text=Stop and show');
