@@ -5263,7 +5263,7 @@ var stringToUTF8Array = (str, heap, outIdx, maxBytesToWrite) => {
   
       // Only cache full string reads (when maxBytesToRead is omitted).
       // We use `== null` here since its shorter than `=== undefined`
-      var useCache = maxBytesToRead == null && ptr >= 1024 && ptr < 21556128;
+      var useCache = maxBytesToRead == null && ptr >= 1024 && ptr < 21556192;
       if (useCache) {
         var rtn = UTF8ToString_cache[ptr];
         if (rtn != null) {
