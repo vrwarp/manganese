@@ -95,6 +95,8 @@ executable("engine") {
     "engine.cc",
     "engine_crypto.cc",
     "engine_crypto.h",
+    "favicon.cc",
+    "favicon.h",
     "fetch_loader.cc",
     "fetch_loader.h",
     "file_chooser.cc",

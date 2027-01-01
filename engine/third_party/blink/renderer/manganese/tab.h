@@ -33,6 +33,9 @@
 #include "ui/gfx/geometry/size.h"
 #include "url/gurl.h"
 
+// Before a frame: says to the host whose it is.
+extern "C" void manganese_js_tab_shown(int tab);
+
 namespace blink {
 class LocalFrame;
 class WebFrameWidgetImpl;
@@ -73,6 +76,8 @@ class Tab final : public blink::WebViewClient,
   static Tab* Find(int id);
   // The tab that `view` is the view of, or null.
   static Tab* Of(const blink::WebView* view);
+  // The tab whose frames have this surface id, or null.
+  static Tab* OfSurface(const viz::LocalSurfaceId& id);
   static int Count();
   // See SessionHistory.
   static void ReleaseLeftDocuments();
@@ -105,8 +110,12 @@ class Tab final : public blink::WebViewClient,
   bool shown() const { return shown_; }
   void Show();
   void Hide();
-  // Takes on the screen's size, if that changed.
+  // Whether it is the one that has the user's input.
+  void SetFocused(bool focused);
+  // The size and pixel ratio of where it is shown, which Fit() takes on.
+  void SetPlace(const gfx::Size& size, float scale);
   void Fit();
+  const gfx::Size& size() const { return size_; }
   void SetNeedsFrame() { needs_frame_ = true; }
   bool TakeNeedsFrame();
 
@@ -156,6 +165,8 @@ class Tab final : public blink::WebViewClient,
   mojo::AssociatedRemote<blink::mojom::blink::FrameWidget>
       frame_widget_remote_;
   mojo::AssociatedRemote<blink::mojom::blink::Widget> widget_remote_;
+  gfx::Size place_;
+  float place_scale_ = 0;
   gfx::Size size_;
   float scale_ = 0;
   viz::ParentLocalSurfaceIdAllocator surface_ids_;

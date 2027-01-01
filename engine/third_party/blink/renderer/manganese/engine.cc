@@ -8,6 +8,7 @@
 // GPU.
 
 #include <algorithm>
+#include <emscripten/em_js.h>
 #include <emscripten/emscripten.h>
 #include <malloc.h>
 #include <stdint.h>
@@ -97,24 +98,51 @@ class Engine final {
     size_ = gfx::Size(width, height);
     Tab::SetScreen(size_, scale);
     if (Tab* tab = Active()) {
+      tab->SetPlace(size_, scale);
       tab->Fit();
       tab->SetNeedsFrame();
     }
   }
 
-  // Puts the tab `id` in front, making it if there is none.
-  void Activate(int id) {
+  // Puts the tab `id` in front, in a place of this size, making it if there is
+  // none. `beside` is the tab that stays to be seen next to it, without input,
+  // or 0.
+  void Activate(int id, int width, int height, float scale, int beside) {
     Tab& next = Tab::Create(id);
     Tab* old = Active();
-    if (old == &next) {
-      return;
+    if (old != &next) {
+      CancelTouches();  // The old one's.
     }
-    CancelTouches();  // The old one's.
     active_ = id;
-    if (old) {
-      old->Hide();
+    for (Tab* tab : {old, Tab::Find(beside_)}) {
+      if (!tab || tab == &next) {
+        continue;
+      }
+      if (tab->id() == beside) {
+        tab->SetFocused(false);
+      } else {
+        tab->Hide();
+      }
     }
-    next.Show();
+    beside_ = beside == id ? 0 : beside;
+    next.SetPlace(gfx::Size(width, height), scale);
+    if (next.shown()) {
+      next.SetFocused(true);
+      next.Fit();
+      next.SetNeedsFrame();
+    } else {
+      next.Show();
+    }
+  }
+
+  // The place where a tab is shown has changed.
+  void Place(int id, int width, int height, float scale) {
+    if (Tab* tab = Tab::Find(id)) {
+      tab->SetPlace(gfx::Size(width, height), scale);
+      if (tab->shown()) {
+        tab->Fit();
+      }
+    }
   }
 
   blink::WebViewImpl* View() {
@@ -149,32 +177,42 @@ class Engine final {
       Tick();
       return TakeCompositorFrameDrawn() ? kPresented : kNoFrame;
     }
-    Tab* tab = Active();
-    if (!tab || !tab->TakeNeedsFrame()) {
-      return kNoFrame;
+    uintptr_t result = kNoFrame;
+    for (Tab* tab : {Active(), Tab::Find(beside_)}) {
+      if (tab && tab->TakeNeedsFrame()) {
+        const uintptr_t drawn = Draw(*tab);
+        result = drawn == kNoFrame ? result : drawn;
+      }
     }
-    View()->GetPage()->Animate(base::TimeTicks::Now());
-    if (!MainFrame()) {
+    return result;
+  }
+
+  // Returns as Frame().
+  uintptr_t Draw(Tab& tab) {
+    tab.view()->GetPage()->Animate(base::TimeTicks::Now());
+    if (!tab.MainFrame()) {
       return kNoFrame;
     }
     SetPaintingForGpu(has_gpu_);
-    Widget()->UpdateLifecycle(blink::WebLifecycleUpdate::kAll,
+    tab.Widget()->UpdateLifecycle(blink::WebLifecycleUpdate::kAll,
                               blink::DocumentUpdateReason::kBeginMainFrame);
     // Runs the steps that follow a frame, IntersectionObserver's among them,
     // which lazy loading and muted videos that start when in view rely on. A
     // compositor would ask for them.
-    if (blink::LocalFrameView* view = MainFrame()->GetFrame()->View()) {
+    if (blink::LocalFrameView* view = tab.MainFrame()->GetFrame()->View()) {
       view->DidBeginMainFrame();
-      View()->GetPage()->Animator().PostAnimate();
+      tab.view()->GetPage()->Animator().PostAnimate();
     }
     // Apart from drawing it: this may leave the task, and with it the canvas's
     // texture would be gone.
     cc::PaintRecorder recorder;
-    Paint(*recorder.beginRecording());
+    Paint(tab, *recorder.beginRecording());
     cc::PaintRecord record = recorder.finishRecordingAsPicture();
     const StayOnStack stay_on_stack;
+    const gfx::Size size = tab.size();
+    manganese_js_tab_shown(tab.id());
     if (SkCanvas* gpu_canvas =
-            has_gpu_ ? BeginGpuFrame(size_.width(), size_.height()) : nullptr) {
+            has_gpu_ ? BeginGpuFrame(size.width(), size.height()) : nullptr) {
       gpu_canvas->clear(SK_ColorWHITE);
       cc::SkiaPaintCanvas canvas(gpu_canvas);
       canvas.drawPicture(std::move(record));
@@ -183,8 +221,8 @@ class Engine final {
       return kPresented;
     }
     SetPaintingForGpu(false);
-    if (bitmap_.width() != size_.width() || bitmap_.height() != size_.height()) {
-      bitmap_.allocPixels(SkImageInfo::Make(size_.width(), size_.height(),
+    if (bitmap_.width() != size.width() || bitmap_.height() != size.height()) {
+      bitmap_.allocPixels(SkImageInfo::Make(size.width(), size.height(),
                                             kRGBA_8888_SkColorType,
                                             kPremul_SkAlphaType));
     }
@@ -472,13 +510,13 @@ class Engine final {
 
   // PaintContent draws the page as it is before pinch zoom, which a compositor
   // would apply.
-  void Paint(cc::PaintCanvas& canvas) {
+  static void Paint(Tab& tab, cc::PaintCanvas& canvas) {
     const blink::VisualViewport& viewport =
-        View()->GetPage()->GetVisualViewport();
+        tab.view()->GetPage()->GetVisualViewport();
     canvas.scale(viewport.Scale(), viewport.Scale());
     const blink::ScrollOffset offset = viewport.GetScrollOffset();
     canvas.translate(-offset.x(), -offset.y());
-    View()->PaintContent(&canvas, gfx::Rect(size_));
+    tab.view()->PaintContent(&canvas, gfx::Rect(tab.size()));
   }
 
   // Scrolls the nearest box under `point` that can move that way, going out
@@ -533,6 +571,7 @@ class Engine final {
   }
 
   int active_ = 0;  // The id of the tab in front.
+  int beside_ = 0;  // Seen next to it: a pop-up, or the page below one.
   gfx::Size size_;
   bool has_gpu_ = false;
   bool composited_ = false;  // Draws through Chromium's compositor.
@@ -569,8 +608,19 @@ EMSCRIPTEN_KEEPALIVE void manganese_resize(int width, int height, float scale) {
 }
 
 // Brings a tab to the front. The host's ids are positive.
-EMSCRIPTEN_KEEPALIVE void manganese_activate_tab(int id) {
-  Engine::Get().Activate(id);
+EMSCRIPTEN_KEEPALIVE void manganese_activate_tab(int id,
+                                                 int width,
+                                                 int height,
+                                                 float scale,
+                                                 int beside) {
+  Engine::Get().Activate(id, width, height, scale, beside);
+}
+
+EMSCRIPTEN_KEEPALIVE void manganese_place_tab(int id,
+                                              int width,
+                                              int height,
+                                              float scale) {
+  Engine::Get().Place(id, width, height, scale);
 }
 
 EMSCRIPTEN_KEEPALIVE void manganese_exit_fullscreen() {

@@ -33,6 +33,7 @@
 #include "third_party/blink/renderer/manganese/frame_renderer.h"
 #include "third_party/blink/renderer/manganese/gpu_presenter.h"
 #include "third_party/blink/renderer/manganese/stack.h"
+#include "third_party/blink/renderer/manganese/tab.h"
 #include "third_party/blink/renderer/platform/widget/compositing/layer_tree_settings.h"
 #include "third_party/blink/renderer/platform/widget/manganese_compositor_hooks.h"
 #include "third_party/skia/include/core/SkCanvas.h"
@@ -304,8 +305,14 @@ class FrameSink final : public cc::LayerTreeFrameSink,
       override {
     return std::make_unique<Tiles>(images_);
   }
+  void SetLocalSurfaceId(const viz::LocalSurfaceId& id) override {
+    surface_ = id;
+  }
   void SubmitCompositorFrame(viz::CompositorFrame frame, bool) override {
     const StayOnStack stay_on_stack;  // The canvas's texture is the task's.
+    if (Tab* tab = Tab::OfSurface(surface_)) {
+      manganese_js_tab_shown(tab->id());
+    }
     if (renderer_.Draw(frame)) {
       drawn_ = true;
     }
@@ -342,6 +349,7 @@ class FrameSink final : public cc::LayerTreeFrameSink,
   viz::ExternalBeginFrameSource begin_frames_{this};
   uint64_t sequence_ = viz::BeginFrameArgs::kStartingFrameNumber;
   bool needs_begin_frames_ = false;
+  viz::LocalSurfaceId surface_;
   bool drawn_ = false;
   base::WeakPtrFactory<FrameSink> weak_factory_{this};
 };
