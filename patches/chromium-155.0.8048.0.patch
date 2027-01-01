@@ -3386,6 +3386,79 @@ index cccfafe..35a6947 100644
    return "";
  #elif BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
    return "Linux x86_64";
+diff --git a/third_party/blink/renderer/core/frame/local_frame.cc b/third_party/blink/renderer/core/frame/local_frame.cc
+index 2353698..d404d16 100644
+--- a/third_party/blink/renderer/core/frame/local_frame.cc
++++ b/third_party/blink/renderer/core/frame/local_frame.cc
+@@ -153,6 +153,9 @@
+ #include "third_party/blink/renderer/core/frame/frame_serializer.h"
+ #include "third_party/blink/renderer/core/frame/local_dom_window.h"
+ #include "third_party/blink/renderer/core/frame/local_frame_client.h"
++#if defined(__EMSCRIPTEN__)
++#include "third_party/blink/renderer/core/frame/manganese_download_hook.h"
++#endif
+ #include "third_party/blink/renderer/core/frame/local_frame_mojo_handler.h"
+ #include "third_party/blink/renderer/core/frame/local_frame_view.h"
+ #include "third_party/blink/renderer/core/frame/page_scale_constraints_set.h"
+@@ -272,6 +275,16 @@
+ 
+ namespace blink {
+ 
++#if defined(__EMSCRIPTEN__)
++namespace {
++ManganeseDownloadHandler g_manganese_download_handler = nullptr;
++}  // namespace
++
++void SetManganeseDownloadHandler(ManganeseDownloadHandler handler) {
++  g_manganese_download_handler = handler;
++}
++#endif
++
+ namespace {
+ 
+ // Max size in bytes of the Vector used in ForceSynchronousDocumentInstall to
+@@ -4072,6 +4085,13 @@ void LocalFrame::DownloadURL(
+     return;
+   }
+ 
++#if defined(__EMSCRIPTEN__)
++  if (g_manganese_download_handler) {
++    g_manganese_download_handler(request);
++    return;
++  }
++#endif
++
+   auto params = mojom::blink::DownloadURLParams::New();
+   const KURL& url = request.Url();
+   // Pass data URL through blob.
+diff --git b/third_party/blink/renderer/core/frame/manganese_download_hook.h b/third_party/blink/renderer/core/frame/manganese_download_hook.h
+new file mode 100644
+index 0000000..3571689
+--- /dev/null
++++ b/third_party/blink/renderer/core/frame/manganese_download_hook.h
+@@ -0,0 +1,22 @@
++// Copyright 2026 The Manganese Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef THIRD_PARTY_BLINK_RENDERER_CORE_FRAME_MANGANESE_DOWNLOAD_HOOK_H_
++#define THIRD_PARTY_BLINK_RENDERER_CORE_FRAME_MANGANESE_DOWNLOAD_HOOK_H_
++
++#include "third_party/blink/renderer/core/core_export.h"
++
++namespace blink {
++
++class ResourceRequest;
++
++// There is no browser process to send LocalFrameHost::DownloadURL() to, so the
++// embedder takes the request instead. It is called before the script that
++// asked for the download goes on, and so before it can revoke a blob: URL.
++using ManganeseDownloadHandler = void (*)(const ResourceRequest&);
++CORE_EXPORT void SetManganeseDownloadHandler(ManganeseDownloadHandler handler);
++
++}  // namespace blink
++
++#endif  // THIRD_PARTY_BLINK_RENDERER_CORE_FRAME_MANGANESE_DOWNLOAD_HOOK_H_
 diff --git a/third_party/blink/renderer/core/frame/web_frame_widget_impl.cc b/third_party/blink/renderer/core/frame/web_frame_widget_impl.cc
 index aae6a60..2112314 100644
 --- a/third_party/blink/renderer/core/frame/web_frame_widget_impl.cc
@@ -3809,6 +3882,22 @@ index 335bff5..4e68bdc 100644
        // In-thread case, see (2b) in function comment.
        //
        // When OffscreenCanvas.convertToBlob() occurs on worker thread,
+diff --git a/third_party/blink/renderer/core/html/canvas/canvas_performance_monitor.cc b/third_party/blink/renderer/core/html/canvas/canvas_performance_monitor.cc
+index 413283b..5314645 100644
+--- a/third_party/blink/renderer/core/html/canvas/canvas_performance_monitor.cc
++++ b/third_party/blink/renderer/core/html/canvas/canvas_performance_monitor.cc
+@@ -185,7 +185,11 @@ void CanvasPerformanceMonitor::WillProcessTask(TimeTicks start_time) {
+   // CanvasRenderingContext::DidDraw outside the scope of a task runner.
+   // To resolve the problem, try calling this in the test's tear-down:
+   // CanvasRenderingContext::GetCanvasPerformanceMonitor().ResetForTesting()
++#if !defined(__EMSCRIPTEN__)
++  // manganese dispatches input from the host, outside any task, so a handler
++  // that draws leaves this observing until the next task ends.
+   NOTREACHED();
++#endif
+ }
+ 
+ void CanvasPerformanceMonitor::RecordMetrics(TimeTicks start_time,
 diff --git a/third_party/blink/renderer/core/layout/build.gni b/third_party/blink/renderer/core/layout/build.gni
 index fd9840c..d74a39a 100644
 --- a/third_party/blink/renderer/core/layout/build.gni

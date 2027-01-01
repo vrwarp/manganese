@@ -69,6 +69,8 @@ executable("engine") {
     "blob_store.h",
     "browser_interfaces.cc",
     "browser_interfaces.h",
+    "downloads.cc",
+    "downloads.h",
     "engine.cc",
     "engine_crypto.cc",
     "engine_crypto.h",

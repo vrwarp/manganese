@@ -66,8 +66,12 @@ Chromium.
 - One frame, one tab: no iframes, pop-ups, workers, IndexedDB or cookies
   available to scripts.
 - No sound, video or WebRTC.
-- Downloads do nothing yet, and neither does dropping files on the page.
-  Choosing files works.
+- Dropping files on the page does nothing. Choosing files works, and so does
+  saving them: `<a download>` with `blob:`, `data:` and same-origin addresses,
+  and pages served as attachments. Where the browser would not save unasked, a
+  button asks first; that has not been tried in Safari. More than ten downloads
+  in a second are dropped, as in Chromium, and there is no "Save as" dialog
+  (`showSaveFilePicker`).
 - The JavaScript engine is the slow part. The plan's next step for it is
   generating WebAssembly instead of ARM code.
 

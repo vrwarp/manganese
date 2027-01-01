@@ -762,15 +762,13 @@ void AnswerBlobUrl(
   std::move(callback).Run(std::move(contents));
 }
 
-void FindBlobUrl(
-    const std::string& spec,
+void AnswerWhenReady(
+    scoped_refptr<StoredBlob> blob,
     base::OnceCallback<void(std::optional<BlobContents>)> callback) {
-  auto it = BlobUrls().find(spec);
-  if (it == BlobUrls().end()) {
+  if (!blob) {
     std::move(callback).Run(std::nullopt);
     return;
   }
-  scoped_refptr<StoredBlob> blob = it->second;
   StoredBlob* raw = blob.get();
   raw->WhenReady(
       base::BindOnce(&AnswerBlobUrl, std::move(blob), std::move(callback)));
@@ -809,10 +807,14 @@ void ProvideBlobUrlStore(blink::WebLocalFrame* frame) {
 void ReadBlobUrl(
     const GURL& url,
     base::OnceCallback<void(std::optional<BlobContents>)> callback) {
-  // Looked up in a later task, as the network would answer.
+  // Looked up now, and holding on to the blob: the script may revoke the URL as
+  // soon as this returns. Answered in a later task, as the network would.
+  auto it = BlobUrls().find(url.spec());
   Runner()->PostTask(
       FROM_HERE,
-      base::BindOnce(&FindBlobUrl, url.spec(), std::move(callback)));
+      base::BindOnce(&AnswerWhenReady,
+                     it == BlobUrls().end() ? nullptr : it->second,
+                     std::move(callback)));
 }
 
 GURL AddChosenFile(const std::string& name,

@@ -44,6 +44,69 @@ function step(by) {
   navigate(history[position]);
 }
 
+// Downloads. The name comes from a web page: no path, nothing invisible that
+// would disguise it, and never empty.
+const EXTENSIONS = {
+  'application/json': 'json', 'application/pdf': 'pdf', 'application/zip': 'zip',
+  'image/gif': 'gif', 'image/jpeg': 'jpg', 'image/png': 'png',
+  'image/svg+xml': 'svg', 'image/webp': 'webp', 'text/csv': 'csv',
+  'text/html': 'html', 'text/plain': 'txt',
+};
+function safeName(name, mime) {
+  let safe = name
+      .replace(/[\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g, '')
+      .replace(/[\u0000-\u001f\u007f-\u009f\/\\]/g, '_')
+      .replace(/^[\s.]+|[\s.]+$/g, '');
+  if (safe.length > 200) {  // File systems stop at 255 bytes.
+    const extension = /\.[^.]{1,16}$/.exec(safe)?.[0] ?? '';
+    safe = safe.slice(0, 200 - extension.length) + extension;
+  }
+  const extension = EXTENSIONS[mime.split(';')[0]];
+  return safe || `download${extension ? `.${extension}` : ''}`;
+}
+
+function save({ name, blob }) {
+  const link = document.createElement('a');
+  link.href = URL.createObjectURL(blob);
+  link.download = name;
+  link.click();
+  // Not at once: the browser may not have read it yet.
+  setTimeout(() => URL.revokeObjectURL(link.href), 60000);
+}
+
+// As for the file chooser: where the click's activation did not survive the
+// trip here, or WebKit would not honor it, a button saves instead. One at a
+// time, in the order they came.
+const waiting = [];
+function offer() {
+  $('saver').hidden = !waiting.length;
+  if (waiting.length) $('save').textContent = `Save ${waiting[0].name}`;
+}
+$('save').onclick = () => {
+  save(waiting.shift());
+  offer();
+};
+$('save-cancel').onclick = () => {
+  waiting.shift();
+  offer();
+};
+
+function download({ name, mime, bytes }) {
+  // A type the browser might open instead of saving would run as this page,
+  // with the relay's address and every site's storage, so none is passed on.
+  const type = /(html|xml|javascript|ecmascript)/i.test(mime)
+      ? 'application/octet-stream' : mime;
+  const file = { name: safeName(name, mime),
+                 blob: new Blob([bytes], { type }) };
+  const webKit = navigator.vendor === 'Apple Computer, Inc.';
+  if (!webKit && !waiting.length && navigator.userActivation?.isActive) {
+    save(file);
+  } else {
+    waiting.push(file);
+    offer();
+  }
+}
+
 // The engine's file chooser, as one of this page's. The click that asked for it
 // reached the engine in a message, so its user activation may have expired, and
 // WebKit does not carry it that far at all: then a button here opens it.
@@ -116,6 +179,7 @@ const handlers = {
   },
   title({ title }) { document.title = title || 'manganese'; },
   chooseFiles,
+  download,
   frame({ time }) { status(`${Math.round(time)} ms`); },
   console({ level, text }) {
     (level >= 3 ? console.error : level === 2 ? console.warn : console.log)(text);

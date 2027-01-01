@@ -18,9 +18,15 @@
 <main id="view">
   <canvas id="page"></canvas>
   <textarea id="keys" aria-label="Page input" autocapitalize="off" autocorrect="off" spellcheck="false"></textarea>
-  <div id="chooser" role="dialog" aria-label="The page asks for a file" hidden>
-    <button id="choose" type="button">Choose file…</button>
-    <button id="choose-cancel" type="button">Cancel</button>
+  <div class="prompts">
+    <div id="saver" class="prompt" role="dialog" aria-label="The page offers a file" hidden>
+      <button id="save" type="button">Save</button>
+      <button id="save-cancel" type="button">Cancel</button>
+    </div>
+    <div id="chooser" class="prompt" role="dialog" aria-label="The page asks for a file" hidden>
+      <button id="choose" type="button">Choose file…</button>
+      <button id="choose-cancel" type="button">Cancel</button>
+    </div>
   </div>
 </main>
 <script type="module" src="shell.js"></script>

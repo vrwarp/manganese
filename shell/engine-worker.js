@@ -93,6 +93,10 @@ const host = {
     postMessage({ type: 'storage', origin, json });
   },
   canvasTexture() { return context?.getCurrentTexture(); },
+  download(name, mime, bytes) {
+    postMessage({ type: 'download', name, mime, bytes: bytes.buffer },
+                [bytes.buffer]);
+  },
   // The page answers with a filesChosen message.
   chooseFiles(id, accept, multiple) {
     postMessage({ type: 'chooseFiles', id, accept, multiple });

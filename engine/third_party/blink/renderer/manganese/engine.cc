@@ -62,6 +62,7 @@
 #include "third_party/blink/renderer/core/paint/paint_layer_scrollable_area.h"
 #include "third_party/blink/renderer/manganese/blob_store.h"
 #include "third_party/blink/renderer/manganese/browser_interfaces.h"
+#include "third_party/blink/renderer/manganese/downloads.h"
 #include "third_party/blink/renderer/manganese/fetch_loader.h"
 #include "third_party/blink/renderer/manganese/gpu_presenter.h"
 #include "third_party/blink/renderer/manganese/host_fonts.h"
@@ -170,6 +171,13 @@ class FrameClient final : public blink::WebLocalFrameClient {
       Commit(blink::WebNavigationParams::CreateFromInfo(*info));
       return;
     }
+    // An alt-click, which asks for the link's target to be saved.
+    if (info->navigation_policy == blink::kWebNavigationPolicyDownload) {
+      blink::To<blink::WebLocalFrameImpl>(frame_)->GetFrame()->DownloadURL(
+          info->url_request.ToResourceRequest(),
+          network::mojom::blink::RedirectMode::kFollow);
+      return;
+    }
     if (!frame_->WillStartNavigation(*info)) {
       return;
     }
@@ -218,6 +226,11 @@ class FrameClient final : public blink::WebLocalFrameClient {
           blink::WebString::FromUtf8("UTF-8"),
           base::span_from_cstring(kError));
       Commit(std::move(params));
+      return;
+    }
+    // The document stays as it was when the answer is a file to be saved.
+    if (SaveIfAttachment(host)) {
+      frame_->DidDropNavigation();
       return;
     }
     const blink::WebURLResponse response = ToWebURLResponse(host);
