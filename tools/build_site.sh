@@ -16,7 +16,11 @@ DIST=${DIST:-$REPO/dist}
 if [ -e "$OUT" ] && [ ! -e "$OUT/.nojekyll" ]; then
   echo "$OUT exists and is not a site this script made" >&2; exit 1
 fi
-rm -rf "$OUT"; mkdir -p "$OUT/dist/fonts"
+# All but translated/, a test of another engine that is not built here.
+if [ -e "$OUT" ]; then
+  find "$OUT" -mindepth 1 -maxdepth 1 ! -name translated -exec rm -rf {} +
+fi
+mkdir -p "$OUT/dist/fonts"
 touch "$OUT/.nojekyll"  # GitHub Pages: serve the files as they are.
 
 cp "$REPO"/shell/*.{js,css,svg,png,webmanifest} \
