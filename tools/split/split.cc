@@ -2,19 +2,28 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-// Splits the engine: split IN USED OUT PIECES MAP [BYTES]
+// Splits the engine: split IN USED OUT PIECES DATA MAP [BYTES]
 //
 // A browser keeps several times as much for a module as its file has, for every
 // function, and most of ours never run. OUT has those that did (USED, a byte for
 // each, from profile.cc). The others are in PIECES, modules of about BYTES of
-// code each. What is called by way of the table finds a stub there, which has
-// the host load the piece (manganese_load_piece()); that puts the functions
-// into the table. After that no stub is between, nor is JavaScript ever on the
-// stack while one of them runs, as then it could not be suspended.
+// code each, whose functions are called by way of the table. The host puts them
+// there when it is told to load a piece (manganese_load_piece()), and until then
+// their places are empty: even a stub costs much in each of them. So whoever
+// calls sees to it first. Where it is known what is called, that is a check of
+// whether the piece was loaded; where a pointer is called, a look at a table in
+// memory of what is missing (the engine's pieces.cc). JavaScript is never on the
+// stack while one of these functions runs, as it could not be suspended then.
 //
-// PIECES: how many, as 32 bits, then where each ends, then the modules. MAP says
+// A browser also keeps the module's data, which is in memory soon after. So most
+// of that is in DATA, for the host to place before it starts the engine.
+//
+// PIECES: how many, as 32 bits, then where each ends, then the modules. DATA: for
+// each part where it goes and its size, as 32 bits, and then what it is; last,
+// for 0 as where, for each pointer to a function the piece, as 16 bits, or 0xffff. MAP says
 // for each function of OUT which one of IN it was; in a piece they have names.
 
+#include <algorithm>
 #include <map>
 #include <unordered_map>
 
@@ -27,6 +36,9 @@ constexpr char kTable[] = "__indirect_function_table";
 
 Module m;
 uint32_t load = ~0u;             // The import.
+uint32_t load_index;             // In OUT.
+uint32_t find = ~0u;             // manganese_find_function().
+uint32_t missing;                // Where the engine looks.
 std::vector<uint8_t> hot;        // By function.
 std::vector<int> piece_of;       // By function; -1 for those that stay.
 std::vector<uint32_t> new_index; // In OUT, by function.
@@ -64,13 +76,13 @@ uint32_t TypeFor(const Bytes& parameters, const Bytes& results) {
   Fail("no type for a helper");
 }
 
-enum { kGetGlobal, kSetGlobal, kForward };
+enum { kGetGlobal, kSetGlobal, kForward, kNeedPiece };
 
 // The helper's number. A variable the modules shared would be slower for OUT too,
 // which uses the stack's pointer everywhere; and what is imported may suspend,
 // which only a call of OUT's own surely can.
 uint32_t HelperFor(int kind, uint32_t index) {
-  auto [it, is_new] = helper_for.insert({{kind, index}, helpers.size()});
+  auto [it, is_new] = helper_for.insert({{kind, index}, uint32_t(helpers.size())});
   if (is_new) {
     Helper one;
     one.body.push_back(0);  // No locals.
@@ -81,14 +93,30 @@ uint32_t HelperFor(int kind, uint32_t index) {
         PutU(one.body, i);
       }
       one.body.push_back(0x10);
+      PutU(one.body, index);
+    } else if (kind == kNeedPiece) {
+      // A variable of its own says if that was done.
+      const uint32_t done = m.globals.size();
+      m.globals.push_back({0x7f, 1, {0x41, 0, 0x0b}});
+      one.type = TypeFor({}, {});
+      one.body.push_back(0x23);
+      PutU(one.body, done);
+      one.body.insert(one.body.end(), {0x45, 0x04, 0x40, 0x41, 1, 0x24});
+      PutU(one.body, done);
+      one.body.push_back(0x41);
+      PutS(one.body, index);
+      one.body.push_back(0x10);
+      PutU(one.body, load_index);
+      one.body.push_back(0x0b);
     } else if (kind == kGetGlobal) {
       one.type = TypeFor({}, {m.globals[index].type});
       one.body.push_back(0x23);
+      PutU(one.body, index);
     } else {
       one.type = TypeFor({m.globals[index].type}, {});
       one.body.insert(one.body.end(), {0x20, 0, 0x24});
+      PutU(one.body, index);
     }
-    PutU(one.body, index);
     one.body.push_back(0x0b);
     one.slot = AddSlot(kHelper | helpers.size());
     helpers.push_back(one);
@@ -108,9 +136,120 @@ const Body& BodyOf(uint32_t function) {
   return m.bodies[function - m.imported_functions];
 }
 
+// The beginning of a function, with one more local variable, whose number is set.
+Bytes WithLocal(uint32_t function, uint32_t& local) {
+  const Body& b = BodyOf(function);
+  const uint8_t* p = b.start;
+  local = m.types[m.functions[function]].parameters.size();
+  const uint64_t groups = ReadU(p);
+  Bytes out;
+  PutU(out, groups + 1);
+  Put(out, p, b.code);
+  for (uint64_t n = groups; n; --n) {
+    local += ReadU(p);
+    ++p;
+  }
+  out.insert(out.end(), {1, 0x7f});
+  return out;
+}
+
+bool CallsPointers(uint32_t function) {
+  bool result = false;
+  Walk(BodyOf(function).code, BodyOf(function).end,
+       [&](auto*, int op, Immediate, auto*, auto*) {
+         result |= op == 0x11 || op == 0x13;
+       });
+  return result;
+}
+
+// Before a call of a pointer. The caller adds how to call find_function with what
+// is on the stack.
+void PutLook(Bytes& out, uint32_t local, const Bytes& find) {
+  out.push_back(0x22);
+  PutU(out, local);
+  out.insert(out.end(), {0x2d, 0});
+  PutU(out, missing);
+  out.insert(out.end(), {0x04, 0x40, 0x20});
+  PutU(out, local);
+  Put(out, find);
+  out.insert(out.end(), {0x0b, 0x20});
+  PutU(out, local);
+}
+
 void PutBody(Bytes& section, const Bytes& body) {
   PutU(section, body.size());
   Put(section, body);
+}
+
+// Takes the large parts of the data out of the module, and what would copy them
+// into memory out of `body`, the function that the engine starts with.
+Bytes TakeData(Bytes& body) {
+  constexpr size_t kSmall = 64 * 1024;  // Each thread needs a little.
+  struct Part {
+    const uint8_t* start;
+    uint32_t size;
+    bool taken = false;
+  };
+  std::vector<Part> parts;
+  const uint8_t* p = m.sections[11].data();
+  for (uint64_t n = ReadU(p); n; --n) {
+    if (ReadU(p) != 1) {
+      Fail("data that is not passive");
+    }
+    const uint32_t size = ReadU(p);
+    parts.push_back({p, size});
+    p += size;
+  }
+  Bytes taken;
+  // The constants before: where to, where from, how much.
+  int64_t last[3] = {-1, -1, -1};
+  p = body.data();
+  for (uint64_t n = ReadU(p); n; --n) {
+    ReadU(p);
+    ++p;
+  }
+  const uint8_t* const code = p;
+  Bytes out(static_cast<const uint8_t*>(body.data()), code);
+  const uint8_t* done = code;
+  Walk(code, body.data() + body.size(),
+       [&](auto* start, int op, Immediate, auto* at, auto* after) {
+         const uint8_t* p = at;
+         if (op == 0x41) {
+           last[0] = last[1];
+           last[1] = last[2];
+           last[2] = ReadS(p);
+           return;
+         }
+         if (op == 0xfc && ReadU(p) == 8) {
+           Part& part = parts[ReadU(p)];
+           if (part.size > kSmall && last[1] == 0 && last[2] == part.size) {
+             Put(out, done, start);
+             out.insert(out.end(), {0x1a, 0x1a, 0x1a});
+             done = after;
+             part.taken = true;
+             for (uint32_t number : {uint32_t(last[0]), part.size}) {
+               for (int shift = 0; shift < 32; shift += 8) {
+                 taken.push_back(number >> shift);
+               }
+             }
+             Put(taken, part.start, part.start + part.size);
+           }
+         }
+         last[0] = last[1] = last[2] = -1;
+       });
+  Put(out, done, body.data() + body.size());
+  body = out;
+  Bytes section;
+  PutU(section, parts.size());
+  for (const Part& part : parts) {
+    section.push_back(1);
+    PutU(section, part.taken ? 0 : part.size);
+    if (!part.taken) {
+      Put(section, part.start, part.start + part.size);
+    }
+  }
+  m.sections[11] = section;
+  return taken;
 }
 
 Bytes PieceOf(const std::vector<uint32_t>& functions) {
@@ -133,7 +272,9 @@ Bytes PieceOf(const std::vector<uint32_t>& functions) {
   for (uint32_t f : functions) {
     PutU(declared, type(m.functions[f]));
     const Body& b = BodyOf(f);
-    Bytes body(b.start, b.code);
+    uint32_t local = 0;
+    Bytes body =
+        CallsPointers(f) ? WithLocal(f, local) : Bytes(b.start, b.code);
     const uint8_t* done = b.code;
     Walk(b.code, b.end, [&](auto* start, int op, Immediate immediate, auto* at,
                             auto* after) {
@@ -147,6 +288,9 @@ Bytes PieceOf(const std::vector<uint32_t>& functions) {
         Put(body, start, at);
         PutS(body, type(ReadS(p)));
       } else if (immediate == Immediate::kType) {
+        Bytes call;
+        PutIndirect(call, false, type(m.functions[find]), SlotOf(find));
+        PutLook(body, local, call);
         body.push_back(op);
         PutU(body, type(ReadU(p)));
         Put(body, p, after);
@@ -166,6 +310,10 @@ Bytes PieceOf(const std::vector<uint32_t>& functions) {
           body.push_back(op);
           PutU(body, it->second);
         } else {
+          if (piece_of[callee] >= 0) {
+            const Helper& need = helpers[HelperFor(kNeedPiece, piece_of[callee])];
+            PutIndirect(body, false, type(need.type), need.slot);
+          }
           PutIndirect(body, op == 0x12, type(m.functions[callee]),
                       callee < m.imported_functions
                           ? helpers[HelperFor(kForward, callee)].slot
@@ -189,6 +337,7 @@ Bytes PieceOf(const std::vector<uint32_t>& functions) {
   }
   PutSection(out, 1, section);
 
+  // The memory comes first, which pieces.js relies on.
   section.clear();
   PutU(section, 2);
   for (const Import& one : m.imports) {
@@ -241,11 +390,11 @@ Bytes PieceOf(const std::vector<uint32_t>& functions) {
 }  // namespace
 
 int main(int argc, char** argv) {
-  if (argc < 6) {
-    Fail("IN USED OUT PIECES MAP [BYTES]");
+  if (argc < 7) {
+    Fail("IN USED OUT PIECES DATA MAP [BYTES]");
   }
   m.Read(argv[1]);
-  const size_t limit = argc > 6 ? atoi(argv[6]) : 128 * 1024;
+  const size_t limit = argc > 7 ? atoi(argv[7]) : 128 * 1024;
   const uint32_t all = m.functions.size();
   const uint32_t imported = m.imported_functions;
   hot.resize(all);
@@ -270,6 +419,15 @@ int main(int argc, char** argv) {
   for (const Export& one : m.exports) {
     if (one.kind == 0) {
       hot[one.index] = 1;
+    }
+    if (one.name == "manganese_find_function") {
+      find = one.index;
+    } else if (one.name == "manganese_missing") {
+      const uint8_t* p = BodyOf(one.index).code;
+      if (*p++ != 0x41) {
+        Fail("manganese_missing() is more than an address");
+      }
+      missing = uint32_t(ReadS(p));
     }
   }
   if (!m.sections[8].empty()) {
@@ -296,6 +454,10 @@ int main(int argc, char** argv) {
   slot.resize(all);
   for (size_t i = 0; i < table.size(); ++i) {
     slot[table[i]] = m.table_offset + i;
+  }
+
+  if (find == ~0u || !missing) {
+    Fail("the engine cannot look for functions");
   }
 
   // Neighbors come from the same source, and are needed together.
@@ -327,13 +489,26 @@ int main(int argc, char** argv) {
     }
   }
 
+  load_index = new_index[load];
+  const uint32_t first_helper = next;
+
   std::vector<Bytes> bodies;
   for (uint32_t i : staying) {
     const Body& b = BodyOf(i);
-    Bytes body(b.start, b.code);
+    uint32_t local = 0;
+    Bytes body =
+        CallsPointers(i) ? WithLocal(i, local) : Bytes(b.start, b.code);
     const uint8_t* done = b.code;
     Walk(b.code, b.end, [&](auto* start, int op, Immediate immediate, auto* at,
                             auto* after) {
+      if (immediate == Immediate::kType) {
+        Put(body, done, start);
+        done = start;
+        Bytes call = {0x10};
+        PutU(call, new_index[find]);
+        PutLook(body, local, call);
+        return;
+      }
       if (immediate != Immediate::kFunction) {
         return;
       }
@@ -345,12 +520,20 @@ int main(int argc, char** argv) {
         body.push_back(op);
         PutU(body, new_index[callee]);
       } else {
+        body.push_back(0x10);
+        PutU(body, first_helper + HelperFor(kNeedPiece, piece_of[callee]));
         PutIndirect(body, op == 0x12, m.functions[callee], SlotOf(callee));
       }
     });
     Put(body, done, b.end);
     bodies.push_back(std::move(body));
   }
+
+  const uint8_t* start = m.sections[8].data();
+  const uint32_t started = ReadU(start);
+  Bytes data = TakeData(
+      bodies[std::lower_bound(staying.begin(), staying.end(), started) -
+             staying.begin()]);
 
   // Twice, as a later piece may call what an earlier one has.
   for (const auto& one : pieces) {
@@ -371,12 +554,10 @@ int main(int argc, char** argv) {
   Put(packed, modules);
   WriteFile(argv[4], packed);
 
-  // The stubs, and what each place of the table begins with.
+  // What each place of the table begins with.
   Bytes declared, code, elements;
-  uint32_t stubs = 0;
+  uint32_t filled = 0;
   std::vector<uint32_t> types;
-  const uint32_t first_helper = next;
-  const uint32_t first_stub = next + helpers.size();
   for (uint32_t i : staying) {
     types.push_back(m.functions[i]);
   }
@@ -384,33 +565,49 @@ int main(int argc, char** argv) {
     types.push_back(one.type);
     bodies.push_back(one.body);
   }
-  PutU(elements, 1);
-  elements.insert(elements.end(), {0, 0x41});
-  PutS(elements, m.table_offset);
-  elements.push_back(0x0b);
-  PutU(elements, table.size());
+  uint32_t segments = 0;
+  Bytes segment;
+  uint32_t length = 0;
+  auto end_segment = [&](size_t end) {
+    if (length) {
+      elements.insert(elements.end(), {0, 0x41});
+      PutS(elements, m.table_offset + end - length);
+      elements.push_back(0x0b);
+      PutU(elements, length);
+      Put(elements, segment);
+      ++segments;
+    }
+    segment.clear();
+    length = 0;
+  };
   for (size_t i = 0; i < table.size(); ++i) {
     const uint32_t what = table[i];
-    if (what & kHelper) {
-      PutU(elements, first_helper + (what & ~kHelper));
-    } else if (hot[what]) {
-      PutU(elements, new_index[what]);
-    } else {
-      PutU(elements, first_stub + stubs++);
-      types.push_back(m.functions[what]);
-      Bytes body = {0, 0x41};
-      PutS(body, piece_of[what]);
-      body.push_back(0x10);
-      PutU(body, new_index[load]);
-      for (size_t n = 0; n < m.types[m.functions[what]].parameters.size(); ++n) {
-        body.push_back(0x20);
-        PutU(body, n);
-      }
-      PutIndirect(body, false, m.functions[what], m.table_offset + i);
-      body.push_back(0x0b);
-      bodies.push_back(body);
+    if (!(what & kHelper) && !hot[what]) {
+      end_segment(i);
+      continue;
+    }
+    ++length;
+    ++filled;
+    PutU(segment, what & kHelper ? first_helper + (what & ~kHelper)
+                                 : new_index[what]);
+  }
+  end_segment(table.size());
+  for (uint32_t number : {0u, uint32_t(2 * (m.table_offset + m.table.size()))}) {
+    for (int shift = 0; shift < 32; shift += 8) {
+      data.push_back(number >> shift);
     }
   }
+  data.insert(data.end(), 2 * m.table_offset, 0xff);
+  for (uint32_t what : m.table) {
+    const int piece = piece_of[what];
+    data.push_back(piece);
+    data.push_back(piece >> 8);
+  }
+  WriteFile(argv[5], data);
+  Bytes counted;
+  PutU(counted, segments);
+  Put(counted, elements);
+  elements = counted;
   PutU(declared, types.size());
   for (uint32_t type : types) {
     PutU(declared, type);
@@ -418,6 +615,14 @@ int main(int argc, char** argv) {
   PutU(code, bodies.size());
   for (const Bytes& body : bodies) {
     PutBody(code, body);
+  }
+  Bytes& globals = m.sections[6];
+  globals.clear();
+  PutU(globals, m.globals.size() - m.imported_globals);
+  for (size_t i = m.imported_globals; i < m.globals.size(); ++i) {
+    globals.push_back(m.globals[i].type);
+    globals.push_back(m.globals[i].is_mutable);
+    Put(globals, m.globals[i].init);
   }
   m.sections[3] = declared;
   m.sections[9] = elements;
@@ -427,7 +632,11 @@ int main(int argc, char** argv) {
   PutU(m.sections[4], m.table_offset + table.size());
   Bytes& exports = m.sections[7];
   exports.clear();
-  PutU(exports, m.exports.size());
+  PutU(exports, m.exports.size() + 1);
+  // For the host. What it is does not matter.
+  PutName(exports, "is_split");
+  exports.push_back(0);
+  PutU(exports, new_index[load]);
   for (const Export& one : m.exports) {
     PutName(exports, one.name);
     exports.push_back(one.kind);
@@ -447,13 +656,14 @@ int main(int argc, char** argv) {
   }
   WriteFile(argv[3], out);
 
-  FILE* map = fopen(argv[5], "w");
+  FILE* map = fopen(argv[6], "w");
   for (uint32_t i : staying) {
     fprintf(map, "%u %u\n", new_index[i], i);
   }
   fclose(map);
-  printf("%zu functions stay, %u stubs, %zu helpers; %zu pieces; %.1f MB and "
-         "%.1f MB; table %zu\n",
-         staying.size(), stubs, helpers.size(), pieces.size(), out.size() / 1e6,
-         packed.size() / 1e6, table.size());
+  printf("%zu functions stay, %zu helpers; %zu pieces; %.1f MB and "
+         "%.1f MB, data %.1f MB; table %zu, %u filled\n",
+         staying.size(), helpers.size(), pieces.size(), out.size() / 1e6,
+         packed.size() / 1e6, data.size() / 1e6, table.size(),
+         filled);
 }
