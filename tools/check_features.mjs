@@ -733,7 +733,8 @@ const checks = {
       '/': `<script>${WORK}
         addEventListener('load', async () => {
           const alone = work(150);
-          const all = Array.from({ length: 4 }, () => new Promise((resolve) => {
+          // Without shared memory there are no workers.
+          const all = Array.from({ length: ${options['no-threads'] ? 0 : 4} }, () => new Promise((resolve) => {
             const worker = new Worker('/worker.js');
             worker.onmessage = ({ data }) => resolve(data);
             worker.onerror = (event) => resolve(event.message);
@@ -752,8 +753,8 @@ const checks = {
         postMessage(Array.from({ length: 12 }, () => work(150)));`],
     });
     const said = await app.hears('same', 90000);
-    // Without shared memory a page has no workers.
-    if (!options['no-threads']) equal(said.slice(0, 12), 'same true 48', 'their sums');
+    equal(said.split(' ').slice(0, 3).join(' '),
+          `same true ${options['no-threads'] ? 0 : 48}`, 'their sums');
     return app;
   },
   // Shortcuts go by what a layout has on a key. In Dvorak, T is where K is in the
