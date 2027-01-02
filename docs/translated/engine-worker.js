@@ -8,6 +8,7 @@
 import createEngine from './dist/manganese.mjs';
 import { after, orderCalls, prepareImports, timeCalls } from './calls.js';
 import createTls from './dist/tls.mjs';
+import { unshare } from './unshare.js';
 import { openDevice } from './gpu-device.js';
 import { createPace } from './pace.js';
 import { receive, remoteDevice } from './gpu-remote.js';
@@ -35,6 +36,7 @@ let popupDrawn = false;  // Since the page was last told of a frame.
 let remote = null;
 let gpuQueue;
 let http;  // HttpClient
+let threads = false;  // Whether the engine's memory is shared.
 let packed = false;  // The engine and fonts are stored as .gz files.
 const inFlight = new Map();  // By id: { controller, unread, wake }.
 // Bytes of a response the engine may have that no one has read yet.
@@ -281,18 +283,18 @@ async function openGpu(canvas, popupCanvas) {
 let framesInFlight = 0;
 let gpuTime = null;  // What the last finished one took.
 let timer = 0;
-let lastFrame = 0;  // When it began.
-// The least time between the starts of frames. Animations run at 60 a second.
+let lastFrame = 0;  // When it was due.
+// Animations run at 60 frames a second.
 // Input is answered sooner, so on a 120 Hz display, where it comes at that rate
 // (see display-rate.js), so do frames. Not requestAnimationFrame: in WebKit, a
 // Worker's is a 15 ms timer.
-const FRAME_INTERVAL = 15;
 let answering = false;  // There was input since the last frame.
 
 // Frames that answer input keep to every refresh of a 120 Hz display, every
 // second one and so on, whichever they can keep up: a steady 60 looks smoother
 // than a 90 that is sometimes one refresh and sometimes two.
 const REFRESH = 1000 / 120;
+const ANIMATING = 2;  // From one frame to the next, when there is no input.
 let refreshes = 1;  // From one frame to the next.
 let fewest = 1;  // 2 where the page shows them, 60 times a second.
 let engineCosts = [];  // What the latest frames took the engine...
@@ -387,8 +389,10 @@ function sendMove() {
   if (sent) commands[sent.type](sent);
 }
 
+// Timers come late more often than early.
+const SLACK = 1.5;
 const frameDue = () =>
-    lastFrame + (answering ? refreshes * REFRESH - 1.5 : FRAME_INTERVAL);
+    lastFrame + (answering ? refreshes : ANIMATING) * REFRESH - SLACK;
 
 let ticking = false;
 async function tick() {
@@ -401,7 +405,9 @@ async function tick() {
     ticking = false;
   }
   const wait = frameDue() - performance.now();
-  schedule(idleTicks > 200 ? 30 : wait > 0 ? Math.min(wait, 4) : 4);
+  // One that is due and did not come may be on its way through the compositor.
+  schedule(idleTicks > 200 ? 30 : wait > 0 ? Math.min(wait, 4)
+      : idleTicks < 4 ? 1 : 4);
 }
 
 async function tickOnce() {
@@ -419,15 +425,22 @@ async function tickOnce() {
   const now = performance.now();
   // A move still waiting came too early for this frame, or the GPU is behind.
   if (!move && now >= frameDue() && framesInFlight < 2) {
+    // Through the compositor a frame is finished some ticks after it was begun,
+    // and the next is not to wait for so much longer: count from when this one
+    // was due, in step with those before. Long ago, nothing moved.
+    const late = now - frameDue() - SLACK;
+    const start = late < 100 ? now - late % (ANIMATING * REFRESH) : now;
     answering = false;
     const pixels = await engine._manganese_frame() >>> 0;
     if (pixels) {
       await reportKeyboard(false);
-      lastFrame = now;
+      lastFrame = start;
       idleTicks = 0;
       const { width, height } = size;
+      // A copy, since an ImageData takes no shared memory.
       if (pixels > 1) context.putImageData(new ImageData(new Uint8ClampedArray(
-          engine.HEAPU8.buffer, pixels, width * height * 4), width, height), 0, 0);
+          engine.HEAPU8.slice(pixels, pixels + width * height * 4).buffer),
+          width, height), 0, 0);
       else {
         ++framesInFlight;
         const submitted = performance.now();
@@ -507,13 +520,19 @@ const commands = {
       context ??= canvas.getContext('2d', { alpha: false });
     }
     let instance;
+    threads = crossOriginIsolated && site.threads;
+    if (!threads) host.console(1, 'No memory to share between threads here');
     engine = await createEngine({
       host,
+      // As the engine was linked (BUILD.gn): 256 MB at first and 2 GB at most.
+      wasmMemory: new WebAssembly.Memory(
+          { initial: 4096, maximum: 32768, shared: threads }),
       preinitializedWebGPUDevice: device,
       instantiateWasm(imports, done) {
         prepareImports(imports, showDialog);
         load('./dist/manganese.wasm', 'application/wasm')
-            .then((reply) => WebAssembly.instantiateStreaming(reply, imports))
+            .then((reply) => WebAssembly.instantiateStreaming(
+                threads ? reply : unshare(reply, imports), imports))
             .then(({ instance: made, module }) => {
               instance = made;
               done(made, module);
@@ -734,7 +753,7 @@ function crash(error, doing) {
   try {
     memory = engine.HEAPU8.length >> 20;
   } catch {}
-  postMessage({ type: 'crash', dead, doing, memory,
+  postMessage({ type: 'crash', dead, doing, memory, threads,
                 stack: dead ? `${measureStack()}; calls nest ${nesting}` : '',
                 text: `${error?.name}: ${error?.message}\n${error?.stack}` });
 }

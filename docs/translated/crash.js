@@ -40,12 +40,12 @@ export function createCrashReport({ view, about, reload }) {
     return element;
   }
 
-  function describe({ text, doing, memory, stack }) {
+  function describe({ text, doing, memory, stack, threads }) {
     const { page, scale, size, version } = about();
     return [
       `manganese: ${version}. After ${Math.round((Date.now() - started) / 1000)} s`,
       `Page: ${page ?? 'none'}`,
-      `Engine memory: ${memory ?? '?'} MB. Doing: ${doing ?? '?'}`,
+      `Engine memory: ${memory ?? '?'} MB, ${threads ? '' : 'not '}shared. Doing: ${doing ?? '?'}`,
       `View: ${size.width}x${size.height} at ${scale}`,
       `Stack: ${stack ?? '?'}. In the page: ${measureStack()}`,
       `Browser: ${navigator.userAgent}`, '', shortenTrace(text), '', 'Console:',
