@@ -49,6 +49,7 @@
 #include "third_party/blink/renderer/manganese/resources.h"
 #include "third_party/blink/public/platform/web_audio_device.h"
 #include "third_party/blink/renderer/manganese/browser_interfaces.h"
+#include "third_party/blink/renderer/manganese/compositor_thread.h"
 #include "third_party/blink/renderer/manganese/engine_crypto.h"
 #include "third_party/blink/renderer/manganese/workers.h"
 #include "third_party/blink/public/platform/web_dedicated_worker_host_factory_client.h"
@@ -249,6 +250,10 @@ class EnginePlatform final : public blink::Platform {
     return io_task_runner_;
   }
   blink::WebCrypto* Crypto() override { return &crypto_; }
+  // Whether CSS animations may run in the compositor, without the main thread.
+  bool IsThreadedAnimationEnabled() override {
+    return !!CompositorThreadRunner();
+  }
   std::unique_ptr<blink::WebDedicatedWorkerHostFactoryClient>
   CreateDedicatedWorkerHostFactoryClient(
       blink::WebDedicatedWorker* worker,

@@ -28,9 +28,9 @@ EM_JS(int, manganese_js_has_compositor_thread, (), {
   const host = Module["host"];
   return host && host["hasCompositorThread"] && host["hasCompositorThread"]() ? 1 : 0;
 });
-// thread_stack.js puts one in its place that suspends the caller, until `word` is
-// no longer 0 or `ms` have passed. With `yield` the browser has a turn first.
-EM_JS(void, manganese_js_wait_for_work, (void* word, double ms, int yield), {});
+// threads.js puts one in its place that suspends the caller, until `word` is
+// no longer 0 or `ms` have passed. With `browser_first` the browser has a turn first.
+EM_JS(void, manganese_js_wait_for_work, (void* word, double ms, int browser_first), {});
 EM_JS(int, manganese_js_gpu_behind, (), {
   return Module["host"]["gpuBehind"]() ? 1 : 0;
 });

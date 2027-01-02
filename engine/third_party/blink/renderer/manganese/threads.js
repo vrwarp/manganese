@@ -21,10 +21,15 @@ if (ENVIRONMENT_IS_PTHREAD && typeof WebAssembly.Suspending === 'function' &&
     typeof WebAssembly.promising === 'function') {
   // For the compositor's thread: see compositor_thread.cc. What it waits for may
   // come from the browser too, which then calls the engine in the meantime.
-  const turn = new MessageChannel();
-  wasmImports['manganese_js_wait_for_work'] =
+  let turn;
+  // That thread is suspended while the browser calls back, after which it would
+  // count as ended, and its stack be freed.
+  let keepAlive = false;
+  // Before the module's imports are gathered.
+  manganese_js_wait_for_work =
       new WebAssembly.Suspending(async (word, ms, yielding) => {
     if (yielding) {
+      turn ??= new MessageChannel();
       await new Promise((resolve) => {
         turn.port1.onmessage = resolve;
         turn.port2.postMessage(0);
@@ -38,12 +43,12 @@ if (ENVIRONMENT_IS_PTHREAD && typeof WebAssembly.Suspending === 'function' &&
   // needs from it.
   addEventListener('message', async ({ data }) => {
     if (!data.compositor) return;
+    keepAlive = true;
     const { serve } = await import(data.compositor);
     await serve(data, Module, () => ({ frame: _manganese_video_frame,
                                        ready: _manganese_gpu_ready }));
   });
   let runOnStack;
-  // Before the module's imports are gathered.
   manganese_js_fresh_stack =
       new WebAssembly.Suspending(async (run, data) => {
     await undefined;  // The stack is empty from here.
@@ -51,7 +56,7 @@ if (ENVIRONMENT_IS_PTHREAD && typeof WebAssembly.Suspending === 'function' &&
     await runOnStack(run, data);
   });
   invokeEntryPoint = (entry, argument) => {
-    runtimeKeepaliveCounter = 0;
+    runtimeKeepaliveCounter = keepAlive ? 1 : 0;
     noExitRuntime = 0;
     _manganese_start_stack_limit();
     WebAssembly.promising(getWasmTableEntry(entry))(argument)

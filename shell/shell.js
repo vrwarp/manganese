@@ -544,6 +544,10 @@ const COMPOSITOR = 'manganese:compositor';
 const compositor = parameters.has('compositor')
     ? parameters.get('compositor') === '1'
     : localStorage.getItem(COMPOSITOR) === 'on';
+const COMPOSITOR_THREAD = 'manganese:compositor-thread';
+const compositorThread = parameters.has('compositor-thread')
+    ? parameters.get('compositor-thread') === '1'
+    : localStorage.getItem(COMPOSITOR_THREAD) === 'on';
 const USER_AGENT = 'manganese:user-agent';
 const userAgent = localStorage.getItem(USER_AGENT) ?? '';
 const settings = createSettings({
@@ -559,6 +563,10 @@ const settings = createSettings({
     sendSizes();
   },
   setCompositor(on) { localStorage.setItem(COMPOSITOR, on ? 'on' : 'off'); },
+  compositorThread,
+  setCompositorThread(on) {
+    localStorage.setItem(COMPOSITOR_THREAD, on ? 'on' : 'off');
+  },
   clearCookies() {
     if (ready) send('clearCookies');
     return ready;
@@ -599,7 +607,8 @@ const timing = createTiming({
   about() {
     const { width, height } = viewSize();
     return `manganese: ${$('version').textContent}. View: ${width}x${height} at ` +
-        `${scale}. Compositor: ${compositor ? 'on' : 'off'}\n` +
+        `${scale}. Compositor: ${
+            !compositor ? 'off' : line ? 'on its own thread' : 'on'}\n` +
         `Browser: ${navigator.userAgent}`;
   },
 });
@@ -1010,7 +1019,7 @@ const device = drawsHere && await openDevice(
     ({ message }) => void report(`WebGPU: ${message}`));
 // The compositor on a thread of its own, if there can be one, which then makes
 // the calls to the GPU. It has its own line to this page.
-const line = compositor && parameters.get('compositor-thread') === '1' &&
+const line = compositor && compositorThread &&
     parameters.get('threads') !== '0' && crossOriginIsolated &&
     WebAssembly.Suspending && Atomics.waitAsync && new MessageChannel();
 const drawer = line ? line.port1 : worker;

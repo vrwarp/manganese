@@ -5,7 +5,7 @@
 // The host's side of the engine's thread for the compositor, within that thread's
 // Worker. It has the canvases, or the page's GPU by way of gpu-remote.js, and a
 // port to the page, so that it goes on while the engine's own Worker is busy.
-// See compositor_thread.h in the engine, whose thread_stack.js imports this.
+// See compositor_thread.h in the engine, whose threads.js imports this.
 
 import { openDevice } from './gpu-device.js';
 import { receive, remoteDevice } from './gpu-remote.js';
@@ -101,7 +101,9 @@ export async function serve({ port, canvases, gpu }, Module, exports) {
     if (data.videoFrame) {
       frame = data.videoFrame;
       exports().frame(data.video, data.width, data.height);
-      frame.close();
+      // Once it is sent, if the page copies it: see flush() in gpu-remote.js.
+      const copied = frame;
+      queueMicrotask(() => copied.close());
       frame = null;
     } else if (data.popupTab) {
       if (data.popup) popups.add(data.popupTab);
