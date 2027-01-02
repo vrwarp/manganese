@@ -626,6 +626,8 @@ const commands = {
       withString(site.userAgent, (p) => engine._manganese_set_user_agent(p));
     }
     if (site.limits) engine._manganese_set_graphics_limits(...site.limits);
+    // V8's built-in functions as WebAssembly, which some engines lack.
+    if (site.translated) await engine._manganese_set_translated(1);
     await engine._manganese_start(width, height, scale,
                                   site.compositor ? 1 : 0);
     // Before anything is loaded.

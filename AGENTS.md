@@ -174,6 +174,15 @@ Behind an HTTP proxy, the relay needs `NODE_USE_ENV_PROXY=1` for pages from the
 internet, and must not have it for pages of a local server. Both scripts see to
 that; mind it in tests of your own, and set `ALLOW_PRIVATE=1` for local pages.
 
+V8's built-in functions run as WebAssembly (`engine/manganese/translator/`;
+"JavaScript engine design.md" in `reports/`), unless the setting Faster scripts is
+off. `#translated=0` puts them back into the simulator, and `--no-translated` does
+so in both scripts: try that when scripts come to something wrong. After changing how they are made, set
+`manganese_verify_translation = true` in `out/w/args.gn` and run Speedometer
+(`tools/speedometer.mjs`): each run is compared with the simulator's. V8's own tests
+run with them and without: `ninja -C out/w wasm/d8.mjs`, then
+`tools/check_mjsunit.mjs`, which says where the tests are.
+
 Nothing here runs Safari. Say so, and say what a person should try on an iPad. A
 crash report from there has `wasm-function[N]` without names: they are the
 functions of the published file, and a build of the same commit has the names.

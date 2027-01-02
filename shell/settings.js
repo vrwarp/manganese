@@ -92,7 +92,8 @@ function createParts(list) {
 // Nothing changes before Save. `restart` loads the app again.
 export function createSettings({ isStatic, token, scale, setScale, compositor,
                                  setCompositor, compositorThread,
-                                 setCompositorThread, userAgent, setUserAgent,
+                                 setCompositorThread, translated, setTranslated,
+                                 userAgent, setUserAgent,
                                  clearCookies, restart }) {
   const dialog = $('settings');
   // The relay that served this page is the one it uses. A static copy of the
@@ -123,6 +124,7 @@ export function createSettings({ isStatic, token, scale, setScale, compositor,
     const isPublic = relay?.url === PUBLIC.url;
     resolution.value = scale;
     $('compositor').checked = compositor;
+    $('translated').checked = translated;
     $('compositor-thread').checked = compositorThread;
     $('user-agent').value = userAgent;
     $('relay-url').value = isPublic ? '' : relay?.url ?? '';
@@ -182,6 +184,11 @@ export function createSettings({ isStatic, token, scale, setScale, compositor,
     if (switched) {
       compositor = !compositor;
       setCompositor(compositor);
+    }
+    if ($('translated').checked !== translated) {
+      switched = true;
+      translated = !translated;
+      setTranslated(translated);
     }
     if ($('compositor-thread').checked !== compositorThread) {
       compositorThread = !compositorThread;

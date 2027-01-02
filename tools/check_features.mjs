@@ -10,6 +10,7 @@
 //
 //   --page-gpu      draw from the page, as in Safari
 //   --compositor    draw through Chromium's compositor
+//   --no-translated  with V8's built-in functions in its simulator
 //   --compositor-thread  the same, on a thread of its own
 //   --no-threads    without shared memory, as where browsers give none
 //   --shots DIR     screenshots of the end of each check
@@ -30,6 +31,7 @@ const { values: options, positionals } = parseArgs({
   options: {
     'page-gpu': { type: 'boolean', default: false },
     compositor: { type: 'boolean', default: false },
+    'no-translated': { type: 'boolean', default: false },
     'no-threads': { type: 'boolean', default: false },
     'compositor-thread': { type: 'boolean', default: false },
     shots: { type: 'string' },
@@ -98,6 +100,7 @@ class App {
     await page.goto(`http://127.0.0.1:${port}/#scale=${scale}${hash}` +
         (options['page-gpu'] ? '&gpu=page' : '') +
         (options.compositor ? '&compositor=1' : '') +
+        (options['no-translated'] ? '&translated=0' : '') +
         (options['compositor-thread'] ? '&compositor=1&compositor-thread=1' : '') +
         (options['no-threads'] ? '&threads=0' : '') +
         `&url=${encodeURIComponent(app.url('/'))}`);
@@ -833,6 +836,81 @@ const checks = {
     await app.rest(500);
     await set('');
     await app.hears('is Mozilla/5.0 (X11', 40000);
+    return app;
+  },
+  // The setting for V8's built-in functions as WebAssembly, over a restart, and
+  // that they come to the same as without: numbers, sorting, text and errors.
+  async scripts(name) {
+    const app = await App.open(name, { '/': `${READY}<script>
+      const items = Array.from({ length: 3000 }, (_, i) => ({ i, k: 'k' + i * 7 % 101 }));
+      const group = {};
+      for (const one of items) (group[one.k] ??= []).push(one.i / 4);
+      let caught = 0;
+      const down = (n) => down(n + 1) + 1;
+      try { down(0); } catch (error) { if (error instanceof RangeError) caught = 1; }
+      try { null.x; } catch (error) { if (error instanceof TypeError) caught += 2; }
+      const sums = Object.entries(group).sort(([a], [b]) => a < b ? -1 : 1)
+          .map(([k, v]) => k + v.reduce((a, b) => a + b, 0)).slice(0, 2);
+      addEventListener('load', () =>
+          console.log('T sums ' + [...sums, 0 / 0, -0.5 | 0, caught]));
+      </script>` });
+    const wanted = 'sums k010983.75,k111201.25,NaN,0,3';
+    const here = await app.hears('sums');
+    equal(here, wanted, 'what scripts come to');
+    await app.page.click('#settings-button');
+    await app.page.click('#tab-developer');
+    equal(await app.page.locator('#translated').isChecked(),
+          !options['no-translated'], 'the setting at first');
+    await app.page.click('label[for=translated]');
+    await app.page.click('#settings-save');
+    equal(await app.hears('sums', 40000), wanted, 'the same once switched');
+    await app.page.click('#settings-button');
+    // The address has the last word, as in runs of this with --no-translated.
+    equal(await app.page.locator('#translated').isChecked(), false, 'the setting');
+    equal(await app.page.evaluate(() => localStorage.getItem('manganese:translated')),
+          options['no-translated'] ? 'on' : 'off', 'what is kept of it');
+    return app;
+  },
+  // Scripts of a page and of four workers at once, each on a thread of its own.
+  // They nest deeply and sort, so built-in functions call each other all the time.
+  async busy(name) {
+    const WORK = `function work(rounds) {
+      let sum = 0;
+      for (let i = 0; i < rounds; ++i) {
+        const items = Array.from({ length: 200 }, (_, k) => ({ k: k * 7919 % 211, v: k / 2 }));
+        items.sort((a, b) => a.k - b.k || a.v - b.v);
+        const depth = (n) => n ? [n].map((x) => depth(x - 1) + 1)[0] : 0;
+        sum = (sum * 31 + items[i % 200].v + depth(60) +
+            JSON.stringify(items.slice(0, 20)).length) % 1000003;
+      }
+      return sum;
+    }`;
+    const app = await App.open(name, {
+      '/': `<script>${WORK}
+        addEventListener('load', async () => {
+          const alone = work(150);
+          // Without shared memory there are no workers.
+          const all = Array.from({ length: ${options['no-threads'] ? 0 : 4} }, () => new Promise((resolve) => {
+            const worker = new Worker('/worker.js');
+            worker.onmessage = ({ data }) => resolve(data);
+            worker.onerror = (event) => resolve(event.message);
+          }));
+          console.log('T ready');
+          const here = [];
+          for (let i = 0; i < 12; ++i) {
+            here.push(work(150));
+            await new Promise((resolve) => setTimeout(resolve));
+          }
+          const there = await Promise.all(all);
+          console.log('T same ' + [...here, ...there.flat()].every((x) => x === alone) +
+              ' ' + there.flat().length + ' ' + alone);
+        });</script>`,
+      '/worker.js': ['text/javascript', `${WORK}
+        postMessage(Array.from({ length: 12 }, () => work(150)));`],
+    });
+    const said = await app.hears('same', 90000);
+    equal(said.split(' ').slice(0, 3).join(' '),
+          `same true ${options['no-threads'] ? 0 : 48}`, 'their sums');
     return app;
   },
   // Shortcuts go by what a layout has on a key. In Dvorak, T is where K is in the

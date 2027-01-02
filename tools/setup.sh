@@ -109,6 +109,11 @@ if [ ! -e "$DONE/emsdk-$EMSCRIPTEN_VERSION" ]; then
   touch "$DONE/emsdk-$EMSCRIPTEN_VERSION"
 fi
 ln -sfn ../../emsdk third_party/emsdk
+# One of Dawn's steps names the configuration by way of that link, and others do
+# not. Emscripten would take the two for different ones, and each time empty its
+# cache: the headers get new dates, and the next build finds all precompiled
+# headers out of date.
+sed -i "s#\$CFGDIR#$W/emsdk#" "$W/emsdk/.emscripten"
 
 # The repository's changes: test targets out, then the patch, then engine/.
 VERSION=$(cd "$REPO" && find patches engine tools/strip_testonly.py -type f \
