@@ -1009,6 +1009,10 @@ void ManganeseCollectBetweenTasks() {
 }
 
 // For DedicatedWorker: where memory cannot be shared, there are no threads.
+void manganese::PostToMainThread(base::OnceClosure task) {
+  MainRunner()->PostTask(FROM_HERE, std::move(task));
+}
+
 bool ManganeseHasThreads() {
   static const bool has = !emscripten_is_main_runtime_thread() ||
                           manganese_js_has_threads();

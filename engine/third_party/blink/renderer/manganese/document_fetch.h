@@ -10,6 +10,7 @@
 #define THIRD_PARTY_BLINK_RENDERER_MANGANESE_DOCUMENT_FETCH_H_
 
 #include <memory>
+#include <optional>
 #include <string>
 
 #include "base/memory/ref_counted.h"
@@ -66,6 +67,8 @@ class DocumentFetch {
   void Send(const GURL& url, std::string headers, std::string body);
   void OnHead(HostResponse head, int64_t length);
   void OnData(std::vector<uint8_t> data);
+  base::RepeatingCallback<void(std::vector<uint8_t>)> DataSink();
+  base::OnceCallback<void(bool)> EndSink();
   void OnEnd(bool ok);
   void OnResponse(HostResponse response);
 
@@ -74,8 +77,9 @@ class DocumentFetch {
   int fetch_id_ = 0;
   // Null for a new tab. It outlives this, which goes with its navigation.
   blink::WebLocalFrame* frame_ = nullptr;
-  HostResponse from_worker_;
-  // From the network. A document that is shown has its body in `rest_`, and
+  // Where a service worker's answer leads to.
+  std::optional<GURL> redirect_;
+  // A document that is shown has its body in `rest_`, and
   // anything else in `head_`, which then is given whole.
   HostResponse head_;
   std::unique_ptr<ArrivingBody> rest_;

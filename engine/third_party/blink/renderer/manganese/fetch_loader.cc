@@ -518,7 +518,15 @@ void FetchLoader::LoadAsynchronously(
 void FetchLoader::OnWorkerHead(HostResponse head,
                                network::mojom::FetchResponseType type) {
   worker_type_ = type;
-  OnHead(std::move(head), -1);
+  // Its stream does not say how long it is, but often the answer does. Not so if
+  // it was packed: that is the length it had then.
+  int64_t length = -1;
+  if (const auto said = HeaderOf(head, "content-length");
+      !said || HeaderOf(head, "content-encoding") ||
+      !base::StringToInt64(*said, &length) || length < 0) {
+    length = -1;
+  }
+  OnHead(std::move(head), length);
 }
 
 void FetchLoader::Load(std::unique_ptr<network::ResourceRequest> request,
@@ -655,8 +663,17 @@ void FetchLoader::OnHead(HostResponse head, int64_t length) {
   response.SetType(*type);
   response.SetWasFetchedViaServiceWorker(worker_type_.has_value());
   response.SetExpectedContentLength(length);
-  if (request_->destination == network::mojom::RequestDestination::kScript) {
-    // Whole, so that Blink does not stream it to a parser on another thread.
+  // A script is given whole, so that Blink does not stream it to a parser on
+  // another thread; and so are small files that only count when they are, as a
+  // page can have thousands, and a pipe costs more than they do. Not every kind
+  // of resource takes them so: images do not.
+  using Destination = network::mojom::RequestDestination;
+  const Destination destination = request_->destination;
+  constexpr int64_t kSmall = 128 * 1024;
+  if (destination == Destination::kScript ||
+      (length >= 0 && length <= kSmall &&
+       (destination == Destination::kFont ||
+        destination == Destination::kStyle))) {
     whole_ = std::make_unique<HostResponse>(std::move(head));
     return;
   }

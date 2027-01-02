@@ -96,6 +96,9 @@ void WithThread(base::OnceClosure start);
 scoped_refptr<blink::WebWorkerFetchContext> CreateWorkerFetchContext(
     blink::WebLocalFrame* frame);
 
+// From a worker.
+void PostToMainThread(base::OnceClosure task);
+
 }  // namespace manganese
 
 // Whether memory is shared here, without which there are no threads.

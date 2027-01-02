@@ -12,6 +12,9 @@
 #include <string>
 #include <utility>
 
+#include "base/strings/string_util.h"
+#include "base/strings/strcat.h"
+#include "base/strings/escape.h"
 #include "base/containers/span.h"
 #include "base/memory/raw_ref.h"
 #include "base/strings/string_view_util.h"
@@ -79,6 +82,13 @@ EM_JS(void,
   Module["host"]["committed"](UTF8ToString(url), !!same_document, !!failed,
                               tab);
 });
+// A PDF, which the host shows over the tab: shell/pdf.js.
+EM_JS(void,
+      manganese_js_pdf,
+      (int tab, const char* name, const uint8_t* bytes, int length), {
+        Module["host"]["pdf"](tab, UTF8ToString(name),
+                              HEAPU8.slice(bytes, bytes + length));
+      });
 EM_JS(void, manganese_js_title, (int tab, const char* title), {
   Module["host"]["title"](UTF8ToString(title), tab);
 });
@@ -93,6 +103,7 @@ namespace {
 
 // Child frames removed since the last full collection.
 bool g_frames_dropped = false;  // Since this was last looked at.
+bool g_dropped_since_collection = false;
 size_t g_memory_after_collection = 0;
 int g_collections = 0;
 
@@ -530,10 +541,56 @@ class FrameClientImpl final : public FrameClient {
       CommitBlocked(std::move(params), source);
       return;
     }
+    if (IsPdf(blob->type)) {
+      CommitPdf(std::move(params), source, nullptr, blob->bytes->data);
+      return;
+    }
     FillDocument(params.get(), blob->type,
                  std::string_view(base::as_string_view(
                      base::span(blob->bytes->data))));
     Commit(std::move(params), source, nullptr);
+  }
+
+  static bool IsPdf(std::string_view content_type) {
+    return base::EqualsCaseInsensitiveASCII(
+        base::TrimWhitespaceASCII(content_type.substr(0, content_type.find(';')),
+                                  base::TRIM_ALL),
+        "application/pdf");
+  }
+
+  // Blink has nothing to show one with. The document is empty but for its title, and
+  // the host shows the file over it, or, in a frame, has a link to a tab of its own.
+  void CommitPdf(std::unique_ptr<blink::WebNavigationParams> params,
+                 const NavigationSource& source,
+                 const HostResponse* response,
+                 const std::vector<uint8_t>& bytes) {
+    const GURL url(blink::KURL(params->url));
+    std::string name = base::UnescapeURLComponent(
+        url.ExtractFileName(), base::UnescapeRule::SPACES |
+                                   base::UnescapeRule::PATH_SEPARATORS);
+    if (name.empty() || url.SchemeIsBlob()) {
+      name = "document.pdf";
+    }
+    const bool top = !owned_by_frame_;
+    std::string page = base::StrCat(
+        {"<!doctype html><meta charset=utf-8><title>", base::EscapeForHTML(name),
+         "</title>"});
+    if (!top) {
+      page += base::StrCat(
+          {"<body style=\"font:16px system-ui;text-align:center;padding:40px\">"
+           "<a target=_blank href=\"",
+           base::EscapeForHTML(url.spec()), "\">", base::EscapeForHTML(name),
+           "</a>"});
+    }
+    blink::WebNavigationParams::FillStaticResponse(
+        params.get(), blink::WebString::FromUtf8("text/html"),
+        blink::WebString::FromUtf8("UTF-8"), base::span(page));
+    const int tab_id = tab_->id();
+    Commit(std::move(params), source, response);
+    if (top) {
+      manganese_js_pdf(tab_id, name.c_str(), bytes.data(),
+                       static_cast<int>(bytes.size()));
+    }
   }
 
   static void FillDocument(blink::WebNavigationParams* params,
@@ -650,6 +707,10 @@ class FrameClientImpl final : public FrameClient {
     if (host.method != "POST") {
       params->http_body.Reset();
     }
+    if (host.status == 200 && IsPdf(response.MimeType().Utf8())) {
+      CommitPdf(std::move(params), source, &host, host.body);
+      return;
+    }
     if (rest) {
       response.SetExpectedContentLength(-1);
       params->body_loader = std::move(rest);
@@ -721,6 +782,7 @@ std::unique_ptr<FrameClient> FrameClient::CreateTop(Tab& tab) {
 void NoteDroppedFrames(int count) {
   if (count > 0) {
     g_frames_dropped = true;
+    g_dropped_since_collection = true;
   }
 }
 
@@ -756,7 +818,13 @@ int CollectionsOfDroppedFrames() {
   return g_collections;
 }
 
+bool IsWorthCollectingWhenIdle() {
+  constexpr size_t kLittle = 4 * 1024 * 1024;
+  return g_dropped_since_collection || manganese_cpp_heap_allocated > kLittle;
+}
+
 void DroppedFramesCollected() {
+  g_dropped_since_collection = false;
   ++g_collections;
   BlobMemory::Collected();
   g_memory_after_collection = MemoryInUse();

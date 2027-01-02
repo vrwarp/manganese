@@ -62,7 +62,7 @@ void ArrivingBody::PassOn() {
   while (client_ && !deferred_ && !waiting_.empty()) {
     const std::vector<uint8_t> data = std::move(waiting_.front());
     waiting_.pop_front();
-    if (!ended()) {
+    if (fetch_id_ && !ended()) {
       HostFetchConsumed(fetch_id_, data.size());
     }
     client_->BodyDataReceived(base::as_chars(base::span(data)));

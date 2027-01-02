@@ -6,6 +6,7 @@
 #include "third_party/blink/renderer/manganese/host_fonts.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cstdlib>
 #include <limits>
 #include <map>
@@ -16,11 +17,15 @@
 #include <utility>
 #include <vector>
 
+#include "base/functional/bind.h"
 #include "base/no_destructor.h"
 #include "base/strings/string_util.h"
+#include "base/task/single_thread_task_runner.h"
+#include "third_party/blink/renderer/manganese/workers.h"
 #include "third_party/blink/renderer/platform/fonts/font_cache.h"
 #include "third_party/blink/renderer/platform/fonts/web_font_decoder.h"
 #include "third_party/blink/renderer/platform/wtf/shared_buffer.h"
+#include "third_party/blink/renderer/platform/wtf/wtf.h"
 #include "third_party/skia/include/core/SkData.h"
 #include "third_party/skia/include/core/SkFontArguments.h"
 #include "third_party/skia/include/core/SkFontScanner.h"
@@ -771,9 +776,42 @@ int AddHostFont(base::span<const uint8_t> bytes) {
   return added;
 }
 
+namespace {
+
+// How often one has been loaded, for the threads that have caches of their own.
+std::atomic<int> g_loaded = 0;
+
+// In a worker, for a canvas of its own. Only the main thread knows what is wanted,
+// and asks the host.
+void UsedByWorker(SkTypefaceID id) {
+  static thread_local int seen = g_loaded;
+  static thread_local std::vector<SkTypefaceID> told;
+  if (seen != g_loaded) {
+    seen = g_loaded;
+    told.clear();
+    // Not now, when someone is using it.
+    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE,
+        base::BindOnce([] { blink::FontCache::Get().Invalidate(); }));
+  }
+  if (std::ranges::contains(told, id)) {
+    return;
+  }
+  told.push_back(id);
+  PostToMainThread(
+      base::BindOnce([](SkTypefaceID id) { GetManager().Used(id); }, id));
+}
+
+}  // namespace
+
 int DeclareHostFont(int slot, int index, base::span<const uint8_t> outline) {
-  blink::FontCache::SetTypefaceUsedCallback(
-      [](SkTypefaceID id) { GetManager().Used(id); });
+  blink::FontCache::SetTypefaceUsedCallback([](SkTypefaceID id) {
+    if (blink::IsMainThread()) {
+      GetManager().Used(id);
+    } else {
+      UsedByWorker(id);
+    }
+  });
   return GetManager().Declare(
       slot, index, SkData::MakeWithCopy(outline.data(), outline.size()));
 }
@@ -794,6 +832,7 @@ void DeclareHostWebFont(int slot,
 bool LoadHostFont(int slot, base::span<const uint8_t> bytes) {
   sk_sp<SkData> data = ToSfnt(bytes);
   const bool loaded = data && GetManager().Load(slot, data);
+  ++g_loaded;
   FontsChanged();
   return loaded;
 }

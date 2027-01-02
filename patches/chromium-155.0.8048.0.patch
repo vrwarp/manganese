@@ -5035,7 +5035,7 @@ index 0000000..6fa6548
 +
 +#endif  // THIRD_PARTY_BLINK_RENDERER_CORE_FRAME_MANGANESE_WINDOW_HOOK_H_
 diff --git a/third_party/blink/renderer/core/frame/web_frame_widget_impl.cc b/third_party/blink/renderer/core/frame/web_frame_widget_impl.cc
-index aae6a60..4e8cca5 100644
+index aae6a60..d5ea32c 100644
 --- a/third_party/blink/renderer/core/frame/web_frame_widget_impl.cc
 +++ b/third_party/blink/renderer/core/frame/web_frame_widget_impl.cc
 @@ -28,6 +28,7 @@
@@ -5394,7 +5394,32 @@ index aae6a60..4e8cca5 100644
  }
  
  // Enables measuring and reporting both presentation times and swap times in
-@@ -4144,7 +4215,8 @@ void WebFrameWidgetImpl::NotifySwapAndPresentationTime(
+@@ -4141,10 +4212,33 @@ void WebFrameWidgetImpl::NotifyCoreAnimationErrorCode(
+ 
+ void WebFrameWidgetImpl::NotifySwapAndPresentationTime(
+     PromiseCallbacks callbacks) {
++#if defined(__EMSCRIPTEN__)
++  // Without a compositor the frame is drawn at the end of this task. Those who ask
++  // wait for the answer: what is told of first paints, and of each tap.
++  if (!View()->does_composite()) {
++    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
++        FROM_HERE, base::BindOnce(
++                       [](PromiseCallbacks callbacks) {
++                         const base::TimeTicks now = base::TimeTicks::Now();
++                         if (callbacks.swap_time_callback) {
++                           std::move(callbacks.swap_time_callback).Run(now);
++                         }
++                         if (callbacks.presentation_time_callback) {
++                           viz::FrameTimingDetails details;
++                           details.presentation_feedback.timestamp = now;
++                           std::move(callbacks.presentation_time_callback)
++                               .Run(details);
++                         }
++                       },
++                       std::move(callbacks)));
++    return;
++  }
++#endif
    if (!View()->does_composite())
      return;
  
@@ -5404,7 +5429,7 @@ index aae6a60..4e8cca5 100644
        std::make_unique<ReportTimeSwapPromise>(std::move(callbacks),
                                                widget_base_->LayerTreeHost()
                                                    ->GetTaskRunnerProvider()
-@@ -5336,7 +5408,8 @@ void WebFrameWidgetImpl::SetLayerTreeDebugState(
+@@ -5336,7 +5430,8 @@ void WebFrameWidgetImpl::SetLayerTreeDebugState(
    if (!View()->does_composite()) {
      return;
    }
@@ -5414,7 +5439,7 @@ index aae6a60..4e8cca5 100644
  }
  
  void WebFrameWidgetImpl::NotifyCompositingScaleFactorChanged(
-@@ -5379,7 +5452,8 @@ void WebFrameWidgetImpl::SetPageScaleStateAndLimits(
+@@ -5379,7 +5474,8 @@ void WebFrameWidgetImpl::SetPageScaleStateAndLimits(
      bool is_pinch_gesture_active,
      float minimum,
      float maximum) {
@@ -5424,7 +5449,7 @@ index aae6a60..4e8cca5 100644
                                                               minimum, maximum);
  
    // Only propagate page scale from the main frame.
-@@ -5399,7 +5473,8 @@ void WebFrameWidgetImpl::UpdateViewportDescription(
+@@ -5399,7 +5495,8 @@ void WebFrameWidgetImpl::UpdateViewportDescription(
      const ViewportDescription& viewport) {
    bool is_device_width = viewport.max_width.IsDeviceWidth();
    bool is_zoom_at_least_one = viewport.zoom >= 1.0 || viewport.min_zoom >= 1;
@@ -5434,7 +5459,7 @@ index aae6a60..4e8cca5 100644
        (is_device_width && is_zoom_at_least_one) ||
        (is_device_width && !viewport.zoom_is_explicit) ||
        (viewport.max_width.IsAuto() && is_zoom_at_least_one));
-@@ -5733,7 +5808,8 @@ void WebFrameWidgetImpl::SetDeviceScaleFactorForTesting(float factor) {
+@@ -5733,7 +5830,8 @@ void WebFrameWidgetImpl::SetDeviceScaleFactorForTesting(float factor) {
  
    // We are changing the device scale factor from the renderer, so allocate a
    // new viz::LocalSurfaceId to avoid surface invariants violations in tests.
@@ -5444,7 +5469,7 @@ index aae6a60..4e8cca5 100644
  
    display::ScreenInfos screen_infos = widget_base_->screen_infos();
    screen_infos.mutable_current().device_scale_factor = factor;
-@@ -5779,14 +5855,16 @@ void WebFrameWidgetImpl::ApplyLocalSurfaceIdUpdate(
+@@ -5779,14 +5877,16 @@ void WebFrameWidgetImpl::ApplyLocalSurfaceIdUpdate(
    if (!View()->does_composite()) {
      return;
    }
@@ -5463,7 +5488,7 @@ index aae6a60..4e8cca5 100644
        may_throttle_if_undrawn_frames);
  }
  
-@@ -5822,13 +5900,17 @@ WebPlugin* WebFrameWidgetImpl::GetFocusedPluginContainer() {
+@@ -5822,13 +5922,17 @@ WebPlugin* WebFrameWidgetImpl::GetFocusedPluginContainer() {
  }
  
  bool WebFrameWidgetImpl::HasPendingPageScaleAnimation() {
@@ -5482,7 +5507,7 @@ index aae6a60..4e8cca5 100644
    PropagateHistorySequenceNumberToCompositor();
  }
  
-@@ -5836,7 +5918,8 @@ void WebFrameWidgetImpl::PropagateHistorySequenceNumberToCompositor() {
+@@ -5836,7 +5940,8 @@ void WebFrameWidgetImpl::PropagateHistorySequenceNumberToCompositor() {
    DocumentLoader* loader =
        local_root_->GetFrame()->Loader().GetDocumentLoader();
    CHECK(loader->GetHistoryItem());
@@ -5492,7 +5517,7 @@ index aae6a60..4e8cca5 100644
        loader->GetHistoryItem()->ItemSequenceNumber());
  }
  
-@@ -5978,7 +6061,8 @@ void WebFrameWidgetImpl::SetWindowRectSynchronouslyForTesting(
+@@ -5978,7 +6083,8 @@ void WebFrameWidgetImpl::SetWindowRectSynchronouslyForTesting(
  
    // We are resizing the window from the renderer, so allocate a new
    // viz::LocalSurfaceId to avoid surface invariants violations in tests.
@@ -8172,10 +8197,10 @@ index 0000000..9cd27d3
 +#endif  // THIRD_PARTY_BLINK_RENDERER_PLATFORM_FONTS_MANGANESE_KNOWN_FONTS_H_
 diff --git b/third_party/blink/renderer/platform/fonts/manganese_web_font.cc b/third_party/blink/renderer/platform/fonts/manganese_web_font.cc
 new file mode 100644
-index 0000000..06d28a5
+index 0000000..6834fc6
 --- /dev/null
 +++ b/third_party/blink/renderer/platform/fonts/manganese_web_font.cc
-@@ -0,0 +1,111 @@
+@@ -0,0 +1,127 @@
 +// Copyright 2027 The Manganese Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -8205,6 +8230,18 @@ index 0000000..06d28a5
 +}
 +constinit thread_local bool g_tidying = false;
 +
++// Whether it is WOFF or WOFF2 and as long as it says. Then it is taken for good:
++// pages load many more fonts than they show, and to unpack one takes long.
++bool LooksWhole(const std::vector<uint8_t>& file) {
++  if (file.size() < 48 || file[0] != 'w' || file[1] != 'O' || file[2] != 'F' ||
++      (file[3] != 'F' && file[3] != '2')) {
++    return false;
++  }
++  const uint32_t length = uint32_t{file[8]} << 24 | uint32_t{file[9]} << 16 |
++                          uint32_t{file[10]} << 8 | uint32_t{file[11]};
++  return length == file.size();
++}
++
 +base::expected<blink::DecodedWebFont, blink::String> Decode(
 +    const std::vector<uint8_t>& file) {
 +  blink::SegmentedBuffer buffer;
@@ -8229,6 +8266,9 @@ index 0000000..06d28a5
 +  auto it = Fonts().find(digest);
 +  if (it != Fonts().end()) {
 +    return it->second;
++  }
++  if (LooksWhole(file)) {
++    return base::WrapRefCounted(new WebFont(std::move(digest), std::move(file)));
 +  }
 +  auto decoded = Decode(file);
 +  if (!decoded.has_value()) {
@@ -8280,8 +8320,9 @@ index 0000000..06d28a5
 +  used_ = true;
 +  if (!typeface_) {
 +    auto decoded = Decode(file_);
-+    CHECK(decoded.has_value());  // It was before.
-+    typeface_ = std::move(decoded->sk_typeface);
++    // One that only looked whole shows nothing.
++    typeface_ = decoded.has_value() ? std::move(decoded->sk_typeface)
++                                    : SkTypeface::MakeEmpty();
 +  }
 +  return typeface_;
 +}

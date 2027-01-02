@@ -299,3 +299,21 @@ GPU: they compare builds, and say little about an iPad.
   by the main thread alone. It came with the fonts that are fetched when needed, **so
   the version that is live has it too**. Fixed: the worker hands the wish over. New
   check `workerfont` fails without it. Chase refuses this data center ("Access Denied").
+- 14:32 The tour's third leg, with the fix: PayPal works, and so do 13 tools and games:
+  VS Code, Figma's site, Excalidraw, Desmos, Photopea's site, OpenStreetMap, Notion's
+  site, CodePen, Lichess, Chess.com, Squoosh, 2048 and an animated 3D town by three.js.
+  Nothing stops the engine. VS Code and the town need more than 14 s here, on a
+  machine without a GPU that was also compiling.
+- 14:35 The deck editor, in a guest's blank deck with the merged engine: a title typed,
+  dragged and saved, no crash. What stopped it on the iPad yesterday did not come back
+  here; only the iPad can say that it is gone.
+- 14:44 **Idea 18, find in page (⌘F or Ctrl+F): works.** It was missing altogether.
+  Blink looks for the text and marks it, in frames within the page too; the count, the
+  way to the next match and typing on are as in Chrome. Also from the menu of a long
+  press, and in PDFs. A page with a search of its own, such as an editor, gets the
+  keys first. New check `find`. Not in the release that is being checked.
+- 14:44 Found on the way: **of a Mac's or an iPad keyboard's ⌘ shortcuts a page got only
+  copy, cut, paste, undo and select all.** ⌘B in an editor or ⌘K in a chat did nothing.
+  Now they arrive as Control, which is what pages expect, as the engine says it is on
+  Linux. Those that the browser needs (new tab, close, reload…) stay with it. New
+  check `command`. Also for the next release.

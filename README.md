@@ -133,8 +133,7 @@ Chromium.
   in a window that can be pinned, put away as a bubble or made a tab; other new
   windows are tabs. Both are blocked without a tap or a click, unless the site is
   allowed. `alert()`, `confirm()` and `prompt()` stop every
-  tab until they are answered. `Cross-Origin-Opener-Policy` does not cut an opener off,
-  and going back in a tab's history does not survive a restart.
+  tab until they are answered. `Cross-Origin-Opener-Policy` does not cut an opener off.
 - The engine needs JavaScript Promise Integration (Safari 27, Chrome 137): with
   it, deep recursion goes on from an empty stack, and a dialog can wait. Without
   it, pages that nest deeply crash in Safari, and dialogs are as if cancelled.

@@ -511,16 +511,25 @@ class StreamReader final : public mojo::DataPipeDrainer::Client {
 
   StreamReader(const blink::String& content_type,
                mojo::ScopedDataPipeConsumerHandle data,
+               uint64_t length,
                Callback callback)
       : content_type_(content_type),
         callback_(std::move(callback)),
-        drainer_(this, std::move(data)) {}
+        drainer_(this, std::move(data)) {
+    // Only a hint, and a page may say what it likes.
+    bytes_.reserve(static_cast<size_t>(
+        std::min<uint64_t>(length, uint64_t{32} * 1024 * 1024)));
+  }
 
   void OnDataAvailable(base::span<const uint8_t> data) override {
     bytes_.insert(bytes_.end(), data.begin(), data.end());
   }
 
   void OnDataComplete() override {
+    // It may have grown to twice what it has, and a blob can be there for long.
+    if (bytes_.capacity() > bytes_.size() + bytes_.size() / 8) {
+      bytes_.shrink_to_fit();
+    }
     std::move(callback_).Run(
         HandleFor(content_type_, MakeBytes(std::move(bytes_))));
     Runner()->DeleteSoon(FROM_HERE, this);
@@ -555,7 +564,8 @@ class BlobRegistry final : public mojom::BlobRegistry {
       mojo::ScopedDataPipeConsumerHandle data,
       mojo::PendingAssociatedRemote<mojom::ProgressClient> progress_client,
       RegisterFromStreamCallback callback) override {
-    new StreamReader(content_type, std::move(data), std::move(callback));
+    new StreamReader(content_type, std::move(data), length_hint,
+                     std::move(callback));
   }
 };
 

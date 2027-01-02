@@ -182,50 +182,42 @@ void DocumentFetch::Start(const GURL& url,
         base::as_byte_span(body));
   }
   ServiceWorkerAnswer answer;
+  shown_ = base::MakeRefCounted<Shown>();
+  redirect_.reset();
   answer.head = base::BindOnce(
-      [](base::WeakPtr<DocumentFetch> self, HostResponse head,
+      [](base::WeakPtr<DocumentFetch> self, GURL url, HostResponse head,
          network::mojom::FetchResponseType) {
-        if (self) {
-          self->from_worker_ = std::move(head);
-          if (!self->from_worker_.ok) {
-            self->OnResponse(std::move(self->from_worker_));
-          }
-        }
-      },
-      weak_factory_.GetWeakPtr());
-  answer.data = base::BindRepeating(
-      [](base::WeakPtr<DocumentFetch> self, std::vector<uint8_t> data) {
-        if (self) {
-          self->from_worker_.body.insert(self->from_worker_.body.end(),
-                                         data.begin(), data.end());
-        }
-      },
-      weak_factory_.GetWeakPtr());
-  answer.end = base::BindOnce(
-      [](base::WeakPtr<DocumentFetch> self, GURL url, bool ok) {
         if (!self) {
           return;
         }
-        HostResponse& response = self->from_worker_;
-        response.ok = ok;
-        response.method = self->context_.method;
-        response.referrer = self->context_.referrer;
-        const auto location = std::ranges::find_if(
-            response.headers, [](const auto& header) {
+        head.method = self->context_.method;
+        head.referrer = self->context_.referrer;
+        const auto location =
+            std::ranges::find_if(head.headers, [](const auto& header) {
               return base::EqualsCaseInsensitiveASCII(header.first, "location");
             });
-        if (ok && response.status >= 301 && response.status <= 308 &&
-            location != response.headers.end()) {
-          const GURL next = url.Resolve(location->second);
-          self->context_.url_chain.push_back(url);
-          self->context_.method = "GET";
-          self->from_worker_ = HostResponse();
-          self->Start(next, kAccept, std::string());
+        if (head.ok && head.status >= 301 && head.status <= 308 &&
+            location != head.headers.end()) {
+          self->redirect_ = url.Resolve(location->second);
           return;
         }
-        self->OnResponse(std::move(response));
+        self->OnHead(std::move(head), -1);
       },
       weak_factory_.GetWeakPtr(), url);
+  answer.data = DataSink();
+  answer.end = base::BindOnce(
+      [](base::WeakPtr<DocumentFetch> self, GURL url,
+         base::OnceCallback<void(bool)> end, bool ok) {
+        if (!self || !self->redirect_ || !ok) {
+          std::move(end).Run(ok);
+          return;
+        }
+        self->context_.url_chain.push_back(url);
+        self->context_.method = "GET";
+        const GURL next = *self->redirect_;
+        self->Start(next, kAccept, std::string());
+      },
+      weak_factory_.GetWeakPtr(), url, EndSink());
   answer.none = base::BindOnce(&DocumentFetch::Send, weak_factory_.GetWeakPtr(),
                                url, headers, body);
   LoadServiceWorkers(
@@ -249,9 +241,16 @@ void DocumentFetch::Send(const GURL& url,
   HostFetchStream stream;
   stream.head =
       base::BindOnce(&DocumentFetch::OnHead, weak_factory_.GetWeakPtr());
-  // What comes after the page has taken over goes to it, and this is gone.
   shown_ = base::MakeRefCounted<Shown>();
-  stream.data = base::BindRepeating(
+  stream.data = DataSink();
+  stream.end = EndSink();
+  fetch_id_ = StartStreamingHostFetch(url, context_.method, headers, body,
+                                      std::move(stream), context_);
+}
+
+// What comes after the page has taken over goes to it, and this is gone by then.
+base::RepeatingCallback<void(std::vector<uint8_t>)> DocumentFetch::DataSink() {
+  return base::BindRepeating(
       [](base::WeakPtr<DocumentFetch> self, scoped_refptr<Shown> shown,
          std::vector<uint8_t> data) {
         if (self) {
@@ -261,7 +260,10 @@ void DocumentFetch::Send(const GURL& url,
         }
       },
       weak_factory_.GetWeakPtr(), shown_);
-  stream.end = base::BindOnce(
+}
+
+base::OnceCallback<void(bool)> DocumentFetch::EndSink() {
+  return base::BindOnce(
       [](base::WeakPtr<DocumentFetch> self, scoped_refptr<Shown> shown, bool ok) {
         if (self) {
           self->OnEnd(ok);
@@ -270,8 +272,6 @@ void DocumentFetch::Send(const GURL& url,
         }
       },
       weak_factory_.GetWeakPtr(), shown_);
-  fetch_id_ = StartStreamingHostFetch(url, context_.method, headers, body,
-                                      std::move(stream), context_);
 }
 
 void DocumentFetch::OnHead(HostResponse head, int64_t length) {
@@ -291,8 +291,13 @@ void DocumentFetch::OnHead(HostResponse head, int64_t length) {
 }
 
 void DocumentFetch::OnData(std::vector<uint8_t> data) {
+  if (redirect_) {
+    return;
+  }
   if (!rest_) {
-    HostFetchConsumed(fetch_id_, data.size());
+    if (fetch_id_) {
+      HostFetchConsumed(fetch_id_, data.size());
+    }
     head_.body.insert(head_.body.end(), data.begin(), data.end());
     return;
   }

@@ -545,11 +545,22 @@ class Engine final {
   }
 
   void CollectWhenIdle() {
+    // A page is idle again after each blink of a cursor. Nothing has come of that.
+    v8::HeapStatistics script;
+    v8::Isolate::GetCurrent()->GetHeapStatistics(&script);
+    const size_t scripts = script.used_heap_size() + script.external_memory();
+    constexpr size_t kLittle = 4 * 1024 * 1024;
+    if (scripts < scripts_after_idle_ + kLittle &&
+        !IsWorthCollectingWhenIdle()) {
+      return;
+    }
     if (ShouldReleaseMemoryWhenIdle()) {
       Release();
     } else {
       CollectGarbage();
     }
+    v8::Isolate::GetCurrent()->GetHeapStatistics(&script);
+    scripts_after_idle_ = script.used_heap_size() + script.external_memory();
   }
 
   void CollectDroppedFrames() {
@@ -570,6 +581,7 @@ class Engine final {
   void SetVisible(bool visible) { Tab::SetHostVisible(visible); }
 
  private:
+  size_t scripts_after_idle_ = 0;
   Tab* Active() { return Tab::Find(active_); }
   void NeedsFrame() {
     if (Tab* tab = Active()) {

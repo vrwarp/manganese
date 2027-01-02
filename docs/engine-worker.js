@@ -7,14 +7,12 @@
 
 import createEngine from './dist/manganese.mjs';
 import { after, canSuspend, orderCalls, prepareImports, timeCalls } from './calls.js';
-import createTls from './dist/tls.mjs';
 import { unshare } from './unshare.js';
 import { gpuMemory, openDevice } from './gpu-device.js';
 import { createPace } from './pace.js';
 import { receive, remoteDevice } from './gpu-remote.js';
 import { clipboardWorker } from './clipboard-worker.js';
-import { HttpCache, NotKept } from './http-cache.js';
-import { HttpClient } from './http.js';
+import { openNetwork } from './network.js';
 import { measureStack } from './stack.js';
 import { loadCookies, saveCookies } from './cookie-jar.js';
 import { webSocketHost } from './websocket.js';
@@ -39,13 +37,12 @@ let readMemory;
 let gpuQueue;
 let ownDevice = null;  // Unless the page or the compositor's thread has it.
 let compositorThread;  // Its Worker, if it has one. It then has the GPU.
-let http;  // HttpClient
-const files = new HttpCache();
+let network;  // See network.js.
+let relayFor;  // What WebSockets go through: see `connect`.
+let pipes;  // Promise of their HttpClient, from the first on.
 let threads = false;  // Whether the engine's memory is shared.
 let packed = false;  // The engine and fonts are stored as .gz files.
-const inFlight = new Map();  // By id: { controller, unread, wake }.
-// Bytes of a response the engine may have that no one has read yet.
-const MAX_UNREAD = 4 * 1024 * 1024;
+const inFlight = new Map();  // By id: { url, headed }.
 let size = { width: 0, height: 0 };
 let nesting = '';  // How deep the engine's calls may nest, for reports.
 let started = false;  // The engine takes no calls before manganese_start.
@@ -122,19 +119,6 @@ async function loadFont(url) {
   return new Uint8Array(await (await load(url, 'font/ttf')).arrayBuffer());
 }
 
-async function openHttp(relay) {
-  const [tls, roots] = await Promise.all([
-    createTls(), fetch(new URL('./dist/roots.pem', import.meta.url))]);
-  const pem = new Uint8Array(await roots.arrayBuffer());
-  const address = tls._malloc(pem.length);
-  tls.HEAPU8.set(pem, address);
-  if (!tls._tls_add_roots(address, pem.length)) {
-    throw new Error('dist/roots.pem holds no certificates');
-  }
-  tls._free(address);
-  return new HttpClient(relay, tls, files);
-}
-
 // "Name: value" lines, and back.
 const toPairs = (lines) => lines.split('\n').filter(Boolean).map((line) => {
   const colon = line.indexOf(':');
@@ -148,9 +132,10 @@ const toLines = (pairs) => pairs.filter(([n]) => !/^x-manganese-/i.test(n))
 const fromBytes = (value) =>
     new TextDecoder().decode(Uint8Array.from(value, (c) => c.charCodeAt(0)));
 
-// What the engine, which holds the cookies, says about each hop of a request.
-const hops = (id) => ({
-  async send(url, method) {
+// What comes of the requests that `host.fetch` passes on. The engine holds the cookies,
+// so it says what goes with each hop of one, and hears what came back.
+const answers = {
+  async hop(id, url, method) {
     const pointer = await withString(url, (u) => withString(method, (m) =>
         engine._manganese_hop_request(id, u, m)));
     if (!pointer) return [];
@@ -158,14 +143,46 @@ const hops = (id) => ({
     engine._free(pointer);
     return toPairs(lines);
   },
-  receive(status, headers) {
+  received(id, status, headers) {
     const lines = toLines(headers
         .filter(([name]) => /^(set-cookie|referrer-policy|date)$/i.test(name))
         .map(([name, value]) => [name, fromBytes(value)]));
     withString(lines, (l) => engine._manganese_hop_response(id, status, l));
     schedule(0);
   },
-});
+  head(id, reply) {
+    const request = inFlight.get(id);
+    if (!request) return;
+    request.headed = true;
+    if (reply.code) {
+      withBytes(reply.code, (p) =>
+          engine._manganese_response_code(id, p, reply.code.length));
+    }
+    const lines = toLines(reply.headers);
+    respond(id, reply.status, reply.url,
+            reply.kept ? `${lines}\nx-manganese-kept: ${reply.kept}` : lines,
+            reply.length);
+  },
+  data(id, bytes) {
+    if (!inFlight.has(id)) return;
+    withBytes(bytes, (p) => engine._manganese_response_data(id, p, bytes.length));
+    schedule(0);
+  },
+  end(id) {
+    if (inFlight.delete(id)) engine._manganese_response_end(id, 1);
+    schedule(0);
+  },
+  failed(id, { message, notKept }) {
+    const request = inFlight.get(id);
+    if (!inFlight.delete(id)) return;  // Cancelled.
+    if (!notKept) {
+      postMessage({ type: 'console', level: 3, text: `${request.url}: ${message}` });
+    }
+    if (request.headed) engine._manganese_response_end(id, 0);
+    else respond(id, 0, request.url, '', 0);
+    schedule(0);
+  },
+};
 
 function respond(id, status, url, headers, length) {
   withString(url, (u) => withString(headers, (h) =>
@@ -217,65 +234,13 @@ const host = {
   closeNotification(id) { postMessage({ type: 'closeNotification', id }); },
   location(id, on, high) { postMessage({ type: 'location', id, on, high }); },
   fullscreen: (on) => postMessage({ type: 'fullscreen', on }),
-  async fetch(id, url, method, headers, body) {
-    const controller = new AbortController();
-    const { signal } = controller;
-    const request = { controller, unread: 0, wake: null };
-    inFlight.set(id, request);
-    let headed = false;
-    try {
-      await http.fetch(url, method, toPairs(headers), body, signal, hops(id), {
-        head(reply) {
-          signal.throwIfAborted();
-          headed = true;
-          if (reply.code) {
-            withBytes(reply.code, (p) =>
-                engine._manganese_response_code(id, p, reply.code.length));
-          }
-          const lines = toLines(reply.headers);
-          respond(id, reply.status, reply.url,
-                  reply.kept ? `${lines}\nx-manganese-kept: ${reply.kept}` : lines,
-                  reply.length);
-        },
-        async data(bytes) {
-          signal.throwIfAborted();
-          request.unread += bytes.length;
-          withBytes(bytes, (p) =>
-              engine._manganese_response_data(id, p, bytes.length));
-          schedule(0);
-          while (request.unread > MAX_UNREAD) {
-            await new Promise((resolve) => { request.wake = resolve; });
-            signal.throwIfAborted();
-          }
-        },
-      });
-      if (inFlight.delete(id)) engine._manganese_response_end(id, 1);
-    } catch (error) {
-      // A trap in the engine is a crash, not a failed request.
-      if (error instanceof WebAssembly.RuntimeError) throw error;
-      if (!inFlight.delete(id)) return;  // Cancelled.
-      if (!(error instanceof NotKept)) {
-        postMessage({ type: 'console', level: 3,
-                      text: `${url}: ${error.message}` });
-      }
-      if (headed) engine._manganese_response_end(id, 0);
-      else respond(id, 0, url, '', 0);
-    }
-    schedule(0);
+  fetch(id, url, method, headers, body) {
+    inFlight.set(id, { url, headed: false });
+    network.fetch(id, url, method, toPairs(headers), body);
   },
-  keepCode: (number, code) => files.keepCode(number, code),
-  fetchConsumed(id, bytes) {
-    const request = inFlight.get(id);
-    if (!request) return;
-    request.unread -= bytes;
-    if (request.unread <= MAX_UNREAD / 2) request.wake?.();
-  },
-  cancel(id) {
-    const request = inFlight.get(id);
-    inFlight.delete(id);
-    request?.controller.abort();
-    request?.wake?.();
-  },
+  keepCode: (number, code) => network.keepCode(number, code),
+  fetchConsumed(id, bytes) { if (inFlight.has(id)) network.taken(id, bytes); },
+  cancel(id) { if (inFlight.delete(id)) network.cancel(id); },
   console(level, text) { postMessage({ type: 'console', level, text }); },
   // A page used characters that only this font has. It is laid out again then.
   async wantFont(number) {
@@ -295,6 +260,9 @@ const host = {
   },
   history(back, forward, tab) {
     postMessage({ type: 'history', back, forward, tab });
+  },
+  pdf(tab, name, bytes) {
+    postMessage({ type: 'pdf', tab, name, bytes }, [bytes.buffer]);
   },
   title(title, tab) { postMessage({ type: 'title', title, tab }); },
   // Of tabs: one opened or closed by a page, a blocked pop-up and the like.
@@ -350,7 +318,11 @@ const host = {
 
 Object.assign(host, webSocketHost({
   engine: () => engine,
-  connect: (url) => http.open(url),
+  // WebSockets are short of work, and have their connections here.
+  async connect(url) {
+    pipes ??= import('./open-http.js').then(({ openHttp }) => openHttp(relayFor));
+    return (await pipes).open(url);
+  },
   wake: () => schedule(0),
 }));
 
@@ -666,7 +638,8 @@ const commands = {
     ({ packed } = site);
     storage = siteStorage;
     size = { width, height };
-    const opening = openHttp(relay);
+    relayFor = relay;
+    const opening = openNetwork(relay, answers);
     // All at once, and while the engine loads.
     const fontFiles = fonts.map((font) => loadFont(font.outline ?? font));
     const cookies = loadCookies().catch((error) => {
@@ -740,7 +713,7 @@ const commands = {
           engine._manganese_add_font(p, bytes.length));
       if (font.outline) laterFonts.set(i, font.whole);
     }
-    http = await opening;
+    network = await opening;
     startMedia(engine, mediaTypes, gpuQueue);
     await touchCommands.configure(engine, touchScreen);
     if (site.timeZone) {
@@ -803,7 +776,7 @@ const commands = {
   },
   clearCookies() {
     engine._manganese_cookies_clear();
-    files.clear();  // What sites could tell a user by.
+    network.clear();  // What sites could tell a user by.
   },
   // With the size of where it is shown, which the tab before it may not get.
   // `beside` is the other one that stays to be seen: {id, width, height}.
