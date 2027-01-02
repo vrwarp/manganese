@@ -612,6 +612,9 @@ const commands = {
     http = await opening;
     startMedia(engine, mediaTypes, gpuQueue);
     await touchCommands.configure(engine, touchScreen);
+    if (site.timeZone) {
+      withString(site.timeZone, (p) => engine._manganese_set_time_zone(p));
+    }
     if (site.userAgent) {
       withString(site.userAgent, (p) => engine._manganese_set_user_agent(p));
     }

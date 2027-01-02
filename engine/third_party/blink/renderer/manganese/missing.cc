@@ -81,9 +81,13 @@ void Remove(v8::Local<v8::Context> context,
   if (holder.IsEmpty()) {
     return;
   }
-  for (const char* name : names) {
-    std::ignore = holder->Delete(
-        context, blink::V8AtomicString(v8::Isolate::GetCurrent(), name));
+  // What a worker's global object has can be a prototype's.
+  for (v8::Local<v8::Value> at = holder; at->IsObject();
+       at = at.As<v8::Object>()->GetPrototype()) {
+    for (const char* name : names) {
+      std::ignore = at.As<v8::Object>()->Delete(
+          context, blink::V8AtomicString(v8::Isolate::GetCurrent(), name));
+    }
   }
 }
 

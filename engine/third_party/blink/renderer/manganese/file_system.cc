@@ -417,6 +417,15 @@ class OpenFile final : public base::RefCounted<OpenFile> {
     return nullptr;
   }
 
+  // For each handle. Another can have the file once the last has left, even if
+  // the host is still to hear of something.
+  void Enter() { ++handles_; }
+  void Leave() {
+    if (--handles_ == 0) {
+      All().erase(this);
+    }
+  }
+
   const std::vector<uint8_t>& bytes() const { return bytes_; }
   std::vector<uint8_t>& Change() {
     if (!changed_) {
@@ -459,6 +468,7 @@ class OpenFile final : public base::RefCounted<OpenFile> {
   const Mode mode_;
   std::vector<uint8_t> bytes_;
   bool changed_ = false;
+  int handles_ = 0;
 };
 
 // One FileSystemSyncAccessHandle. Its worker waits for each answer.
@@ -535,7 +545,9 @@ class AccessHandle final : public mojom::FileSystemAccessFileDelegateHost,
 
  private:
   explicit AccessHandle(scoped_refptr<OpenFile> file)
-      : file_(std::move(file)) {}
+      : file_(std::move(file)) {
+    file_->Enter();
+  }
 
   void End(base::OnceClosure done) {
     access_.reset();
@@ -544,7 +556,7 @@ class AccessHandle final : public mojom::FileSystemAccessFileDelegateHost,
     file->Save(base::BindOnce(
         [](AccessHandle* handle, base::OnceClosure done) {
           // First, so that the next to ask finds it free.
-          handle->file_ = nullptr;
+          handle->file_->Leave();
           std::move(done).Run();
           Runner()->DeleteSoon(FROM_HERE, handle);
         },
