@@ -889,6 +889,101 @@ const checks = {
     if (next - at > 400) throw new Error(`a click did not stop it: ${next - at}`);
     return app;
   },
+  // What a site's tabs, frames and workers say to each other, and hold back from
+  // each other. Another site, the same page under another name, gets none of it.
+  async sharing(name) {
+    const common = `<script>
+      const channel = new BroadcastChannel('c');
+      const others = [];
+      const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+      const until = async (test) => {
+        for (let i = 0; i < 100 && !test(); i++) await pause(50);
+      };</script>`;
+    const app = await App.open(name, {
+      '/': `<body style="margin:0">${common}
+        <a href=/second target=_blank ${BUTTON}>second</a>
+        <iframe src=/frame></iframe><iframe id=f></iframe>${READY}<script>
+        f.src = location.href.replace('127.0.0.1', 'localhost') + 'stranger';
+        channel.onmessage = ({ data }) => others.push(data);
+        const work = (body) => new Promise((done) => {
+          const code = '(' + body + ')().then(postMessage, (e) => postMessage(String(e)))';
+          new Worker(URL.createObjectURL(new Blob([code]))).onmessage =
+              ({ data }) => done(data);
+        });
+        const locks = async () => {
+          const said = [];
+          let release;
+          const first = navigator.locks.request('l', () =>
+              new Promise((resolve) => { release = resolve; }));
+          await until(() => release);
+          said.push(await navigator.locks.request('l', { ifAvailable: true },
+              (lock) => lock === null));
+          const second = navigator.locks.request('l', () => said.push('second'));
+          const { held, pending } = await navigator.locks.query();
+          said.push(held.length, pending.length);
+          release();
+          await Promise.all([first, second]);
+          // Two may share.
+          said.push(await navigator.locks.request('l', { mode: 'shared' }, () =>
+              navigator.locks.request('l', { mode: 'shared' }, () => 'shared')));
+          // Given up waiting, and taken away.
+          const held2 = navigator.locks.request('l', () => pause(60000)).catch(
+              ({ name }) => name);
+          said.push(await navigator.locks.request('l',
+              { signal: AbortSignal.timeout(100) }, () => 1).catch(({ name }) => name));
+          await navigator.locks.request('l', { steal: true }, () => 1);
+          said.push(await held2);
+          return said.join();
+        };
+        b = document.querySelector('a');
+        b.addEventListener('click', () => navigator.locks.request('tab', async () => {
+          await until(() => others.includes('second waits'));
+          await pause(200);
+          console.log('T in turn ' + !others.includes('second has it'));
+        }));
+        onload = async () => {
+          console.log('T locks ' + await locks());
+          await until(() => others.includes('frame'));
+          channel.postMessage({ blob: new Blob(['blob']), list: [1, 2] });
+          await until(() => others.includes('frame got blob 2'));
+          console.log('T heard ' + others.join());
+          if (typeof Worker === 'function') try {
+            console.log('T worker ' + await work(\`async () => {
+              const channel = new BroadcastChannel('c');
+              const page = new Promise((done) => { channel.onmessage =
+                  ({ data }) => data === 'page' && done(data); });
+              channel.postMessage('worker');
+              return [await page, await navigator.locks.request('w', () => 'lock')].join();
+            }\`));
+          } catch ({ name }) { console.log('T worker ' + name); }
+        };
+        channel.addEventListener('message', ({ data }) => {
+          if (data === 'worker') channel.postMessage('page');
+        });
+        </script>`,
+      '/frame': `${common}<script>
+        channel.onmessage = async ({ data }) => data.blob && channel.postMessage(
+            'frame got ' + await data.blob.text() + ' ' + data.list.length);
+        channel.postMessage('frame');</script>`,
+      '/stranger': `${common}<script>channel.postMessage('stranger');
+        channel.onmessage = () => console.log('T a stranger heard it');</script>`,
+      '/second': `${common}<script>
+        navigator.locks.request('tab', () => {
+          channel.postMessage('second has it');
+          console.log('T second tab');
+        });
+        channel.postMessage('second waits');</script>`,
+    });
+    await app.hears('locks true,1,1,second,shared,TimeoutError,AbortError');
+    await app.hears('heard frame,frame got blob 2');
+    await app.hears(options['no-threads'] ? 'worker NotSupportedError'
+                                          : 'worker page,lock');
+    await app.click(50, 30);
+    await app.hears('in turn true');
+    await app.hears('second tab');
+    equal(app.said.filter((one) => /stranger/.test(one)), [], 'strangers');
+    return app;
+  },
   // The compositor draws the next picture without having heard from the page.
   async animated(name) {
     const gif = Buffer.from('GIF89a', 'latin1');

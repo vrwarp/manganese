@@ -142,6 +142,8 @@ executable("engine") {
     "sent_video.h",
     "runtime.cc",
     "runtime.h",
+    "sharing.cc",
+    "sharing.h",
     "stack.cc",
     "stack.h",
     "session_history.cc",
