@@ -15,5 +15,6 @@ Each step comes with a check in `tools/check_features.mjs`, the memory before an
 
 ## Where it stands
 
-- Step 2, in part (January 2027): the limits are as they were, but what the GPU holds and nothing was drawn with for some seconds goes (`TrimGpuMemory()`): 5 seconds for what Graphite keeps for use again, 20 for pictures. After two heavy tabs were closed 403 MB were left, and now 44. `#limits=` tries other limits.
+- Step 2 is done (January 2027). What the GPU holds and nothing was drawn with for some seconds goes (`TrimGpuMemory()`): 5 seconds for what Graphite keeps for use again, 20 for pictures. After two heavy tabs were closed 403 MB were left, and now 44. The limits are 32 and 48 MB for Graphite's caches, 48 MB for uploaded pictures and 192 MB for tiles (`GpuLimits`): swiping over TRELLIS.3 the GPU then holds 202 MB, 319 at most, and not 411 and 499, with as many frames (308 and 315 in 20 seconds) and a fifth more textures made. `#limits=` tries others.
 - Step 3, in part: with that a hidden tab's pictures leave the GPU too. Its decoded pictures and garbage are still to do.
+- A baseline from the owner's iPad, 161 seconds after the start, with 10 tabs and 22 documents: the engine 1,319 MB, of which 818 in use (scripts 232, outside their heap 63, pages 124, texts and arrays 150, decoded pictures 64), and the GPU 256, 585 at most. Safari ended the app at least twice that day.

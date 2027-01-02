@@ -34,10 +34,12 @@ bool EndGpuFrame();
 // How much GPU memory may be held for use again, in bytes. Set before
 // InitializeGpu(), if at all.
 struct GpuLimits {
-  std::atomic<size_t> context = 128 * 1024 * 1024;   // Graphite's two caches.
-  std::atomic<size_t> recorder = 128 * 1024 * 1024;
-  std::atomic<size_t> uploaded = 128 * 1024 * 1024;  // Pictures.
-  std::atomic<size_t> tiles = 256 * 1024 * 1024;     // At most, of a tab.
+  // Measured while swiping over TRELLIS.3 on a full iPad screen: with 128, 128, 128
+  // and 256 MB the GPU held twice as much, and no more frames came of it.
+  std::atomic<size_t> context = 32 * 1024 * 1024;   // Graphite's two caches.
+  std::atomic<size_t> recorder = 48 * 1024 * 1024;
+  std::atomic<size_t> uploaded = 48 * 1024 * 1024;  // Pictures.
+  std::atomic<size_t> tiles = 192 * 1024 * 1024;    // At most, of a tab.
 };
 GpuLimits& GetGpuLimits();
 
