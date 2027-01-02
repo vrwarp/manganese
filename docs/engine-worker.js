@@ -75,6 +75,53 @@ async function load(path, type) {
                       { headers: { 'content-type': type } });
 }
 
+// Only what of the engine is always needed is in its module (tools/split/split.cc).
+// What may be needed goes into its memory, compressed, where all its threads can
+// get it (pieces.js), and its data to where it belongs: for each part, the address
+// and the size come first.
+async function placeRest({ exports }, memory, pieces, data) {
+  const [packed, parts] = await Promise.all([pieces, data].map(async (reply) => {
+    const answer = await reply;
+    if (!answer.ok) throw new Error(`${answer.url}: ${answer.status}`);
+    return new Uint8Array(await answer.arrayBuffer());
+  }));
+  const numbers = new DataView(parts.buffer);
+  let all = new Uint8Array(memory.buffer);
+  for (let at = 0; at < parts.length;) {
+    const size = numbers.getUint32(at + 4, true);
+    const to = numbers.getUint32(at, true);
+    at += 8;
+    if (to) {
+      all.set(parts.subarray(at, at + size), to);
+    } else {
+      // For each place of the function table, in which piece it is, if in one.
+      const missing = exports.manganese_pieces(1) >>> 0;
+      const piece = exports.manganese_pieces(2) >>> 0;
+      for (let i = 0; i < size / 2; ++i) {
+        if (numbers.getUint16(at + i * 2, true) !== 0xffff) all[missing + i] = 1;
+      }
+      all.set(parts.subarray(at, at + size), piece);
+      new DataView(memory.buffer).setUint32(exports.manganese_pieces(3) >>> 0,
+                                            size / 2, true);
+    }
+    at += size;
+  }
+  const address = exports.malloc(packed.length) >>> 0;
+  if (!address) throw new Error('no memory for its pieces');
+  all = new Uint8Array(memory.buffer);  // It may have grown.
+  all.set(packed, address);
+  new DataView(memory.buffer).setUint32(exports.manganese_pieces(0) >>> 0, address,
+                                        true);
+  exports.manganese_look();
+}
+
+let pieces = null;  // What was loaded of the engine after it started.
+const laterFonts = new Map();  // Where they are, by number.
+
+async function loadFont(url) {
+  return new Uint8Array(await (await load(url, 'font/ttf')).arrayBuffer());
+}
+
 async function openHttp(relay) {
   const [tls, roots] = await Promise.all([
     createTls(), fetch(new URL('./dist/roots.pem', import.meta.url))]);
@@ -230,6 +277,19 @@ const host = {
     request?.wake?.();
   },
   console(level, text) { postMessage({ type: 'console', level, text }); },
+  // A page used characters that only this font has. It is laid out again then.
+  async wantFont(number) {
+    const url = laterFonts.get(number);
+    if (!url) return;
+    laterFonts.delete(number);
+    try {
+      const bytes = await loadFont(url);
+      withBytes(bytes, (p) => engine._manganese_load_font(number, p, bytes.length));
+      schedule(0);
+    } catch (error) {
+      host.console(2, `${url}: ${error.message}`);
+    }
+  },
   committed(url, sameDocument, failed, tab) {
     postMessage({ type: 'committed', url, sameDocument, failed, tab });
   },
@@ -608,8 +668,7 @@ const commands = {
     size = { width, height };
     const opening = openHttp(relay);
     // All at once, and while the engine loads.
-    const fontFiles = fonts.map(async (url) =>
-        (await load(url, 'font/ttf')).arrayBuffer());
+    const fontFiles = fonts.map((font) => loadFont(font.outline ?? font));
     const cookies = loadCookies().catch((error) => {
       host.console(2, `Cookies were not loaded: ${error.message}`);
       return null;
@@ -628,19 +687,32 @@ const commands = {
     let instance;
     threads = crossOriginIsolated && site.threads;
     if (!threads) host.console(1, 'No memory to share between threads here');
+    // As the engine was linked (BUILD.gn): 256 MB at first and 2 GB at most.
+    const memory = new WebAssembly.Memory(
+        { initial: 4096, maximum: 32768, shared: threads });
     engine = await createEngine({
       host,
-      // As the engine was linked (BUILD.gn): 256 MB at first and 2 GB at most.
-      wasmMemory: new WebAssembly.Memory(
-          { initial: 4096, maximum: 32768, shared: threads }),
+      wasmMemory: memory,
+      onPiece(number, ms, bytes) {
+        pieces ??= { count: 0, bytes: 0, ms: 0 };
+        ++pieces.count;
+        pieces.bytes += bytes;
+        pieces.ms += ms;
+      },
       preinitializedWebGPUDevice: device,
       instantiateWasm(imports, done) {
         prepareImports(imports, showDialog);
+        // Without them while working on the engine, unless it was split.
+        const rest = [  // The first is compressed as it is.
+          fetch(new URL('./dist/manganese.pieces', import.meta.url)),
+          load('./dist/manganese.data', 'application/octet-stream')];
+        rest.forEach((one) => one.catch(() => {}));  // Waited for below.
         load('./dist/manganese.wasm', 'application/wasm')
             .then((reply) => WebAssembly.instantiateStreaming(
                 threads ? reply : unshare(reply, imports), imports))
-            .then(({ instance: made, module }) => {
+            .then(async ({ instance: made, module }) => {
               instance = made;
+              if (made.exports.is_split) await placeRest(made, memory, ...rest);
               done(made, module);
             })
             .catch((error) => postMessage({
@@ -661,9 +733,12 @@ const commands = {
         engine.UTF8ToString(instance.exports.manganese_memory() >>> 0);
     nesting = orderCalls(engine, instance, site.stack);
     if (site.stack) host.console(1, `Calls nest ${nesting}`);
-    for (const loaded of fontFiles) {
-      const bytes = new Uint8Array(await loaded);
-      withBytes(bytes, (p) => engine._manganese_add_font(p, bytes.length));
+    for (const [i, font] of fonts.entries()) {
+      const bytes = await fontFiles[i];
+      withBytes(bytes, (p) => font.outline ?
+          engine._manganese_declare_font(i, p, bytes.length) :
+          engine._manganese_add_font(p, bytes.length));
+      if (font.outline) laterFonts.set(i, font.whole);
     }
     http = await opening;
     startMedia(engine, mediaTypes, gpuQueue);
@@ -676,6 +751,10 @@ const commands = {
     }
     if (site.limits) engine._manganese_set_graphics_limits(...site.limits);
     // V8's built-in functions as WebAssembly, which some engines lack.
+    if (site.scriptFlags) {
+      await withString(site.scriptFlags, (f) =>
+          engine._manganese_set_script_flags(f));
+    }
     if (site.translated) await engine._manganese_set_translated(1);
     await engine._manganese_start(width, height, scale,
                                   site.compositor ? 1 : 0);
@@ -720,7 +799,7 @@ const commands = {
   async memory() {
     const json = engine.UTF8ToString(await engine._manganese_memory() >>> 0);
     postMessage({ type: 'memory', json, size: engine.HEAPU8.length,
-                  gpu: ownDevice && gpuMemory(ownDevice) });
+                  gpu: ownDevice && gpuMemory(ownDevice), pieces });
   },
   clearCookies() {
     engine._manganese_cookies_clear();
@@ -742,9 +821,57 @@ const commands = {
     engine._manganese_place_tab(id, width, height, scale);
   },
   closeTab({ id }) { engine._manganese_close_tab(id); },
-  // For checks: the engine does so by itself when memory is short.
+  // For checks: sleepTabs() is for the rest.
   async putTabAway({ seconds }) {
     postMessage({ type: 'putAway', done: await engine._manganese_put_tab_away(seconds) });
+  },
+  async saveTab({ id }) {
+    const history = engine.UTF8ToString(
+        await engine._manganese_save_tab(id) >>> 0);
+    postMessage({ type: 'saved', tab: id, history });
+  },
+  // Goes to `url`, with `history` around it if that is of use.
+  async restoreTab({ id, url, history }) {
+    if (!history || !await withString(history, (p) =>
+        engine._manganese_restore_tab(id, p))) {
+      commands.navigate({ url });
+    }
+    schedule(0);
+  },
+  // Asks for a new engine, if so much of this one is empty once `tabs` sleep.
+  async startAgain({ tabs, least }) {
+    const empty = () => engine.HEAPU8.length - JSON.parse(readMemory()).malloc;
+    // Nobody is waiting for anything now.
+    if (engine.HEAPU8.length < least + 200 * 2 ** 20) return;
+    await engine._manganese_release_memory();
+    if (empty() < least) return;
+    for (const tab of tabs) {
+      if (engine.UTF8ToString(await engine._manganese_sleep_tab(tab) >>> 0)) return;
+      postMessage({ type: 'slept', tab });
+    }
+    postMessage({ type: 'startAgain' });
+  },
+  // Those of `tabs`, the one that was seen longest ago first, that were not for
+  // `after` seconds, and more if memory gets short.
+  async sleepTabs({ tabs, after }) {
+    const SHORT = 800 * 2 ** 20;  // In use.
+    const used = () => JSON.parse(readMemory()).malloc;
+    for (const pressed of [false, true]) {
+      for (const tab of tabs) {
+        const due = pressed ? tab.age > 60 && used() > SHORT
+            : tab.age > after && !tab.recent || !tab.recent && used() > SHORT;
+        if (tab.slept || !due) continue;
+        const why = engine.UTF8ToString(
+            await engine._manganese_sleep_tab(tab.id) >>> 0);
+        if (why) {
+          tab.age = 0;
+          continue;
+        }
+        tab.slept = true;
+        postMessage({ type: 'slept', tab: tab.id });
+        await engine._manganese_release_memory();
+      }
+    }
   },
   leave({ id, proceed }) { engine._manganese_leave(id, proceed ? 1 : 0); },
   openBlocked({ id }) { engine._manganese_open_blocked(id); },

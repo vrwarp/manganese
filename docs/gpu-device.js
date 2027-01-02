@@ -20,6 +20,7 @@ export async function openDevice(report, lost) {
     },
   });
   countMemory(device);
+  useNoMemoryForPasses(device);
   device.addEventListener('uncapturederror', ({ error }) =>
       report(`WebGPU: ${error.message}`));
   device.lost.then(({ reason, message }) =>
@@ -41,6 +42,20 @@ function bytesOf({ size, format, mipLevelCount = 1, sampleCount = 1 }) {
         (/^(rgba|bgra)/.test(format) ? 4 : /^rg/.test(format) ? 2 : 1) / 8;
   return width * height * layers * pixel * sampleCount *
       (mipLevelCount > 1 ? 4 / 3 : 1);
+}
+
+// Depth is only needed while something is drawn, so it can stay inside the GPU if
+// the browser can say so, without any memory. One of these is as large as the
+// screen. The samples of smooth edges may be needed again by the next pass.
+function useNoMemoryForPasses(device) {
+  const { RENDER_ATTACHMENT, TRANSIENT_ATTACHMENT } = globalThis.GPUTextureUsage ?? {};
+  if (!TRANSIENT_ATTACHMENT) return;
+  const { createTexture } = device;
+  device.createTexture = (descriptor) => createTexture.call(device,
+      descriptor.usage === RENDER_ATTACHMENT && !descriptor.viewFormats?.length &&
+          /^(depth|stencil)/.test(descriptor.format) ?
+        { ...descriptor, usage: RENDER_ATTACHMENT | TRANSIENT_ATTACHMENT } :
+        descriptor);
 }
 
 function countMemory(device) {
@@ -70,6 +85,8 @@ function countMemory(device) {
       return made;
     };
   };
-  watch('createTexture', 'texture', bytesOf);
+  watch('createTexture', 'texture', (descriptor) =>
+      descriptor.usage & globalThis.GPUTextureUsage?.TRANSIENT_ATTACHMENT ? 0 :
+        bytesOf(descriptor));
   watch('createBuffer', 'buffer', ({ size }) => size);
 }
