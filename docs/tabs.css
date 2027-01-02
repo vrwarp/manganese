@@ -5,6 +5,7 @@
 .tab { display: flex; flex: 1 0 128px; max-width: 220px; width: 220px; align-items: center; height: 32px; border-radius: 9px; background: #e4e4e8; color: #48484a; -webkit-touch-callout: none; user-select: none; -webkit-user-select: none; }
 .tab.active { background: #fff; color: #1c1c1e; box-shadow: 0 0 0 1px #c8c8cc inset; }
 .tab.dragging { opacity: .6; }
+.tab.asleep .select { opacity: .55; }
 .tab button { height: 32px; font-size: 13px; }
 .tab .select { flex: 1; display: flex; align-items: center; gap: 6px; min-width: 0; padding: 0 2px 0 8px; text-align: left; }
 .tab .select span:last-child { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }

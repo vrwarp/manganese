@@ -12,15 +12,17 @@
 #include <emscripten/emscripten.h>
 #include <malloc.h>
 #include <stdint.h>
-#include <optional>
 
 #include "manganese/translator/translated-code.h"
+#include "base/timer/timer.h"
 #include "base/memory/discardable_memory_allocator.h"
 #include "base/containers/span.h"
 #include "base/no_destructor.h"
 #include "base/run_loop.h"
+#include "cc/trees/layer_tree_host.h"
 #include "cc/paint/paint_recorder.h"
 #include "cc/paint/skia_paint_canvas.h"
+#include "partition_alloc/manganese_page_pool.h"
 #include "third_party/blink/public/common/input/web_coalesced_input_event.h"
 #include "third_party/blink/public/common/input/web_keyboard_event.h"
 #include "third_party/blink/public/common/input/web_mouse_event.h"
@@ -368,10 +370,33 @@ class Engine final {
         viewport.GetScrollOffset());
     location += gfx::ScaleVector2d(gfx::Vector2dF(x - dx, y - dy),
                                    1 / before - 1 / after);
-    viewport.SetScaleAndLocation(after, /*is_pinch_gesture_active=*/false,
+    SetPinching(true);
+    viewport.SetScaleAndLocation(after, /*is_pinch_gesture_active=*/true,
                                  location);
+    // Nobody says when a touchpad's ends. Of fingers, touch_input.cc does.
+    pinch_end_.Start(FROM_HERE, fingers_pinch_ ? base::Seconds(20) : base::Milliseconds(300),
+                     base::BindOnce(&Engine::SetPinching,
+                                    base::Unretained(this), false));
     Scroll(frame->View()->GetScrollableArea(),
            gfx::ScaleVector2d(gfx::Vector2dF(-dx, -dy), 1 / after));
+  }
+
+  void SetFingersPinch(bool on) {
+    fingers_pinch_ = on;
+    if (!on) {
+      pinch_end_.Stop();
+      SetPinching(false);
+    }
+  }
+
+  // While two fingers zoom, the compositor is to stretch the tiles it has. If it
+  // drew new ones for each step it would never be done, and leave holes.
+  void SetPinching(bool on) {
+    Tab* tab = Active();
+    if (composited_ && tab && tab->MainFrame()) {
+      tab->Widget()->LayerTreeHostForTesting()->SetExternalPageScaleFactor(
+          1, /*is_external_pinch_gesture_active=*/on);
+    }
   }
 
   void Key(blink::WebInputEvent::Type type,
@@ -528,9 +553,6 @@ class Engine final {
   }
 
   void CollectDroppedFrames() {
-    if (const std::optional<base::TimeDelta> unseen = WhenToPutTabsAway()) {
-      PutTabAway(*unseen);
-    }
     if (ShouldReleaseMemory()) {
       Release();
     } else if (ShouldCollectDroppedFrames()) {
@@ -657,6 +679,8 @@ class Engine final {
   int active_ = 0;  // The id of the tab in front.
   int beside_ = 0;  // Seen next to it: a pop-up, or the page below one.
   bool has_gpu_ = false;
+  base::OneShotTimer pinch_end_;
+  bool fingers_pinch_ = false;
   bool on_own_thread_ = false;  // The compositor is, and the GPU is its.
   bool composited_ = false;  // Draws through Chromium's compositor.
   SkBitmap bitmap_;
@@ -675,6 +699,11 @@ using manganese::Engine;
 extern "C" {
 
 // Before manganese_start(): whether V8's built-in functions run as WebAssembly.
+// For trying them out, after our own and before the engine starts.
+EMSCRIPTEN_KEEPALIVE void manganese_set_script_flags(const char* flags) {
+  manganese::SetScriptFlags(flags);
+}
+
 EMSCRIPTEN_KEEPALIVE void manganese_set_translated(int on) {
   manganese::translated::Enable(on);
 }
@@ -683,6 +712,31 @@ EMSCRIPTEN_KEEPALIVE int manganese_add_font(const uint8_t* bytes, int length) {
   // SAFETY: the host passes a buffer it allocated with this length.
   return manganese::AddHostFont(
       UNSAFE_BUFFERS(base::span(bytes, static_cast<size_t>(length))));
+}
+
+EM_JS(void, manganese_js_want_font, (int number), {
+  Module["host"]["wantFont"](number);
+});
+
+// A large font that few pages need. The host is asked for it, by number, once a
+// page has used what its outline says that it has (tools/outline_font.py).
+EMSCRIPTEN_KEEPALIVE int manganese_declare_font(int number,
+                                                const uint8_t* bytes,
+                                                int length) {
+  manganese::SetFontWantedCallback(
+      [](int wanted) { manganese_js_want_font(wanted); });
+  // SAFETY: as above.
+  return manganese::DeclareHostFont(
+      number, 0,
+      UNSAFE_BUFFERS(base::span(bytes, static_cast<size_t>(length))));
+}
+
+EMSCRIPTEN_KEEPALIVE int manganese_load_font(int number,
+                                             const uint8_t* bytes,
+                                             int length) {
+  // SAFETY: as above.
+  return manganese::LoadHostFont(
+      number, UNSAFE_BUFFERS(base::span(bytes, static_cast<size_t>(length))));
 }
 
 EMSCRIPTEN_KEEPALIVE void manganese_set_user_agent(const char* user_agent) {
@@ -749,6 +803,28 @@ EMSCRIPTEN_KEEPALIVE void manganese_navigate(const char* url) {
   Engine::Get().Navigate(GURL(url));
 }
 
+// Gives up the page of a tab in the background, which manganese_activate_tab()
+// loads again. Says why not, or nothing if that was done.
+EMSCRIPTEN_KEEPALIVE const char* manganese_sleep_tab(int id) {
+  static base::NoDestructor<std::string> why;
+  *why = manganese::Tab::PutAway(id);
+  return why->c_str();
+}
+
+// A tab's history, for the host to keep, and back into a tab that has none. 0 if
+// that could not be done, and then the host has to say where to go.
+EMSCRIPTEN_KEEPALIVE const char* manganese_save_tab(int id) {
+  static base::NoDestructor<std::string> saved;
+  manganese::Tab* const tab = manganese::Tab::Find(id);
+  *saved = tab ? tab->history().Save() : std::string();
+  return saved->c_str();
+}
+
+EMSCRIPTEN_KEEPALIVE int manganese_restore_tab(int id, const char* saved) {
+  manganese::Tab* const tab = manganese::Tab::Find(id);
+  return tab && tab->history().Restore(saved);
+}
+
 // Back (negative) or forward in the page's session history.
 EMSCRIPTEN_KEEPALIVE void manganese_traverse(int offset) {
   Engine::Get().Traverse(offset);
@@ -783,7 +859,9 @@ EMSCRIPTEN_KEEPALIVE const char* manganese_memory() {
   static base::NoDestructor<std::string> json;
   v8::HeapStatistics script;
   v8::Isolate::GetCurrent()->GetHeapStatistics(&script);
+  // Which does not know of the pages of the heaps.
   const struct mallinfo all = mallinfo();
+  const auto& pages = partition_alloc::internal::g_manganese_page_pool;
   const blink::MemoryCache::Statistics files =
       blink::MemoryCache::Get()->GetStatistics();
   const manganese::GpuMemory& graphics = manganese::GetGpuMemory();
@@ -797,8 +875,8 @@ EMSCRIPTEN_KEEPALIVE const char* manganese_memory() {
       script.external_memory(), blink::ProcessHeap::TotalAllocatedObjectSize(),
       blink::ProcessHeap::TotalAllocatedSpace(),
       blink::Partitions::TotalSizeOfCommittedPages(),
-      static_cast<size_t>(static_cast<uint32_t>(all.uordblks)),
-      static_cast<size_t>(static_cast<uint32_t>(all.arena)),
+      static_cast<size_t>(static_cast<uint32_t>(all.uordblks)) + pages.Taken(),
+      static_cast<size_t>(static_cast<uint32_t>(all.arena)) + pages.Held(),
       script.number_of_native_contexts(), script.number_of_detached_contexts(),
       manganese::CollectionsOfDroppedFrames(),
       base::DiscardableMemoryAllocator::GetInstance()->GetBytesAllocated(),
@@ -857,6 +935,10 @@ EMSCRIPTEN_KEEPALIVE void manganese_wheel(float x,
                                           int modifiers,
                                           int scrolled) {
   Engine::Get().Wheel(x, y, dx, dy, modifiers, scrolled);
+}
+
+void manganese_fingers_pinch(bool on) {
+  Engine::Get().SetFingersPinch(on);
 }
 
 EMSCRIPTEN_KEEPALIVE void manganese_pinch(float x,

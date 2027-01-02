@@ -92,6 +92,8 @@ class Tab final : public blink::WebViewClient,
   // it was scrolled to and what its session storage has, and it is loaded again when
   // the user comes back to it. Returns whether there was one.
   static bool PutOneAway(base::TimeDelta unseen_for);
+  // That one, in the background, or says why not.
+  static std::string PutAway(int id);
   static void CloseAway(int id);
   // The user typed something here, which the page may not have sent yet.
   void NoteTyped() { typed_ = true; }
@@ -162,7 +164,8 @@ class Tab final : public blink::WebViewClient,
   void InitializeWidget(blink::WebLocalFrame* frame);
   void AskToLeave(const char* kind);
   void Destroy();
-  bool CanBePutAway();
+  // Empty if it may be.
+  std::string WhyNotPutAway();
   void ReportBlockedPopups();
 
   const int id_;

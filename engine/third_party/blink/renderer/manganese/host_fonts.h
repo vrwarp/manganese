@@ -62,6 +62,9 @@ bool LoadHostFont(int slot, base::span<const uint8_t> bytes);
 // Forgets a declared font the host could not load.
 void DropHostFont(int slot);
 
+// To be told at once of each, in the middle of a layout.
+void SetFontWantedCallback(void (*callback)(int slot));
+
 // The slots the documents laid out since the last clear used and that are not
 // loaded.
 const std::vector<int>& WantedHostFonts();

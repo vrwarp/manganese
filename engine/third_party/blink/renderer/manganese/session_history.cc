@@ -2,6 +2,11 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+#include "base/base64.h"
+#include "base/json/json_reader.h"
+#include "base/json/json_writer.h"
+#include "base/values.h"
+#include "third_party/blink/public/common/page_state/page_state.h"
 #include "third_party/blink/renderer/manganese/session_history.h"
 
 #include <emscripten/em_js.h>
@@ -140,12 +145,100 @@ void SessionHistory::Restore(Kept kept) {
   entries_ = std::move(kept.entries);
   index_ = kept.index;
   Report();
-  const FrameState* state = Current("");
+  LoadCurrent();
+}
+
+void SessionHistory::LoadCurrent() {
+  const FrameState* const state = Current("");
   auto frame = frames_.find("");
   if (state && frame != frames_.end()) {
     // Its frames come with it.
     frame->second->TraverseTo(FrameState(*state), /*same_document=*/false);
   }
+}
+
+std::string SessionHistory::Save() {
+  auto top = frames_.find("");
+  if (top != frames_.end()) {
+    top->second->NoteState();
+  }
+  base::ListValue entries;
+  int index = index_;
+  for (int i = 0; i < static_cast<int>(entries_.size()); ++i) {
+    base::DictValue entry;
+    for (const auto& [key, state] : entries_[i]) {
+      // Whose the others are, and what they may do, would be lost.
+      if (state.item.IsNull() || !state.url.SchemeIsHTTPOrHTTPS()) {
+        continue;
+      }
+      base::DictValue frame;
+      frame.Set("url", state.url.spec());
+      frame.Set("referrer", state.source.referrer);
+      frame.Set("state", base::Base64Encode(
+                             static_cast<blink::HistoryItem*>(state.item)
+                                 ->ToPageState()
+                                 .ToEncodedData()));
+      entry.Set(key.empty() ? "top" : key, std::move(frame));
+    }
+    if (entry.Find("top")) {
+      entries.Append(std::move(entry));
+    } else if (i <= index_) {
+      --index;
+    }
+  }
+  if (entries.empty() || index < 0) {
+    return std::string();
+  }
+  return base::WriteJson(base::DictValue()
+                             .Set("index", index)
+                             .Set("entries", std::move(entries)))
+      .value_or(std::string());
+}
+
+bool SessionHistory::Restore(std::string_view saved) {
+  std::optional<base::DictValue> value =
+      base::JSONReader::ReadDict(saved, base::JSON_PARSE_RFC);
+  const base::ListValue* list = value ? value->FindList("entries") : nullptr;
+  const int index = value ? value->FindInt("index").value_or(-1) : -1;
+  if (!list || index < 0 || index >= static_cast<int>(list->size())) {
+    return false;
+  }
+  std::vector<Entry> entries;
+  for (const base::Value& one : *list) {
+    if (!one.is_dict()) {
+      return false;
+    }
+    Entry entry;
+    for (const auto [key, frame] : one.GetDict()) {
+      const base::DictValue* fields = frame.GetIfDict();
+      const std::string* url = fields ? fields->FindString("url") : nullptr;
+      const std::string* text = fields ? fields->FindString("state") : nullptr;
+      const std::string* referrer =
+          fields ? fields->FindString("referrer") : nullptr;
+      std::string state;
+      if (!url || !text || !base::Base64Decode(*text, &state)) {
+        return false;
+      }
+      FrameState frame_state;
+      frame_state.url = GURL(*url);
+      frame_state.item = blink::WebHistoryItem(
+          blink::PageState::CreateFromEncodedData(state));
+      if (!frame_state.url.SchemeIsHTTPOrHTTPS() || frame_state.item.IsNull()) {
+        return false;
+      }
+      frame_state.source.referrer = referrer ? *referrer : std::string();
+      entry[key == "top" ? std::string() : key] = std::move(frame_state);
+    }
+    if (!entry.contains("")) {
+      return false;
+    }
+    entries.push_back(std::move(entry));
+  }
+  entries_ = std::move(entries);
+  index_ = index;
+  Report();
+  LoadCurrent();
+  return true;
 }
 
 void SessionHistory::Report() {

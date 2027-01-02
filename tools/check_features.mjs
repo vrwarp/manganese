@@ -336,9 +336,120 @@ const checks = {
     await page.locator('#strip .new-tab').click();
     equal(await page.evaluate(() => document.activeElement.id), 'address', 'focus');
     await page.locator('.tab.active .close').click();
+    // The engine closes it, so until then it is still the one in front.
+    await app.until('two tabs', async () => (await titles()).length === 2);
     await page.locator('.tab.active .close').click();
     await app.until('first tab', async () => !await page.locator('#strip').isVisible());
     equal(await page.inputValue('#address'), app.url('/'), 'address');
+    return app;
+  },
+
+  // A tab that was not looked at for long gives its page up, and is where it was
+  // once it is shown. One that the user typed into keeps it.
+  async sleep(name) {
+    const body = `<body style="margin:0;height:5000px"><input id=i ${BUTTON}>${READY}
+        <script>onpageshow = () => setTimeout(() => console.log(
+            'T at ' + Math.round(scrollY) + ' of ' + history.length), 400);
+        onkeydown = ({ key }) => { if (key === 's') scrollTo(0, 900); };</script>`;
+    const app = await App.open(name, { '/': '<title>start</title>' + READY,
+      '/old': `<title>old</title>${body}`, '/typed': `<title>typed</title>${body}`,
+      '/a': READY, '/b': READY, '/c': READY, '/d': READY,
+    }, { hash: '&sleep-after=3' });
+    const { page } = app;
+    const go = async (path) => {
+      await page.fill('#address', app.url(path));
+      await page.press('#address', 'Enter');
+      await app.hears('ready');
+      await app.rest(600);
+    };
+    const another = () => page.locator('.new-tab:visible').first().click();
+    await go('/old');
+    await app.click(500, 300);
+    await page.keyboard.press('s');
+    await app.rest(800);
+    await another();
+    await go('/typed');
+    await app.click(50, 30);
+    await page.keyboard.type('mine');
+    for (const path of ['/a', '/b', '/c', '/d']) {
+      await another();
+      await go(path);
+    }
+    await app.until('a tab asleep', async () =>
+        await page.locator('.tab.asleep').count() > 0);
+    await app.rest(3500);  // For another look.
+    const names = (which) =>
+        page.locator(`.tab.${which} .select span:last-child`).allInnerTexts();
+    equal(await names('asleep'), ['old'], 'asleep');
+    app.said.length = 0;
+    await page.locator('.tab.asleep .select').click();
+    equal(await app.hears('at '), 'at 900 of 2', 'where it was');
+    equal(await names('active'), ['old'], 'title');
+    equal(await page.inputValue('#address'), app.url('/old'), 'address');
+    return app;
+  },
+
+  // After the app itself had to start again, a tab is where it was, with what was
+  // typed and the pages before it.
+  async restart(name) {
+    const page = (title) => `<title>${title}</title><body style="margin:0;height:5000px">
+        <input id=i ${BUTTON}>${READY}<script>
+        onpageshow = () => setTimeout(() => console.log('T at ' + Math.round(scrollY) +
+            ' of ' + history.length + ' has ' + i.value), 500);
+        onkeydown = ({ key, target }) => {
+          if (key === 's' && target !== i) scrollTo(0, 900);
+        };</script>`;
+    const app = await App.open(name, { '/': '<title>start</title>' + READY,
+      '/one': page('one'), '/two': page('two'), '/three': page('three') });
+    const tab = app.page;
+    const go = async (path) => {
+      await tab.fill('#address', app.url(path));
+      await tab.press('#address', 'Enter');
+      await app.hears('at ');
+    };
+    await go('/one');
+    await go('/two');
+    await app.click(50, 30);
+    await tab.keyboard.type('mine');
+    await app.click(500, 300);
+    await tab.keyboard.press('s');
+    await app.rest(600);
+    await tab.locator('.new-tab:visible').first().click();
+    await go('/three');
+    await app.rest(2600);  // Kept two seconds after it came.
+    await tab.evaluate(() => { location.hash = ''; location.reload(); });
+    await app.hears('at ', 40000);
+    await tab.locator('.tab .select').first().click();
+    equal(await app.hears('at '), 'at 900 of 3 has mine', 'where it was');
+    await tab.click('#back');
+    equal(await app.hears('at '), 'at 0 of 3 has ', 'the page before');
+    return app;
+  },
+
+  // When most of the engine is empty and the start page is in front, the app starts
+  // again, as memory is not given back otherwise. The tabs stay.
+  async afresh(name) {
+    const app = await App.open(name, { '/': `<title>large</title>
+        <body style="height:5000px">${READY}<script>
+        onkeydown = () => {
+          scrollTo(0, 700);
+          window.held = Array.from({ length: 50 }, () => new Uint8Array(8e6).fill(1));
+          setTimeout(() => { held = null; console.log('T let go'); }, 300);
+        };
+        onpageshow = () => setTimeout(() => console.log('T at ' + scrollY), 500);
+        </script>` }, { hash: '&sleep-after=3' });
+    const { page } = app;
+    await app.hears('at ');
+    await app.click(300, 300);
+    await page.keyboard.press('a');
+    await app.hears('let go');
+    await app.rest(500);
+    const again = page.waitForEvent('load', { timeout: 30000 });
+    await page.locator('.new-tab:visible').first().click();
+    await again;
+    await app.until('both tabs', async () => await page.locator('.tab').count() === 2);
+    await page.locator('.tab .select').first().click();
+    equal(await app.hears('at ', 40000), 'at 700', 'where it was');
     return app;
   },
 
@@ -467,6 +578,10 @@ const checks = {
         }
         onkeydown = async ({ key }) => {
           if (key === 'c') return document.body.replaceChildren();
+          if (key === 'g') {
+            window.held = new Uint8Array(300 << 20);
+            return console.log('T held');
+          }
           const image = new Image();
           image.src = URL.createObjectURL(await canvas.convertToBlob());
           await image.decode();
@@ -483,11 +598,11 @@ const checks = {
       await area.waitFor();
       const text = await area.inputValue();
       await page.locator('dialog[open] button:has-text("Close")').click();
-      return (name) => {
+      return Object.assign((name) => {
         const found = new RegExp(`^ *${name} +([\\d.]+)`, 'm').exec(text);
         if (!found) throw new Error(`no ${name} in the report:\n${text}`);
         return Number(found[1]);
-      };
+      }, { text });
     };
     const before = await report();
     if (before('Engine, in all') < 200 || before('in use') < 20 ||
@@ -508,6 +623,7 @@ const checks = {
           before('Graphics')} to ${after('Graphics')}`);
     }
     // Nothing is drawn with it any more, nor is there any other frame.
+    await app.click(300, 400);
     await page.keyboard.press('c');
     await app.rest(27000);
     const left = await report();
@@ -515,6 +631,13 @@ const checks = {
         left('Graphics') > after('Graphics') - 15) {
       throw new Error(`of ${after('Graphics')} MB the GPU keeps ${
           left('Graphics')}, ${left('uploaded pictures')} of it pictures`);
+    }
+    // More than it starts with. The report says when it grew, and for what.
+    await app.click(300, 400);
+    await page.keyboard.press('g');
+    await app.hears('held');
+    if (!/^\d+ s: \d+ to \d+ MB: f?\d+ f?\d+/m.test((await report()).text)) {
+      throw new Error('the report does not say why the memory grew');
     }
     return app;
   },
@@ -699,6 +822,132 @@ const checks = {
       }, 6000);
       before = at;
     }
+    return app;
+  },
+
+  // Large fonts are fetched once a page has use for them, and it then shows them.
+  async fonts(name) {
+    const app = await App.open(name, {
+      '/': `<meta charset="utf-8">
+          <body style="margin:0;font:60px Arial">plain<div id="a"></div>
+          <script>onkeydown = ({ key }) => {
+            a.textContent = key === 'c' ? '\u4f60\u597d\u4e16\u754c' : '\u{1f600}\u{1f600}';
+            requestAnimationFrame(() => setTimeout(() => console.log('T wrote ' + key)));
+          };</script>${READY}`,
+    });
+    const { page } = app;
+    const box = await page.locator('#page').boundingBox();
+    // How much of the line is dark, and how much has a color.
+    const look = async () => {
+      const shot = await page.screenshot({ scale: 'css', clip: {
+        x: box.x, y: box.y + 75, width: 400, height: 80 } });
+      return page.evaluate(async (url) => {
+        const image = await createImageBitmap(await (await fetch(url)).blob());
+        const context = new OffscreenCanvas(image.width, image.height)
+            .getContext('2d');
+        context.drawImage(image, 0, 0);
+        const { data } = context.getImageData(0, 0, image.width, image.height);
+        let dark = 0, color = 0;
+        for (let i = 0; i < data.length; i += 4) {
+          if (data[i] < 90 && data[i + 2] < 90) ++dark;
+          if (data[i] - data[i + 2] > 90) ++color;
+        }
+        return { dark, color };
+      }, `data:image/png;base64,${shot.toString('base64')}`);
+    };
+    const until = async (what, good) => {
+      for (let i = 0; i < 40; ++i) {
+        if (good(await look())) return;
+        await app.rest(250);
+      }
+      throw new Error(`no ${what}: ${JSON.stringify(await look())}`);
+    };
+    await app.click(300, 400);
+    await page.keyboard.press('c');
+    await app.hears('wrote c');
+    await until('Chinese', ({ dark }) => dark > 1500);
+    await page.keyboard.press('e');
+    await app.hears('wrote e');
+    await until('emoji', ({ color }) => color > 1500);
+    return app;
+  },
+
+  // Files that a page makes are collected, though to Blink each is a small object.
+  async blobs(name) {
+    const app = await App.open(name, {
+      '/': `<script>onkeydown = async () => {
+          for (let i = 0; i < 60; ++i) {
+            await new Blob([new Uint8Array(8 << 20).fill(i)]).arrayBuffer();
+            await new Promise((resolve) => setTimeout(resolve, 10));
+          }
+          console.log('T made them');
+        };</script>${READY}`,
+    });
+    const { page } = app;
+    await app.click(300, 400);
+    await page.keyboard.press('a');
+    await app.hears('made them', 30000);
+    await page.locator('#settings-button').click();
+    await page.locator('#tab-developer').click();
+    await page.locator('#memory-show').click();
+    const area = page.locator('textarea[aria-label="Memory report"]');
+    await area.waitFor();
+    const held = Number(/Engine, in all +([\d.]+)/.exec(await area.inputValue())[1]);
+    if (held > 800) throw new Error(`480 MB of files left the engine with ${held}`);
+    return app;
+  },
+
+  // While two fingers zoom, tiles are stretched and not drawn anew for each step,
+  // for which there is no time: a page would have holes.
+  async pinch(name) {
+    const app = await App.open(name, {
+      '/': `<body style="background:black"><div style="position:fixed;inset:-50px;
+          background:white;overflow:hidden;will-change:transform">${
+          Array.from({ length: 900 }, (_, i) => ` word ${i} `).join('')}
+          </div><script>onkeydown = () => console.log('T zoom ' +
+              visualViewport.scale.toFixed(1));</script>${READY}`,
+    }, { hash: '&compositor=1&gpu=page',
+         context: { hasTouch: true, deviceScaleFactor: 2 } });
+    const { page } = app;
+    const box = await page.locator('#page').boundingBox();
+    const client = await page.context().newCDPSession(page);
+    const touch = (type, apart) => client.send('Input.dispatchTouchEvent', {
+      type, touchPoints: type === 'touchEnd' ? [] : [
+        { x: box.x + 400 - apart, y: box.y + 300, id: 0 },
+        { x: box.x + 400 + apart, y: box.y + 300, id: 1 }] });
+    await app.rest(1000);
+    await page.evaluate(() => {
+      window.tiles = 0;
+      const sizes = new WeakMap();
+      const { createView } = GPUTexture.prototype;
+      GPUTexture.prototype.createView = function(...args) {
+        const view = createView.apply(this, args);
+        sizes.set(view, this.width * this.height);
+        return view;
+      };
+      const { beginRenderPass } = GPUCommandEncoder.prototype;
+      GPUCommandEncoder.prototype.beginRenderPass = function(descriptor) {
+        const size = sizes.get(descriptor.colorAttachments[0].view);
+        if (size > 200000 && size < 1100000) ++tiles;
+        return beginRenderPass.call(this, descriptor);
+      };
+    });
+    await touch('touchStart', 60);
+    for (let apart = 70; apart <= 210; apart += 5) {
+      await touch('touchMove', apart);
+      await app.rest(20);
+    }
+    const drawn = await page.evaluate(() => tiles);
+    await touch('touchEnd');
+    await app.rest(900);
+    await app.click(400, 300);
+    await page.keyboard.press('a');
+    const zoom = Number((await app.hears('zoom')).slice(5));
+    if (!(zoom > 2)) throw new Error(`zoomed to ${zoom}`);
+    // Two sets, for twice and four times as large. For each step, it was 258.
+    if (drawn > 90) throw new Error(`${drawn} tiles drawn while zooming`);
+    const sharp = await page.evaluate(() => tiles) - drawn;
+    if (sharp < 2) throw new Error('not drawn again once the fingers left');
     return app;
   },
 

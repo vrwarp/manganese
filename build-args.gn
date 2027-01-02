@@ -67,4 +67,3 @@ dawn_enable_opengles = false
 dawn_enable_null = false
 v8_enable_cluster_build = true
 cluster_size = 50
-init_stack_vars_zero = true

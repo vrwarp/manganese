@@ -37,6 +37,9 @@ class HostAudioDevice final : public blink::WebAudioDevice {
   void Render(float* out, int buffers);
 
   // blink::WebAudioDevice:
+  // Whether a page plays what its scripts make (Web Audio).
+  static bool AnyPlaying();
+
   void Start() override;
   void Stop() override;
   void Pause() override;

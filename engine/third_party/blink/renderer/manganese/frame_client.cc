@@ -20,6 +20,7 @@
 #include "base/values.h"
 #include "net/base/data_url.h"
 #include "net/http/http_util.h"
+#include "partition_alloc/manganese_page_pool.h"
 #include "third_party/blink/public/common/frame/frame_policy.h"
 #include "third_party/blink/public/mojom/frame/policy_container.mojom-blink.h"
 #include "third_party/blink/public/platform/web_media_player.h"
@@ -95,10 +96,11 @@ bool g_frames_dropped = false;  // Since this was last looked at.
 size_t g_memory_after_collection = 0;
 int g_collections = 0;
 
-// Of malloc, which both heaps get their pages from. Walks all of it, so not for
-// every task.
+// Of malloc, and the pages of both heaps. Walks all of the first, so not for every
+// task.
 size_t MemoryInUse() {
-  return static_cast<uint32_t>(mallinfo().uordblks);
+  return static_cast<uint32_t>(mallinfo().uordblks) +
+         partition_alloc::internal::g_manganese_page_pool.Taken();
 }
 
 // One frame of a tab: the top one, or an iframe or frame in it.
@@ -171,6 +173,12 @@ class FrameClientImpl final : public FrameClient {
   }
 
   // HistoryFrame:
+  void NoteState() override {
+    if (frame_ && !frame_->IsOnInitialEmptyDocument()) {
+      frame_->UpdateCurrentHistoryItem();
+    }
+  }
+
   void TraverseTo(const FrameState& state, bool same_document) override {
     if (!frame_) {
       return;

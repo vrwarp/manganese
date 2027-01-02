@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <string>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -19,6 +20,7 @@
 #include "base/threading/platform_thread.h"
 #include "base/time/time.h"
 #include "partition_alloc/internal/partition_root_internal.h"
+#include "partition_alloc/manganese_page_pool.h"
 #include "partition_alloc/partition_page.h"
 #include "partition_alloc/partition_root.h"
 #include "partition_alloc/partition_superpage_extent_entry.h"
@@ -40,20 +42,25 @@ class Consumers final : public base::MemoryConsumerRegistry {
 
   // Those of this thread.
   void Release() {
-    for (base::MemoryConsumer* consumer : OfThisThread()) {
+    const auto all = OfThisThread();
+    for (base::MemoryConsumer* consumer : all) {
       // One may end another.
-      if (std::ranges::contains(OfThisThread(), consumer)) {
+      if (Has(consumer)) {
         NotifyUpdateMemoryLimit(consumer,
                                 base::MemoryLimit::CriticalPressureThreshold());
         NotifyReleaseMemory(consumer);
+        if (Has(consumer)) {
+          NotifyUpdateMemoryLimit(consumer, base::MemoryLimit::Default());
+        }
       }
-    }
-    for (base::MemoryConsumer* consumer : OfThisThread()) {
-      NotifyUpdateMemoryLimit(consumer, base::MemoryLimit::Default());
     }
   }
 
  private:
+  bool Has(base::MemoryConsumer* consumer) {
+    base::AutoLock locked(lock_);
+    return consumers_.contains(consumer);
+  }
   std::vector<base::MemoryConsumer*> OfThisThread() {
     base::AutoLock locked(lock_);
     std::vector<base::MemoryConsumer*> found;
@@ -71,16 +78,16 @@ class Consumers final : public base::MemoryConsumerRegistry {
                              base::MemoryConsumerTraits,
                              base::MemoryConsumer* consumer) override {
     base::AutoLock locked(lock_);
-    consumers_.emplace_back(consumer, base::PlatformThread::CurrentId());
+    consumers_[consumer] = base::PlatformThread::CurrentId();
   }
   void OnMemoryConsumerRemoved(uint32_t, base::MemoryConsumer* consumer) override {
     base::AutoLock locked(lock_);
-    std::erase_if(consumers_,
-                  [&](const auto& one) { return one.first == consumer; });
+    consumers_.erase(consumer);
   }
 
   base::Lock lock_;
-  std::vector<std::pair<base::MemoryConsumer*, base::PlatformThreadId>> consumers_;
+  // Each file that a page has loaded is one.
+  std::unordered_map<base::MemoryConsumer*, base::PlatformThreadId> consumers_;
 };
 
 base::TimeTicks g_tab_closed;
@@ -98,7 +105,8 @@ size_t MemoryInUse(base::TimeDelta old = base::TimeDelta()) {
   const base::TimeTicks now = base::TimeTicks::Now();
   if (looked.is_null() || now - looked > std::max(old, 100 * took) ||
       old.is_zero()) {
-    in_use = static_cast<size_t>(static_cast<uint32_t>(mallinfo().uordblks));
+    in_use = static_cast<size_t>(static_cast<uint32_t>(mallinfo().uordblks)) +
+             partition_alloc::internal::g_manganese_page_pool.Taken();
     looked = now;
     took = base::TimeTicks::Now() - now;
   }
@@ -147,22 +155,6 @@ bool ShouldReleaseMemory() {
   }
   g_released_settled = true;
   return true;
-}
-
-std::optional<base::TimeDelta> WhenToPutTabsAway() {
-  static base::TimeTicks next;
-  const base::TimeTicks now = base::TimeTicks::Now();
-  if (now < next) {
-    return std::nullopt;
-  }
-  next = now + base::Seconds(20);
-  // Of 2 GB. Loading a page takes some hundred more than it keeps.
-  constexpr size_t kMegabyte = 1024 * 1024;
-  const size_t in_use = MemoryInUse(base::Seconds(20));
-  return in_use > 1000 * kMegabyte  ? std::optional(base::Seconds(20))
-         : in_use > 700 * kMegabyte ? std::optional(base::Minutes(3))
-         : in_use > 400 * kMegabyte ? std::optional(base::Minutes(20))
-                                    : std::nullopt;
 }
 
 bool ShouldReleaseMemoryWhenIdle() {

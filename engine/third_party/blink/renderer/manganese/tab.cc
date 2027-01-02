@@ -33,7 +33,6 @@
 #include "third_party/blink/public/web/web_settings.h"
 #include "third_party/blink/public/web/web_view.h"
 #include "third_party/blink/renderer/core/dom/document.h"
-#include "third_party/blink/renderer/core/dom/element_traversal.h"
 #include "third_party/blink/renderer/core/exported/web_view_impl.h"
 #include "third_party/blink/renderer/core/frame/local_dom_window.h"
 #include "third_party/blink/renderer/core/frame/local_frame.h"
@@ -41,7 +40,6 @@
 #include "third_party/blink/renderer/core/frame/manganese_window_hook.h"
 #include "third_party/blink/renderer/core/frame/web_frame_widget_impl.h"
 #include "third_party/blink/renderer/core/frame/web_local_frame_impl.h"
-#include "third_party/blink/renderer/core/html/media/html_media_element.h"
 #include "third_party/blink/renderer/core/page/context_menu_controller.h"
 #include "third_party/blink/renderer/core/page/focus_controller.h"
 #include "third_party/blink/renderer/core/page/page.h"
@@ -53,8 +51,11 @@
 #include "third_party/blink/renderer/manganese/dialogs.h"
 #include "third_party/blink/renderer/manganese/favicon.h"
 #include "third_party/blink/renderer/manganese/frame_client.h"
+#include "third_party/blink/renderer/manganese/host_audio_device.h"
+#include "third_party/blink/renderer/manganese/media_player.h"
 #include "third_party/blink/renderer/manganese/site_permissions.h"
 #include "third_party/blink/renderer/manganese/touch_input.h"
+#include "third_party/blink/renderer/platform/scheduler/public/frame_scheduler.h"
 #include "third_party/blink/renderer/platform/scheduler/public/thread_scheduler.h"
 #include "ui/display/screen_info.h"
 #include "ui/display/screen_infos.h"
@@ -270,36 +271,58 @@ Tab& Tab::Create(int id) {
   return result;
 }
 
-bool Tab::CanBePutAway() {
+// By what Chrome goes when it discards tabs (discard_eligibility_policy.cc), and
+// live connections.
+std::string Tab::WhyNotPutAway() {
+  using Feature = blink::SchedulingPolicy::Feature;
   blink::WebLocalFrameImpl* main = MainFrame();
   const FrameState* state = history_.Current("");
+  if (shown_ || leaving_ || asking_ || !main) {
+    return "in use";
+  }
   // One that a page opened, or that opened another: they may talk to each other.
-  if (shown_ || id_ < 0 || typed_ || holds_on_ || !main || !state ||
-      !main->GetFrame()->GetDocument()->LoadEventFinished() ||
-      !state->url.SchemeIsHTTPOrHTTPS() || state->item.IsNull() ||
-      !state->item.HttpBody().IsNull() || leaving_ || asking_ ||
-      !web_view_->GetPage()->RelatedPages().empty()) {
-    return false;
+  if (id_ < 0 || !web_view_->GetPage()->RelatedPages().empty()) {
+    return "another tab";
+  }
+  if (!state || !state->url.SchemeIsHTTPOrHTTPS() || state->item.IsNull() ||
+      !state->item.HttpBody().IsNull()) {
+    return "not to be loaded again";
+  }
+  if (typed_) {
+    return "something typed";
+  }
+  if (holds_on_) {
+    return "the page asks to stay";
+  }
+  if (!main->GetFrame()->GetDocument()->LoadEventFinished()) {
+    return "loading";
+  }
+  if (HostAudioDevice::AnyPlaying()) {
+    return "sound";  // Of scripts. It does not say whose.
   }
   for (blink::Frame* frame = main->GetFrame(); frame;
        frame = frame->Tree().TraverseNext()) {
     auto* local = blink::DynamicTo<blink::LocalFrame>(frame);
-    blink::Document* document = local ? local->GetDocument() : nullptr;
-    if (!document) {
+    if (!local || !local->GetDocument()) {
       continue;
     }
-    for (blink::Element& element :
-         blink::ElementTraversal::DescendantsOf(*document)) {
-      auto* media = blink::DynamicTo<blink::HTMLMediaElement>(element);
-      if (media && !media->paused() && !media->muted()) {
-        return false;
+    // Elements that are in no document play too.
+    if (HasPlayingMedia(*local)) {
+      return "sound";
+    }
+    for (Feature feature :
+         local->GetFrameScheduler()
+             ->GetActiveFeaturesTrackedForBackForwardCacheMetrics()) {
+      if (feature == Feature::kWebSocket || feature == Feature::kWebRTC ||
+          feature == Feature::kWebTransport) {
+        return "a connection";
       }
     }
   }
   // It tells of what happens there.
   if (SiteAllows(AskingOrigin(main->GetFrame()->DomWindow()),
                  SitePermission::kNotifications)) {
-    return false;
+    return "notifications";
   }
   // As if it were closed. Many pages listen to this only to note that it happens,
   // so that they do says nothing.
@@ -311,11 +334,36 @@ bool Tab::CanBePutAway() {
   const bool leave =
       main->DispatchBeforeUnloadEvent(/*is_reload=*/false, opened, closed);
   if (!self) {
-    return false;
+    return "gone";
   }
   asking_ = false;
   holds_on_ = !leave;
-  return leave;
+  return leave ? std::string() : "the page asks to stay";
+}
+
+// static
+std::string Tab::PutAway(int id) {
+  Tab* const tab = Find(id);
+  if (!tab) {
+    return "gone";
+  }
+  if (std::string why = tab->WhyNotPutAway(); !why.empty()) {
+    return why;
+  }
+  for (blink::Frame* frame = tab->MainFrame()->GetFrame(); frame;
+       frame = frame->Tree().TraverseNext()) {
+    if (auto* local = blink::DynamicTo<blink::LocalFrame>(frame)) {
+      blink::WebLocalFrameImpl::FromFrame(local)->UpdateCurrentHistoryItem();
+    }
+  }
+  auto node = Tabs().extract(id);
+  tab->weak_factory_.InvalidateWeakPtrs();
+  Away& away = TabsAway()[id];
+  away.session = tab->session_;
+  away.history = tab->history_.Take();
+  tab->web_view_.ExtractAsDangling()->Close();
+  NoteDroppedFrames(1000);
+  return std::string();
 }
 
 // static
@@ -329,31 +377,8 @@ bool Tab::PutOneAway(base::TimeDelta unseen_for) {
     }
   }
   std::ranges::sort(unseen);
-  Tab* oldest = nullptr;
-  for (const auto& [when, id] : unseen) {
-    Tab* const tab = Find(id);
-    if (tab && tab->CanBePutAway()) {
-      oldest = tab;
-      break;
-    }
-  }
-  if (!oldest) {
-    return false;
-  }
-  for (blink::Frame* frame = oldest->MainFrame()->GetFrame(); frame;
-       frame = frame->Tree().TraverseNext()) {
-    if (auto* local = blink::DynamicTo<blink::LocalFrame>(frame)) {
-      blink::WebLocalFrameImpl::FromFrame(local)->UpdateCurrentHistoryItem();
-    }
-  }
-  auto node = Tabs().extract(oldest->id_);
-  oldest->weak_factory_.InvalidateWeakPtrs();
-  Away& away = TabsAway()[oldest->id_];
-  away.session = oldest->session_;
-  away.history = oldest->history_.Take();
-  oldest->web_view_.ExtractAsDangling()->Close();
-  NoteDroppedFrames(1000);
-  return true;
+  return std::ranges::any_of(
+      unseen, [](const auto& one) { return PutAway(one.second).empty(); });
 }
 
 // static
