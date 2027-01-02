@@ -197,3 +197,36 @@ GPU: they compare builds, and say little about an iPad.
   Cloudflare, the Guardian, YouTube and an empty page, 452 MB in use; three of them
   put away: **238 MB**. The other two had not finished loading, and are left alone
   then. Coming back to one works (seen with BBC and Wikipedia). Not published.
+- 12:57 **Two finds while looking at how fast pages load.** (a) Videos whose
+  `<source>` names its codecs never played: Chromium asked its own decoders, of which
+  there are none here, instead of the browser. (b) Wikipedia's "United States" never
+  finished loading because of such a video, so its tab was busy for ever, and it
+  would not be put away either. With (a) mended it is loaded in 3.5 s (Chromium:
+  0.9 s, from a local copy).
+- **Round 3.** 13:00 **Idea 11, fewer pictures while a page loads: hardly holds.** With
+  a fifth of the time for them instead of half, "United States" is loaded in 3.7 s
+  instead of 3.9, five runs each, which is near what runs differ by. Dropped.
+- 13:02 Found in the profile: 9% of the work of loading that page went to statistics on
+  its links, which a browser process would use to guess where the user goes next.
+  Turned off. The new look at how much memory is used (every 2 s) took 1%; it takes
+  less now.
+- 13:04 **Idea 12: show documents while they arrive.** Now one is fetched whole before
+  anything of it is shown, or its styles and scripts are asked for.
+- 13:08 **Idea 12, documents while they arrive: holds, and is the largest step in speed
+  tonight.** "United States" from Wikipedia at about 13 Mbit/s, four runs each, from
+  pressing Enter: its first text is there after 1.0 s instead of 2.7, and it is
+  loaded after 5.2 s instead of 6.5. Blink always could; the host's answer was
+  collected first. Only HTML comes so, and not what a service worker answers. Being
+  checked.
+- 13:17 **Found with a real site, and live: Google's results for "weather" stop the
+  engine.** They use the new `<geolocation>` tag, whose text is not in our package,
+  and a missing text ended everything. Such tags are off now, and a text that is
+  missing is left out. All 48 feature checks pass with documents that arrive in
+  pieces.
+- 13:19 The release with the memory changes, tabs put away and fonts at once: 180 of
+  186 checks are through without a failure. Everything since (videos that name their
+  codec, documents while they arrive, Google's results, no statistics on links) is for
+  the one after it.
+- **Idea 13:** visit some thirty of the most used sites one after another, and see
+  which stop the engine or never finish. The two best finds of this round came from
+  two sites.
