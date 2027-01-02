@@ -14052,6 +14052,36 @@ index 74d96a8..50f1098 100644
    RCS_SCOPE(isolate, RuntimeCallCounterId::kInvoke);
    DCHECK(!IsJSGlobalObject(*params.receiver));
    DCHECK_LE(params.args.size(), FixedArray::kMaxLength);
+diff --git a/v8/src/execution/simulator-base.cc b/v8/src/execution/simulator-base.cc
+index 592a785..2d56ad4 100644
+--- a/v8/src/execution/simulator-base.cc
++++ b/v8/src/execution/simulator-base.cc
+@@ -2,6 +2,11 @@
+ // Use of this source code is governed by a BSD-style license that can be
+ // found in the LICENSE file.
+ 
++#if defined(__EMSCRIPTEN__)
++#include <unordered_map>
++#include "src/base/lazy-instance.h"
++#endif
++
+ #include "src/execution/simulator-base.h"
+ 
+ #include "src/execution/isolate.h"
+@@ -92,6 +97,13 @@ Redirection::Redirection(Address external_function,
+ // static
+ Redirection* Redirection::Get(Address external_function,
+                               ExternalReference::Type type) {
++#if V8_HOST_ARCH_WASM32
++  // There are hundreds, and compilers ask for them all the time.
++  static base::LeakyObject<std::unordered_map<uint64_t, Redirection*>> known;
++  Redirection*& found = (*known.get())[uint64_t{external_function} << 32 | type];
++  if (!found) found = new Redirection(external_function, type);
++  return found;
++#endif  // V8_HOST_ARCH_WASM32
+   Redirection* current = Simulator::redirection();
+   for (; current != nullptr; current = current->next_) {
+     if (current->external_function_ == external_function &&
 diff --git a/v8/src/handles/traced-handles.cc b/v8/src/handles/traced-handles.cc
 index 765cf52..89fa267 100644
 --- a/v8/src/handles/traced-handles.cc

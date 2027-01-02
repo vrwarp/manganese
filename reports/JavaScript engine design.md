@@ -238,6 +238,21 @@ On the iPad, Safari 27.2, one iteration each:
 If these functions have the share of the time there that they have on x86, 4.1 s,
 then what is left of it is 0.6 s: seven times as fast there too.
 
+**Then 374 functions**, chosen by what runs in Speedometer and on five sites: bbc.com,
+reddit.com, react.dev, developer.mozilla.org and en.wikipedia.org. On those the
+built-in functions have 67 to 88% of all simulated instructions, and these 374
+nearly all of that. In Chromium on x86, with threads and the newer garbage
+collection of `main`:
+
+| | Off | On |
+| --- | --- | --- |
+| Score | 0.87, 0.92, 1.02 | 1.52, 1.44, 1.54, 1.46 |
+| Simulator, in a profile | 24 s with an earlier build | 8.7 s |
+| Translated functions, in the same | | 2.1 s |
+
+What the simulator still does is nearly all code of V8's compilers: stage 2. The
+iPad has yet to run this.
+
 Two things differ from the design above:
 
 - Each address behind a call is a place to start at, too. So whatever is out of the
@@ -246,10 +261,11 @@ Two things differ from the design above:
 - C++ is never called from translated code, only from that loop. So translated
   calls nest no deeper than a fixed number, 12, and never under the engine's own.
 
-In a build with `manganese_verify_translation`, some 20 million runs of these
-functions over all of Speedometer came to what the simulator did, register by
-register and write by write. Two faults put in on purpose were found by the 1st and
-the 20th run.
+In a build with `manganese_verify_translation`, at least 35 million runs over all of
+Speedometer and 15 million on sites came to what the simulator did, register by
+register and write by write. Three faults put in on purpose were found. An address
+where a translation left can come by earlier, in a loop or another call, so the
+check goes on until all is equal or the simulator is out of built-in code.
 
 ## Checking
 

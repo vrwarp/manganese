@@ -75,9 +75,11 @@ uint32_t Run(State* state, uint32_t pc, void (*step)(void*), void* data) {
     state->registers[15] = pc;
     const char* wrong = "does not get there";
     int where = 0;
-    for (int steps = 0; steps < 50'000'000; ++steps) {
+    for (int steps = 0; steps < 5'000'000; ++steps) {
       if (steps && state->registers[15] == left_at) {
-        // The same address may come by earlier, in another round or call.
+        // The same address may come by earlier: in another round of a loop, or
+        // another call of a function. So this goes on until all is equal, or the
+        // simulator leaves the embedded code, which translated code does not.
         wrong = nullptr;
         for (int i = 0; i < 15 && !wrong; ++i) {
           if (state->registers[i] != after.registers[i]) wrong = "register", where = i;
@@ -91,8 +93,6 @@ uint32_t Run(State* state, uint32_t pc, void (*step)(void*), void* data) {
           }
         }
         if (!wrong) break;
-        // With this stack pointer it is where the translation left, though.
-        if (state->registers[13] >= after.registers[13]) break;
       }
       if (state->registers[15] -
               static_cast<uint32_t>(reinterpret_cast<uintptr_t>(
