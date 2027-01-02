@@ -257,6 +257,8 @@ const checks = {
     await app.until('highlight', async () =>
         !before.equals(await app.page.screenshot({ clip: marked })));
     await app.button('Close developer tools').click();
+    // Scrolling does not wait for the page, which is longer now, to be laid out.
+    await app.rest(1500);
     await app.page.mouse.move(300, 400);
     await app.page.mouse.wheel(0, 9000);
     await app.rest(800);
@@ -457,7 +459,8 @@ const checks = {
           context.fillStyle = 'hsl(' + i * 7 + ' 90% 50%)';
           context.fillRect(i * 10, i * 6 % 2000, 500, 300);
         }
-        onkeydown = async () => {
+        onkeydown = async ({ key }) => {
+          if (key === 'c') return document.body.replaceChildren();
           const image = new Image();
           image.src = URL.createObjectURL(await canvas.convertToBlob());
           await image.decode();
@@ -497,6 +500,15 @@ const checks = {
         after('uploaded pictures') - before('uploaded pictures') < 20) {
       throw new Error(`a picture of 24 MB, and the GPU went from ${
           before('Graphics')} to ${after('Graphics')}`);
+    }
+    // Nothing is drawn with it any more, nor is there any other frame.
+    await page.keyboard.press('c');
+    await app.rest(27000);
+    const left = await report();
+    if (left('uploaded pictures') > 1 ||
+        left('Graphics') > after('Graphics') - 15) {
+      throw new Error(`of ${after('Graphics')} MB the GPU keeps ${
+          left('Graphics')}, ${left('uploaded pictures')} of it pictures`);
     }
     return app;
   },
@@ -587,6 +599,54 @@ const checks = {
     await page.keyboard.press('s');
     const to = await position('now');
     if (to !== from) throw new Error(`a prevented scroll went ${to - from}`);
+    return app;
+  },
+
+  // Where a page says how it may be touched, but has no code for that, a finger
+  // scrolls a busy page too, and only as it says.
+  async touchaction(name) {
+    const app = await App.open(name, {
+      '/': `<body style="margin:0;touch-action:manipulation"><div style="
+          height:9000px;background:repeating-linear-gradient(red 0 90px,
+          blue 190px 333px)"></div><div style="position:fixed;left:600px;top:0;
+          width:200px;height:600px;background:gray;touch-action:pan-x"></div>
+          <script>onkeydown = () => {
+            console.log('T blocking');
+            const end = performance.now() + 2500;
+            while (performance.now() < end);
+            setTimeout(() => console.log('T done at ' + Math.round(scrollY)), 600);
+          };</script>${READY}`,
+    }, { hash: '&compositor=1&compositor-thread=1',
+         context: { hasTouch: true, deviceScaleFactor: 2 } });
+    const { page } = app;
+    const box = await page.locator('#page').boundingBox();
+    const client = await page.context().newCDPSession(page);
+    const touch = (type, x, y) => client.send('Input.dispatchTouchEvent', {
+      type, touchPoints: type === 'touchEnd' ? [] : [{ x, y }] });
+    const shot = async () => (await page.screenshot({ clip: {
+      x: box.x + 50, y: box.y, width: 20, height: 500 } })).toString('base64');
+    await app.click(300, 300);
+    for (const [x, moves] of [[300, true], [700, false]]) {
+      await page.keyboard.press('b');
+      await app.hears('blocking');
+      const before = await shot();
+      await touch('touchStart', box.x + x, box.y + 500);
+      for (let y = 480; y >= 250; y -= 20) {
+        await touch('touchMove', box.x + x, box.y + y);
+        await app.rest(12);
+      }
+      await app.rest(120);
+      await touch('touchEnd');
+      await app.rest(200);
+      const moved = await shot() !== before;
+      if (app.said.some((one) => one.startsWith('done'))) {
+        throw new Error('the page was done too soon');
+      }
+      if (moved !== (moves && !options['no-threads'])) {
+        throw new Error(`at ${x} it ${moved ? 'scrolled' : 'did not scroll'}`);
+      }
+      await app.hears('done', 20000);
+    }
     return app;
   },
 
@@ -1478,6 +1538,51 @@ const checks = {
     await app.page.reload();
     equal(await app.hears('kept ', 40000), 'kept 1,lasting 1,asks,asks,never 3,never 4',
           'another engine');
+    return app;
+  },
+  // Timers run when they are due, also when nothing has been drawn for long; and
+  // work that is posted runs at once.
+  async timers(name) {
+    const app = await App.open(name, { '/': `${READY}<script>
+      onload = () => setTimeout(() => {
+        let steps = 0, slow = 0;
+        const began = performance.now();
+        const step = () => { ++steps; setTimeout(step); };
+        step();
+        const often = () => { ++slow; setTimeout(often, 20); };
+        often();
+        setTimeout(() => console.log('T timers ' + Math.round(
+            steps * 1000 / (performance.now() - began)) + ' ' + slow), 2000);
+      }, 6000);</script>` });
+    const [, steps, slow] = (await app.hears('timers ', 30000)).split(' ').map(Number);
+    if (steps < 120 || slow < 70) throw new Error(`${steps} a second, ${slow} of 100`);
+    return app;
+  },
+  // What V8 made of a script is kept with it, and only with it.
+  async bytecode(name) {
+    const js = (body, headers = {}) => (request, reply) => reply.writeHead(200,
+        { 'content-type': 'text/javascript', 'cache-control': 'max-age=999', ...headers })
+        .end(body);
+    const large = Array.from({ length: 3000 }, (_, i) =>
+        `function f${i}(a) { return [a, ${i}].map((x) => x + 1); } f${i}(1);`).join('\n');
+    const app = await App.open(name, {
+      '/large.js': js(`${large}\nself.large = f2999(1).join();`),
+      // It says that it is another's, which is for the engine alone to say.
+      '/liar.js': js(`${large}\nself.liar = f2999(2).join();`, { 'x-manganese-kept': '1' }),
+      '/': `${READY}<script src=/large.js></script><script src=/liar.js></script>
+        <script>onload = () => setTimeout(() =>
+            console.log('T ran ' + large + ' ' + liar), 2500);</script>` });
+    equal(await app.hears('ran '), 'ran 2,3000 3,3000', 'the first time');
+    const kept = () => app.page.evaluate(() => new Promise((done) => {
+      indexedDB.open('manganese-http').onsuccess = ({ target }) => {
+        target.result.transaction('bodies').objectStore('bodies').getAllKeys()
+            .onsuccess = (e) => done(e.target.result.filter((key) => / code$/.test(key))
+                .map((key) => key.replace(/.*\/(\w+\.js).*/, '$1')).join());
+      };
+    }));
+    await app.until('bytecode', async () => await kept() === 'large.js,liar.js');
+    await app.page.reload();
+    equal(await app.hears('ran ', 40000), 'ran 2,3000 3,3000', 'from what was kept');
     return app;
   },
   // More downloads in one burst than there was memory for, or files: a worker

@@ -92,7 +92,9 @@ const toPairs = (lines) => lines.split('\n').filter(Boolean).map((line) => {
   const colon = line.indexOf(':');
   return [line.slice(0, colon), line.slice(colon + 1).trim()];
 });
-const toLines = (pairs) => pairs.map(([n, v]) => `${n}: ${v}`).join('\n');
+// Without those that only this file may say: see `kept`, below.
+const toLines = (pairs) => pairs.filter(([n]) => !/^x-manganese-/i.test(n))
+    .map(([n, v]) => `${n}: ${v}`).join('\n');
 
 // A header value is bytes, one to a character here; a cookie's may be UTF-8.
 const fromBytes = (value) =>
@@ -174,8 +176,14 @@ const host = {
         head(reply) {
           signal.throwIfAborted();
           headed = true;
+          if (reply.code) {
+            withBytes(reply.code, (p) =>
+                engine._manganese_response_code(id, p, reply.code.length));
+          }
+          const lines = toLines(reply.headers);
           respond(id, reply.status, reply.url,
-                  toLines(reply.headers), reply.length);
+                  reply.kept ? `${lines}\nx-manganese-kept: ${reply.kept}` : lines,
+                  reply.length);
         },
         async data(bytes) {
           signal.throwIfAborted();
@@ -203,6 +211,7 @@ const host = {
     }
     schedule(0);
   },
+  keepCode: (number, code) => files.keepCode(number, code),
   fetchConsumed(id, bytes) {
     const request = inFlight.get(id);
     if (!request) return;
@@ -398,11 +407,26 @@ async function reportKeyboard(tapped) {
 let idleTicks = 0;
 let pace = null;  // While the timing report is recorded.
 
+// Has tick() called `delay` from now, or earlier. A browser makes a timer wait for
+// 4 ms at least, which would be for every step of a page that works in steps.
+const atOnce = new MessageChannel();
+let asked = false;  // By way of that.
+let timerDue = 0;
+atOnce.port1.onmessage = () => tick();
 function schedule(delay) {
-  if (timer && delay > 0) return;
+  if (asked) return;
+  const due = performance.now() + delay;
+  if (timer && timerDue <= due) return;
   pace?.asked(delay);
   clearTimeout(timer);
-  timer = setTimeout(tick, delay);
+  timer = 0;
+  if (delay < 1) {
+    asked = true;
+    atOnce.port2.postMessage(0);
+  } else {
+    timer = setTimeout(tick, delay);
+    timerDue = due;
+  }
 }
 
 // Moves and scrolls wait here for the next frame, and ones that come meanwhile
@@ -446,7 +470,9 @@ const frameDue = () =>
 
 let ticking = false;
 async function tick() {
+  clearTimeout(timer);
   timer = 0;
+  asked = false;
   if (ticking) return;  // It schedules the next one itself.
   ticking = true;
   try {
@@ -454,10 +480,12 @@ async function tick() {
   } finally {
     ticking = false;
   }
+  const next = await engine._manganese_next_work();
   const wait = frameDue() - performance.now();
   // One that is due and did not come may be on its way through the compositor.
-  schedule(idleTicks > 200 ? 30 : wait > 0 ? Math.min(wait, 4)
-      : idleTicks < 4 ? 1 : 4);
+  const look = idleTicks > 200 ? 30 : wait > 0 ? Math.min(wait, 4)
+      : idleTicks < 4 ? 1 : 4;
+  schedule(next < 0 ? look : Math.min(next, look));
 }
 
 async function tickOnce() {
@@ -642,6 +670,8 @@ const commands = {
     if (earlyResize) commands.resize(earlyResize);
     postMessage({ type: 'ready', gpu: !!device });
     schedule(0);
+    // Not to be waited for: without, the compositor's thread does this as well.
+    if (compositorThread) engine._manganese_start_pictures_thread();
   },
   devtoolsAttach({ tab }) { engine._manganese_devtools_attach(tab); },
   devtoolsDetach() { engine._manganese_devtools_detach(); },

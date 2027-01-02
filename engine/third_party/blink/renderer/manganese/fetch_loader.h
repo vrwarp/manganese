@@ -39,6 +39,10 @@ struct HostResponse {
   GURL url;
   std::vector<std::pair<std::string, std::string>> headers;
   std::vector<uint8_t> body;
+  // For scripts: by what the host knows its copy, if it has one, and what V8 made
+  // of it before, if anything.
+  double kept = 0;
+  std::vector<uint8_t> code;
   // Of the last hop.
   std::string method;
   GURL referrer;

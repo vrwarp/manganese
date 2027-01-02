@@ -53,6 +53,10 @@ if (ENVIRONMENT_IS_PTHREAD && typeof WebAssembly.Suspending === 'function' &&
                                            wasmMemory.buffer,
                                            _manganese_timing_times() >>> 0, 12)
                                            .slice(),
+                                       touches: () => [...new Int32Array(
+                                           wasmMemory.buffer,
+                                           _manganese_touches() >>> 0, 2)],
+                                       scrolled: () => _manganese_scrolled(),
                                        input: _manganese_compositor_input,
                                        malloc: _malloc, free: _free,
                                        get buffer() { return wasmMemory.buffer; } }));
