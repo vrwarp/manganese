@@ -13,7 +13,7 @@
 
 // The DEFLATE format, RFC 1951: it has to be done when this returns, which
 // what browsers have for it cannot.
-const inflate = (() => {
+function makeInflate() {
   const tableFor = (lengths) => {
     const counts = new Uint16Array(16);
     for (const length of lengths) ++counts[length];
@@ -143,22 +143,27 @@ const inflate = (() => {
     }
     return to;
   };
-})();
+}
 
-// The host's calls by way of the table, as those of the engine do.
-{
+// What follows is used while the engine starts, before this is reached: so there
+// are only functions here, and variables that are set when they are first used.
+var inflate, madePieces, ownMissing;
+
+// This thread's own list of what its table lacks (pieces.cc). From here on the
+// host's calls by way of the table look there too.
+function lookForFunctions(own) {
+  ownMissing = own;
   const get = getWasmTableEntry;
   getWasmTableEntry = (pointer) => {
-    if (new Uint8Array(wasmMemory.buffer, _manganese_pieces(1) >>> 0)[pointer]) {
+    if (new Uint8Array(wasmMemory.buffer)[(ownMissing >>> 0) + pointer]) {
       _manganese_find_function(pointer);
     }
     return get(pointer);
   };
 }
 
-const madePieces = new Set();
-
 function loadPiece(number) {
+  madePieces ??= new Set();
   if (madePieces.has(number)) return;  // Called by way of an old pointer.
   const start = performance.now();
   const { buffer } = wasmMemory;
@@ -167,6 +172,7 @@ function loadPiece(number) {
   const numbers = new Uint32Array(buffer, address + 4, count * 2);
   const data = address + 4 + count * 8;
   const from = number ? numbers[number * 2 - 2] : 0;
+  inflate ??= makeInflate();
   const bytes = inflate(
       new Uint8Array(buffer, data + from, numbers[number * 2] - from),
       numbers[number * 2 + 1]);
@@ -184,7 +190,7 @@ function loadPiece(number) {
     bytes[at + 4] &= ~2;
   }
   new WebAssembly.Instance(new WebAssembly.Module(bytes),
-                           { e: { m: wasmMemory, t: wasmTable } });
+                           { e: { m: wasmMemory, t: wasmTable, l: _manganese_look() } });
   madePieces.add(number);
   Module['onPiece']?.(number, performance.now() - start, bytes.length);
 }

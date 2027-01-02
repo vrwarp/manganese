@@ -72,6 +72,7 @@ if (ENVIRONMENT_IS_PTHREAD && typeof WebAssembly.Suspending === 'function' &&
     runtimeKeepaliveCounter = keepAlive ? 1 : 0;
     noExitRuntime = 0;
     _manganese_start_stack_limit();
+    _manganese_look();  // So that it is found. See pieces.js.
     WebAssembly.promising(getWasmTableEntry(entry))(argument)
         .then((result) => __emscripten_thread_exit(result));
   };

@@ -173,6 +173,12 @@ class FrameClientImpl final : public FrameClient {
   }
 
   // HistoryFrame:
+  void NoteState() override {
+    if (frame_ && !frame_->IsOnInitialEmptyDocument()) {
+      frame_->UpdateCurrentHistoryItem();
+    }
+  }
+
   void Empty() override {
     CancelNavigation();
     auto params = std::make_unique<blink::WebNavigationParams>();

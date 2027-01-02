@@ -779,6 +779,20 @@ EMSCRIPTEN_KEEPALIVE const char* manganese_sleep_tab(int id) {
   return tab && tab->Sleep(why.get()) ? "" : why->c_str();
 }
 
+// A tab's history, for the host to keep, and back into a tab that has none. 0 if
+// that could not be done, and then the host has to say where to go.
+EMSCRIPTEN_KEEPALIVE const char* manganese_save_tab(int id) {
+  static base::NoDestructor<std::string> saved;
+  manganese::Tab* const tab = manganese::Tab::Find(id);
+  *saved = tab ? tab->history().Save() : std::string();
+  return saved->c_str();
+}
+
+EMSCRIPTEN_KEEPALIVE int manganese_restore_tab(int id, const char* saved) {
+  manganese::Tab* const tab = manganese::Tab::Find(id);
+  return tab && tab->history().Restore(saved);
+}
+
 // Back (negative) or forward in the page's session history.
 EMSCRIPTEN_KEEPALIVE void manganese_traverse(int offset) {
   Engine::Get().Traverse(offset);

@@ -7970,6 +7970,79 @@ index a1db041..86900cd 100644
  
    // If `text-rendering: geometric-precision`, use subpixel positioning.
    // https://svgwg.org/svg2-draft/painting.html#TextRenderingProperty
+diff --git b/third_party/blink/renderer/platform/fonts/manganese_known_fonts.h b/third_party/blink/renderer/platform/fonts/manganese_known_fonts.h
+new file mode 100644
+index 0000000..9cd27d3
+--- /dev/null
++++ b/third_party/blink/renderer/platform/fonts/manganese_known_fonts.h
+@@ -0,0 +1,67 @@
++// Copyright 2027 The Manganese Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++// The web fonts that are in use, by their files' contents, for those that are
++// loaded more than once. Each thread has its own.
++
++#ifndef THIRD_PARTY_BLINK_RENDERER_PLATFORM_FONTS_MANGANESE_KNOWN_FONTS_H_
++#define THIRD_PARTY_BLINK_RENDERER_PLATFORM_FONTS_MANGANESE_KNOWN_FONTS_H_
++
++#include <map>
++#include <string>
++
++#include "crypto/hash.h"
++#include "third_party/blink/renderer/platform/wtf/shared_buffer.h"
++#include "third_party/skia/include/core/SkTypeface.h"
++
++namespace manganese {
++
++// Of weak references, each of which is the map's own.
++inline std::map<std::string, SkTypeface*>& KnownFonts() {
++  static thread_local std::map<std::string, SkTypeface*> fonts;
++  return fonts;
++}
++
++// Sets `digest` for RememberFont(), and returns null if there is none.
++inline sk_sp<SkTypeface> KnownFont(const blink::SegmentedBuffer& file,
++                                   std::string& digest) {
++  crypto::hash::Hasher hasher(crypto::hash::kSha256);
++  for (const auto& part : file) {
++    hasher.Update(base::as_bytes(part));
++  }
++  digest.resize(crypto::hash::kSha256Size);
++  hasher.Finish(base::as_writable_byte_span(digest));
++  auto it = KnownFonts().find(digest);
++  return it != KnownFonts().end() && it->second->try_ref()
++             ? sk_sp<SkTypeface>(it->second)
++             : nullptr;
++}
++
++inline void RememberFont(const std::string& digest, SkTypeface* font) {
++  auto& fonts = KnownFonts();
++  // Those that are gone, now and then.
++  static thread_local size_t limit = 64;
++  if (fonts.size() >= limit) {
++    for (auto it = fonts.begin(); it != fonts.end();) {
++      if (it->second->try_ref()) {
++        it->second->unref();
++        ++it;
++      } else {
++        it->second->weak_unref();
++        it = fonts.erase(it);
++      }
++    }
++    limit = fonts.size() * 2 + 64;
++  }
++  font->weak_ref();
++  auto [it, added] = fonts.try_emplace(digest, font);
++  if (!added) {
++    it->second->weak_unref();
++    it->second = font;
++  }
++}
++
++}  // namespace manganese
++
++#endif  // THIRD_PARTY_BLINK_RENDERER_PLATFORM_FONTS_MANGANESE_KNOWN_FONTS_H_
 diff --git b/third_party/blink/renderer/platform/fonts/manganese_web_font.cc b/third_party/blink/renderer/platform/fonts/manganese_web_font.cc
 new file mode 100644
 index 0000000..06d28a5
