@@ -910,6 +910,54 @@ const checks = {
     return app;
   },
 
+  // A large file that a page made and leaves alone is not in memory, and is whole
+  // when it is read again, by itself or as a part of another.
+  async blobfiles(name) {
+    const app = await App.open(name, {
+      '/': `<script>onkeydown = async ({ key }) => {
+          if (key === 'm') {
+            const bytes = new Uint8Array(40 << 20);
+            for (let i = 0; i < bytes.length; i += 4096) bytes[i] = i >> 12;
+            window.file = new Blob([bytes]);
+            await file.slice(0, 10).arrayBuffer();
+            console.log('T made');
+          } else {
+            const part = new Blob(['x', file.slice(8192, 12288)]);
+            const all = new Uint8Array(await file.arrayBuffer());
+            let wrong = 0;
+            for (let i = 0; i < all.length; ++i) {
+              if (all[i] !== (i % 4096 ? 0 : i >> 12 & 255)) ++wrong;
+            }
+            const few = new Uint8Array(await part.arrayBuffer());
+            console.log('T read ' + all.length + ' wrong ' + wrong + ' part ' +
+                [few.length, few[0], few[1]]);
+          }
+        };</script>${READY}`,
+    });
+    const { page } = app;
+    const inUse = async () => {
+      await page.locator('#settings-button').click();
+      await page.locator('#tab-developer').click();
+      await page.locator('#memory-show').click();
+      const area = page.locator('textarea[aria-label="Memory report"]');
+      await area.waitFor();
+      const text = await area.inputValue();
+      await page.locator('dialog[open] button:has-text("Close")').click();
+      return Number(/^ *in use +([\d.]+)/m.exec(text)[1]);
+    };
+    await app.click(300, 300);
+    await page.keyboard.press('m');
+    await app.hears('made');
+    const before = await inUse();
+    await app.rest(19000);
+    const after = await inUse();
+    if (before - after < 35) throw new Error(`in use: ${before}, then ${after}`);
+    await app.click(300, 300);
+    await page.keyboard.press('r');
+    equal(await app.hears('read '), 'read 41943040 wrong 0 part 4097,120,2', 'file');
+    return app;
+  },
+
   // While two fingers zoom, tiles are stretched and not drawn anew for each step,
   // for which there is no time: a page would have holes.
   async pinch(name) {

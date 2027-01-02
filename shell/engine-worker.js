@@ -5,6 +5,7 @@
 // Runs the engine. One thread: the engine never blocks, so this Worker's own
 // event loop drives it and presents its frames.
 
+import { createBlobFiles } from './blob-files.js';
 import createEngine from './dist/manganese.mjs';
 import { after, canSuspend, orderCalls, prepareImports, timeCalls } from './calls.js';
 import createTls from './dist/tls.mjs';
@@ -121,6 +122,20 @@ const laterFonts = new Map();  // Where they are, by number.
 async function loadFont(url) {
   return new Uint8Array(await (await load(url, 'font/ttf')).arrayBuffer());
 }
+
+const blobFiles = createBlobFiles({
+  memory: () => engine.HEAPU8,
+  kept(number, done) {
+    engine._manganese_blob_kept(number, done);
+    schedule(0);
+  },
+  back(number, address, size) {
+    after(engine._manganese_blob_back(number, address, size),
+          () => engine._free(address));
+    schedule(0);
+  },
+  allocate: (size) => engine._malloc(size) >>> 0,
+});
 
 async function openHttp(relay) {
   const [tls, roots] = await Promise.all([
@@ -277,6 +292,9 @@ const host = {
     request?.wake?.();
   },
   console(level, text) { postMessage({ type: 'console', level, text }); },
+  keepBlob(number, address, size) { blobFiles.keep(number, address, size); },
+  readBlob(number) { blobFiles.read(number); },
+  dropBlob(number) { blobFiles.drop(number); },
   // A page used characters that only this font has. It is laid out again then.
   async wantFont(number) {
     const url = laterFonts.get(number);

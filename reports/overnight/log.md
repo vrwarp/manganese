@@ -206,3 +206,5 @@ To it come the pieces that a page needs (9 for Hacker News, 52 for YouTube: 20 t
 - **The simulator's instruction cache is only written, never read**, unless a flag for finding bugs is set. Without it a page with one word has **15.2 MB in use and not 23.1** (47.8 at bedtime), and each worker has less too.
 - Of the Chinese font's 30,890 characters 2,661 are not Chinese: arrows, stars, other alphabets. They are a font of their own now, 1 MB, which comes first (`tools/symbols_font.py`). An arrow on a page no longer brings 18 MB.
 
+- **Large files that pages made (8 MB and more) go to the browser's storage when nothing used them for 15 seconds**, and come back when something does, as Chrome has them on the disk. A page's file of 40 MB leaves memory and is read back without a wrong byte, alone and as a part of another (`blob-files.js`, check `blobfiles`).
+
