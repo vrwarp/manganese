@@ -60,3 +60,10 @@ GPU: they compare builds, and say little about an iPad.
   and the collector took each for a few bytes, so that it never saw a reason to run.
   Workers moreover had no collection between their tasks at all. Plain arrays,
   strings and fetched data are let go as they should be.
+- 10:46 **Idea 4, HTTP/2: holds, by far.** 300 files of 2 KB, each answered after 100
+  ms: 5,362 ms over HTTP/1.1 with its six connections, 498 ms over HTTP/2 with one.
+  One large file is no faster (203 against 274 ms for 3 MB). Posting, giving up,
+  server-sent events, packed answers, empty ones and a server that closes in the
+  middle work. It adds 116 KB to the TLS module. Not yet tried with real sites or
+  published. (`tls/http2.cc`, `shell/http2.js`, nghttp2 1.68.0, MIT.)
+- Being built: blobs count for the collector, and workers collect between tasks.

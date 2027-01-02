@@ -2,10 +2,11 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-// HTTP/1.1, with TLS where the address says so, over a Wisp relay. The relay
-// sees which hosts are asked, but not what is said over HTTPS.
+// HTTP/1.1, or HTTP/2 (http2.js) where the site has it, with TLS where the address
+// says so, over a Wisp relay. The relay sees which hosts are asked, but not what is said over HTTPS.
 
 import { LARGEST, mayKeep, newNumber } from './http-cache.js';
+import { Http2, NotAsked } from './http2.js';
 import { Wisp } from './wisp.js';
 
 const MAX_PER_ORIGIN = 6;
@@ -79,12 +80,13 @@ class Secure {
   #connection;
   #buffer;
 
-  static async open(tls, stream, host) {
+  static async open(tls, stream, host, http2 = false) {
     const secure = new Secure();
     secure.#tls = tls;
     secure.#stream = stream;
     const name = tls.stringToNewUTF8(host.replace(/^\[|\]$/g, ''));
-    secure.#connection = tls._tls_open(name, /^\[|^[\d.]+$/.test(host) ? 1 : 0);
+    secure.#connection = tls._tls_open(name, /^\[|^[\d.]+$/.test(host) ? 1 : 0,
+                                      http2 ? 1 : 0);
     tls._free(name);
     if (!secure.#connection) throw new Error(`${host} is not a valid name`);
     secure.#buffer = tls._malloc(CHUNK);
@@ -105,6 +107,7 @@ class Secure {
   }
 
   get closed() { return !this.#connection || this.#stream.closed; }
+  get isHttp2() { return !!this.#tls._tls_is_http2(this.#connection); }
   get queued() { return this.#stream.queued; }
   get unread() { return this.#stream.unread; }
   drained(low) { return this.#stream.drained(low); }
@@ -245,19 +248,10 @@ class Connection {
   // connection can be used again.
   async exchange(target, method, headers, body, take) {
     this.#patience = REPLY_MS;
-    // A range is of the bytes as they are, not as packed.
-    const ranged = headers.some(([name]) => name.toLowerCase() === 'range');
     const lines = [`${method} ${target.pathname}${target.search} HTTP/1.1`,
                    `Host: ${target.host}`, 'Connection: keep-alive',
-                   `Accept-Encoding: ${ranged ? 'identity' : 'gzip, deflate'}`];
-    for (const [name, value] of headers) {
-      if (!NOT_OURS_TO_SEND.has(name.toLowerCase())) {
-        lines.push(`${name}: ${value.replace(/[\r\n]/g, ' ')}`);
-      }
-    }
-    if (body.length || ['POST', 'PUT', 'PATCH'].includes(method)) {
-      lines.push(`Content-Length: ${body.length}`);
-    }
+                   ...toSend(method, headers, body).map(
+                       ([name, value]) => `${name}: ${value}`)];
     this.#pipe.send(join([utf8.encode(`${lines.join('\r\n')}\r\n\r\n`), body]));
 
     let status;
@@ -299,20 +293,43 @@ class Connection {
       size = -1;
       keep = false;
     }
-    const encoding = header('content-encoding').replace('x-gzip', 'gzip');
-    const encoded = encoding === 'gzip' || encoding === 'deflate';
-    if (/^\s*text\/event-stream\b/.test(header('content-type'))) {
-      this.#patience = Infinity;
-    }
-    const sink = take({ status, headers: received,
-                        length: encoded && pieces ? -1 : size,
-                        endless: this.#patience === Infinity });
-    if (pieces) {
-      if (sink && encoded) pieces = inflate(pieces, encoding);
-      for await (const part of pieces) await sink?.(part);
-    }
+    if (isEndless(header('content-type'))) this.#patience = Infinity;
+    await passOn({ status, headers: received, size }, pieces, take);
     return keep;
   }
+}
+
+const isEndless = (type) => /^\s*text\/event-stream\b/.test(type);
+
+// The headers of a request besides those that a connection has for itself.
+function toSend(method, headers, body) {
+  // A range is of the bytes as they are, not as packed.
+  const ranged = headers.some(([name]) => name.toLowerCase() === 'range');
+  const sent = [['Accept-Encoding', ranged ? 'identity' : 'gzip, deflate']];
+  for (const [name, value] of headers) {
+    if (!NOT_OURS_TO_SEND.has(name.toLowerCase())) {
+      sent.push([name, value.replace(/[\r\n\0]/g, ' ')]);
+    }
+  }
+  if (body.length || ['POST', 'PUT', 'PATCH'].includes(method)) {
+    sent.push(['Content-Length', String(body.length)]);
+  }
+  return sent;
+}
+
+// Gives `take` an answer, as it says above, and what that returns the pieces of
+// its body, unpacked. `size` is the body's as it comes, or -1.
+async function passOn({ status, headers, size }, pieces, take) {
+  const header = (name) => headers
+      .filter(([n]) => n.toLowerCase() === name).map(([, v]) => v)
+      .join(', ').toLowerCase();
+  const encoding = header('content-encoding').replace('x-gzip', 'gzip');
+  const encoded = encoding === 'gzip' || encoding === 'deflate';
+  const sink = take({ status, headers, length: encoded && pieces ? -1 : size,
+                      endless: isEndless(header('content-type')) });
+  if (!pieces) return;
+  if (sink && encoded) pieces = inflate(pieces, encoding);
+  for await (const part of pieces) await sink?.(part);
 }
 
 export class HttpClient {
@@ -331,18 +348,60 @@ export class HttpClient {
 
   // A connection of the caller's own to a URL's host, with TLS where its
   // scheme says so: { send, read, close, closed, queued, unread, drained }.
-  async open(target) {
+  async open(target, http2 = false) {
     const secure = ['https:', 'wss:'].includes(target.protocol);
     const stream = await this.#wisp.open(
         target.hostname.replace(/^\[|\]$/g, ''),
         Number(target.port) || (secure ? 443 : 80));
     try {
       return !secure ? stream : await within(REPLY_MS,
-          Secure.open(this.#tls, stream, target.hostname));
+          Secure.open(this.#tls, stream, target.hostname, http2));
     } catch (error) {
       stream.close();
       throw error;
     }
+  }
+
+  // Over HTTP/2, if the site has it. False if it does not, and then the connection
+  // that was made to find out waits in the pool.
+  async #overHttp2(pool, target, method, headers, body, signal, take) {
+    for (let i = 0; i < 3; ++i) {
+      if (!pool.http2?.usable) {
+        // All who ask meanwhile wait for the same connection.
+        pool.opening ??= this.open(target, true).then((pipe) => {
+          if (pipe.isHttp2) {
+            pool.http2 = new Http2(this.#tls, pipe);
+          } else {
+            pool.hasHttp2 = false;
+            pool.idle.push(new Connection(pipe));
+          }
+        }).finally(() => { pool.opening = null; });
+        await pool.opening;
+        signal.throwIfAborted();
+      }
+      if (!pool.hasHttp2) return false;
+      let heard = false;
+      try {
+        await pool.http2.exchange(target, method, toSend(method, headers, body),
+            body, signal, (reply) => {
+              heard = true;
+              return take(reply);
+            }, ({ status, headers }, pieces, take) => {
+              const length = find(headers, 'content-length');
+              const none = method === 'HEAD' || status === 204 || status === 304;
+              return passOn({ status, headers, size: none ? 0
+                  : /^\d+$/.test(length ?? '') ? Number(length) : -1 },
+                            none ? null : pieces, take);
+            });
+        return true;
+      } catch (error) {
+        // It may have been closed just as this was asked.
+        const again = error instanceof NotAsked ||
+            (!pool.http2.usable && ['GET', 'HEAD'].includes(method));
+        if (heard || signal.aborted || !again) throw error;
+      }
+    }
+    throw new Error('the site keeps closing the connection');
   }
 
   async #connect(target) {
@@ -352,8 +411,13 @@ export class HttpClient {
   async #once(target, method, headers, body, signal, take) {
     let pool = this.#origins.get(target.origin);
     if (!pool) {
-      pool = { idle: [], count: 0, waiting: [] };
+      pool = { idle: [], count: 0, waiting: [], http2: null, opening: null,
+               hasHttp2: target.protocol === 'https:' };
       this.#origins.set(target.origin, pool);
+    }
+    if (pool.hasHttp2 && await this.#overHttp2(pool, target, method, headers, body,
+                                               signal, take)) {
+      return;
     }
     if (pool.count >= MAX_PER_ORIGIN) {
       await new Promise((resolve) => pool.waiting.push(resolve));
