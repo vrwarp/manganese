@@ -1727,6 +1727,24 @@ index 7ca3816..4d177e9 100644
        SkPixmap pixmap;
        scaled_surface->peekPixels(&pixmap);
        auto sii = layer_tree_frame_sink_->shared_image_interface();
+diff --git a/cc/trees/single_thread_proxy.cc b/cc/trees/single_thread_proxy.cc
+index 01e5e79..babdd00 100644
+--- a/cc/trees/single_thread_proxy.cc
++++ b/cc/trees/single_thread_proxy.cc
+@@ -629,6 +629,13 @@ void SingleThreadProxy::PostDelayedAnimationTaskOnImplThread(
+ void SingleThreadProxy::DidActivateSyncTree() {
+   DCHECK(!task_runner_provider_->HasImplThread() ||
+          task_runner_provider_->IsImplThread());
++#if defined(__EMSCRIPTEN__)
++  // For what the compositor changed by itself, an animated image for instance,
++  // there was no commit.
++  if (source_frame_number_for_next_commit_ == kInvalidSourceFrameNumber) {
++    return;
++  }
++#endif
+   CommitComplete();
+ }
+ 
 diff --git a/components/crash/core/common/BUILD.gn b/components/crash/core/common/BUILD.gn
 index 9f9da75..8d19d06 100644
 --- a/components/crash/core/common/BUILD.gn
@@ -3888,10 +3906,30 @@ index bc94b30..cff0b13 100644
  
    base::AutoReset<State> SetState(
 diff --git a/third_party/blink/renderer/core/execution_context/navigator_base.cc b/third_party/blink/renderer/core/execution_context/navigator_base.cc
-index cccfafe..35a6947 100644
+index cccfafe..c603460 100644
 --- a/third_party/blink/renderer/core/execution_context/navigator_base.cc
 +++ b/third_party/blink/renderer/core/execution_context/navigator_base.cc
-@@ -30,7 +30,7 @@ String GetReducedNavigatorPlatform() {
+@@ -3,6 +3,7 @@
+ // found in the LICENSE file.
+ 
+ #include "third_party/blink/renderer/core/execution_context/navigator_base.h"
++#include "third_party/blink/public/platform/platform.h"
+ 
+ #include "base/feature_list.h"
+ #include "build/build_config.h"
+@@ -24,13 +25,19 @@ namespace blink {
+ namespace {
+ 
+ String GetReducedNavigatorPlatform() {
++#if defined(__EMSCRIPTEN__)
++  // As in the browser's own user agent; nothing beside the user's.
++  return Platform::Current()->UserAgentMetadata().platform.empty()
++             ? ""
++             : "Linux x86_64";
++#endif
+ #if BUILDFLAG(IS_ANDROID)
+   return "Linux armv81";
+ #elif BUILDFLAG(IS_MAC)
    return "MacIntel";
  #elif BUILDFLAG(IS_WIN)
    return "Win32";
@@ -5803,6 +5841,25 @@ index 0264792..73aa26c 100644
  
        HeapMojoRemote<network::mojom::blink::RestrictedCookieManager> backend(
            execution_context);
+diff --git a/third_party/blink/renderer/modules/encryptedmedia/navigator_request_media_key_system_access.cc b/third_party/blink/renderer/modules/encryptedmedia/navigator_request_media_key_system_access.cc
+index 1e8d7ec..743ead8 100644
+--- a/third_party/blink/renderer/modules/encryptedmedia/navigator_request_media_key_system_access.cc
++++ b/third_party/blink/renderer/modules/encryptedmedia/navigator_request_media_key_system_access.cc
+@@ -201,6 +201,14 @@ NavigatorRequestMediaKeySystemAccess::requestMediaKeySystemAccess(
+   //    initialize the MediaKeySystemAccess object.
+   WebEncryptedMediaClient* media_client =
+       EncryptedMediaUtils::GetEncryptedMediaClientFromLocalDOMWindow(window);
++#if defined(__EMSCRIPTEN__)
++  if (!media_client) {
++    resolver->RejectWithDOMException(
++        DOMExceptionCode::kNotSupportedError,
++        "Protected media is not supported here.");
++    return promise;
++  }
++#endif
+   media_client->RequestMediaKeySystemAccess(
+       WebEncryptedMediaRequest(initializer));
+ 
 diff --git a/third_party/blink/renderer/modules/file_system_access/data_transfer_item_file_system_access.idl b/third_party/blink/renderer/modules/file_system_access/data_transfer_item_file_system_access.idl
 index 9ac66d8..c5b4102 100644
 --- a/third_party/blink/renderer/modules/file_system_access/data_transfer_item_file_system_access.idl
@@ -6028,6 +6085,45 @@ index dd16adf..b8c9563 100644
    ]
    allow_circular_includes_from =
        [ "//third_party/blink/renderer/modules/imagecapture:imagecapture" ]
+diff --git a/third_party/blink/renderer/modules/mediastream/media_devices.cc b/third_party/blink/renderer/modules/mediastream/media_devices.cc
+index cbdf6f2..1b15249 100644
+--- a/third_party/blink/renderer/modules/mediastream/media_devices.cc
++++ b/third_party/blink/renderer/modules/mediastream/media_devices.cc
+@@ -522,6 +522,10 @@ ScriptPromise<IDLSequence<MediaDeviceInfo>> MediaDevices::enumerateDevices(
+                                       "Current frame is detached.");
+     return ScriptPromise<IDLSequence<MediaDeviceInfo>>();
+   }
++#if defined(__EMSCRIPTEN__)
++  return ToResolvedPromise<IDLSequence<MediaDeviceInfo>>(
++      script_state, HeapVector<Member<MediaDeviceInfo>>());
++#else
+ 
+   auto tracer = std::make_unique<ScopedMediaStreamTracer>(
+       "MediaDevices.EnumerateDevices");
+@@ -567,6 +571,7 @@ ScriptPromise<IDLSequence<MediaDeviceInfo>> MediaDevices::enumerateDevices(
+       BindOnce(&MediaDevices::DevicesEnumerated, WrapPersistent(this),
+                WrapPersistent(result_tracker), std::move(tracer)));
+   return promise;
++#endif
+ }
+ 
+ MediaTrackSupportedConstraints* MediaDevices::getSupportedConstraints() const {
+@@ -627,6 +632,15 @@ ScriptPromise<IDLResolvedType> MediaDevices::SendUserMediaRequest(
+         UserMediaRequestResult::kContextDestroyed);
+     return promise;
+   }
++#if defined(__EMSCRIPTEN__)
++  // There is no process that would ever answer.
++  if (!resolver->GetExecutionContext()->IsContextDestroyed()) {
++    resolver->RecordAndThrowDOMException(
++        exception_state, DOMExceptionCode::kNotFoundError,
++        "Requested device not found", UserMediaRequestResult::kNotFoundError);
++    return promise;
++  }
++#endif
+ 
+   base::OnceCallback<void(const String&, CaptureController*)>
+       on_success_follow_up;
 diff --git a/third_party/blink/renderer/modules/modules.gni b/third_party/blink/renderer/modules/modules.gni
 index 106c82a..ddeb63b 100644
 --- a/third_party/blink/renderer/modules/modules.gni

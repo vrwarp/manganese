@@ -60,7 +60,10 @@ class App {
     app.name = name;
     app.said = [];
     app.problems = [];
+    app.requests = [];
     app.site = createServer((request, reply) => {
+      app.requests.push([request.url, request.headers]);
+      if (request.url === '/headers') return reply.end(JSON.stringify(request.headers));
       const page = pages[request.url.split('?')[0]];
       if (!page) return reply.writeHead(404).end();
       const [type, body] = Array.isArray(page) ? page : ['text/html', page];
@@ -111,6 +114,10 @@ class App {
     throw new Error(`no ${what}; the pages said: ${JSON.stringify(this.said)}`);
   }
   // Waits for a page to say `text`, and forgets it.
+  // The headers of each request for it.
+  asked(url) {
+    return this.requests.filter(([one]) => one === url).map(([, headers]) => headers);
+  }
   async hears(text, ms) {
     let found = -1;
     await this.until(`"${text}"`, () => {
@@ -312,6 +319,9 @@ const checks = {
     equal(await titles(), ['First', 'Second'], 'tabs');
     await app.until('icons', async () =>
         await page.locator('.tab:visible img.icon').count() === 2);
+    await page.locator('#strip .new-tab').click();
+    equal(await page.evaluate(() => document.activeElement.id), 'address', 'focus');
+    await page.locator('.tab.active .close').click();
     await page.locator('.tab.active .close').click();
     await app.until('first tab', async () => !await page.locator('#strip').isVisible());
     equal(await page.inputValue('#address'), app.url('/'), 'address');
@@ -796,6 +806,111 @@ const checks = {
       await app.hears('workers 42,data 2 7 w RangeError many', 40000);
       await app.hears('workers left');
     }
+    return app;
+  },
+  // What a browser says of itself, as far as this one can.
+  async identity(name) {
+    const app = await App.open(name, { '/': `${READY}<button id=b ${BUTTON}>go</button>
+      <script>
+      const { brands, platform } = navigator.userAgentData;
+      console.log('T is ' + [brands.map((one) => one.brand).includes('Manganese'),
+          platform, navigator.platform,
+          // What is not there has to look so, and not crash.
+          ...['RTCPeerConnection', 'fetchLater', 'PublicKeyCredential',
+              'IdentityCredential', 'queryLocalFonts'].filter((one) => one in window),
+          ...['gpu', 'getBattery', 'keyboard'].filter((one) => one in navigator),
+      ].join() + '.');
+      const answer = (promise) => promise.then(
+          (value) => JSON.stringify(value), ({ name }) => name);
+      onload = async () => console.log('T answers ' + [
+        await answer(navigator.mediaDevices.enumerateDevices()),
+        await answer(navigator.mediaDevices.getUserMedia({ audio: true })),
+        await answer(navigator.requestMediaKeySystemAccess('com.widevine.alpha',
+            [{ videoCapabilities: [{ contentType: 'video/mp4' }] }]))]);
+      // Choosing where sound goes stopped the whole page.
+      const sink = (id) => document.createElement('video').setSinkId(id).then(
+          () => 'fine', ({ name }) => name);
+      Promise.all([sink('default'), sink('x')]).then(
+          (all) => console.log('T sinks ' + all));
+      const seen = async (...request) => {
+        const headers = await (await fetch(...request)).json();
+        return ['site', 'mode', 'dest', 'user'].map((one) =>
+            headers['sec-fetch-' + one]).concat(
+            /"Manganese"/.test(headers['sec-ch-ua'])).join();
+      };
+      b.onclick = async () => console.log('T sent ' + await seen('/headers'));
+      </script>` });
+    // To the end: what should be missing would follow.
+    await app.hears('is true,Linux,Linux x86_64.');
+    await app.hears('sinks fine,NotFoundError');
+    await app.hears('answers [],NotFoundError,NotSupportedError');
+    await app.click(50, 30);
+    await app.hears('sent same-origin,cors,empty,,true');
+    equal(app.asked('/').map((one) => [one['sec-fetch-site'], one['sec-fetch-mode'],
+      one['sec-fetch-dest'], /"Manganese"/.test(one['sec-ch-ua'])]),
+      [['none', 'navigate', 'document', true]], 'the page');
+    return app;
+  },
+  // On an iPad a touchpad's scrolling goes on by itself only if we see to it.
+  async momentum(name) {
+    const app = await App.open(name, { '/': `<body style="height:90000px">${READY}
+      <script>let last = 0, timer;
+      onscroll = () => { clearTimeout(timer); timer = setTimeout(
+          () => console.log('T rests at ' + Math.round(scrollY)), 400); };
+      </script>` }, { hash: '&momentum=1' });
+    await app.page.mouse.move(400, 400);
+    const swipe = (events, step, apart) => app.page.evaluate(
+        async ([events, step, apart]) => {
+          const page = document.querySelector('#page');
+          for (let i = 0; i < events; i++) {
+            page.dispatchEvent(new WheelEvent('wheel', { deltaY: step,
+              clientX: 400, clientY: 400, bubbles: true, cancelable: true }));
+            await new Promise((resolve) => setTimeout(resolve, apart));
+          }
+        }, [events, step, apart]);
+    const rests = async () => {
+      const before = app.said.length;
+      await app.until('rest', () => app.said.length > before, 12000);
+      return Number(app.said.at(-1).split(' ').at(-1));
+    };
+    let [at] = await Promise.all([rests(), swipe(10, 20, 10)]);
+    if (at < 400) throw new Error(`went on to ${at} only`);
+    // Not after a mouse's wheel, which turns in steps.
+    const [next] = await Promise.all([rests(), swipe(3, 100, 100)]);
+    equal(next - at, 300, 'a wheel');
+    // A click stops it.
+    await Promise.all([rests().then((now) => { at = now; }),
+      swipe(10, -20, 10).then(async () => {
+        await app.rest(60);
+        await app.page.mouse.down();
+        await app.page.mouse.up();
+      })]);
+    if (next - at > 400) throw new Error(`a click did not stop it: ${next - at}`);
+    return app;
+  },
+  // The compositor draws the next picture without having heard from the page.
+  async animated(name) {
+    const gif = Buffer.from('GIF89a', 'latin1');
+    const byte = (...all) => Buffer.from(all);
+    const frame = (color) => Buffer.concat([
+      byte(0x21, 0xf9, 4, 0, 5, 0, 0, 0),            // For 50 ms.
+      byte(0x2c, 0, 0, 0, 0, 1, 0, 1, 0, 0),
+      byte(2, 2, color ? 0x4c : 0x44, 1, 0)]);
+    const image = Buffer.concat([gif, byte(1, 0, 1, 0, 0x80, 0, 0),
+      byte(255, 0, 0, 0, 0, 255),
+      byte(0x21, 0xff, 11), Buffer.from('NETSCAPE2.0', 'latin1'), byte(3, 1, 0, 0, 0),
+      frame(0), frame(1), byte(0x3b)]);
+    const app = await App.open(name, { '/a.gif': ['image/gif', image],
+      '/': `<body style="height:3000px">${'<img src=/a.gif width=200 height=200>'.repeat(4)}
+      ${READY}<script>let n = 0;
+      setInterval(() => { document.title = ++n; }, 50);
+      onscroll = () => console.log('T scrolled');</script>` });
+    for (let i = 0; i < 8; i++) {
+      await app.page.mouse.move(400, 400);
+      await app.page.mouse.wheel(0, i % 2 ? -200 : 300);
+      await app.rest(300);
+    }
+    await app.hears('scrolled');
     return app;
   },
   async cursor(name) {

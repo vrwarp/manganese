@@ -422,7 +422,7 @@ export class HttpClient {
       }
       signal.throwIfAborted();
       const sent = [...headers.filter(([name]) =>
-          !/^(cookie|referer|origin)$/i.test(name)),
+          !/^(cookie|referer|origin|sec-ch-ua(-mobile|-platform)?)$/i.test(name)),
           ...await hop.send(target.href, method)];
       let redirect;
       await this.#once(target, method, sent, body, signal, (reply) => {

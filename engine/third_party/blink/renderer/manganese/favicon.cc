@@ -86,6 +86,7 @@ void UpdateFavicon(blink::LocalFrame* frame,
   }
   RequestContext context;
   context.mode = network::mojom::RequestMode::kNoCors;
+  context.destination = network::mojom::RequestDestination::kImage;
   context.credentials = network::mojom::CredentialsMode::kInclude;
   context.site_for_cookies = frame->GetDocument()->SiteForCookies();
   context.top_frame_origin =
