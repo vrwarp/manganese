@@ -58,7 +58,8 @@ const freePort = async () => {
 // that takes the request and the reply; the page
 // at / is opened. Pages say things with console.log('T ...').
 class App {
-  static async open(name, pages, { hash = '', flags = [], context = {}, init } = {}) {
+  static async open(name, pages, { hash = '', flags = [], context = {}, init,
+                                   channel } = {}) {
     const app = new App();
     app.name = name;
     app.said = [];
@@ -82,7 +83,7 @@ class App {
     app.relay = spawn('node', [path.join(ROOT, 'relay/relay.mjs')],
                       { env, stdio: 'ignore' });
     await new Promise((resolve) => setTimeout(resolve, 700));
-    app.browser = await chromium.launch({ args: [
+    app.browser = await chromium.launch({ channel, args: [
       '--enable-unsafe-webgpu', '--use-webgpu-adapter=swiftshader',
       '--enable-features=Vulkan', '--use-vulkan=swiftshader',
       '--use-angle=swiftshader', ...flags] });
@@ -1842,7 +1843,9 @@ const checks = {
         </script>`,
       '/opened': `<script>console.log('T opened ' + location.search)</script>`,
       '/sw.js': ['text/javascript', sw],
-    }, { context: { permissions: ['notifications'] } });
+    }, { context: { permissions: ['notifications'] },
+         // Playwright's smaller browser without windows has no notifications.
+         channel: 'chromium' });
     await app.hears('at first default');
     await app.hears('unasked default');
     await app.click(50, 30);
