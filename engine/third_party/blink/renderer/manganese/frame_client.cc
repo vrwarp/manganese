@@ -173,6 +173,12 @@ class FrameClientImpl final : public FrameClient {
   }
 
   // HistoryFrame:
+  void NoteState() override {
+    if (frame_ && !frame_->IsOnInitialEmptyDocument()) {
+      frame_->UpdateCurrentHistoryItem();
+    }
+  }
+
   void TraverseTo(const FrameState& state, bool same_document) override {
     if (!frame_) {
       return;

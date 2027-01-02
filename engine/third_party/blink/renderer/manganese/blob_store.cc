@@ -54,9 +54,6 @@
 #include "third_party/blink/renderer/platform/weborigin/kurl.h"
 #include "third_party/blink/renderer/platform/wtf/uuid.h"
 
-// Since the last collection. See cpp-heap.cc, and frame_client.cc for what for.
-extern "C" constinit thread_local size_t manganese_cpp_heap_allocated;
-
 namespace manganese {
 
 namespace {
@@ -181,7 +178,6 @@ class StoredBlob final : public base::RefCounted<StoredBlob>,
   void SetBytes(SharedBytes bytes) {
     bytes_ = std::move(bytes);
     ready_ = true;
-    CountBytes();
   }
 
   // Takes the content type of the first blob it is built from.
@@ -335,10 +331,6 @@ class StoredBlob final : public base::RefCounted<StoredBlob>,
     }
   }
 
-  // A script's Blob is a small object that keeps all of this. So that it is
-  // collected in time, these count as if they were in Blink's heap.
-  void CountBytes() { manganese_cpp_heap_allocated += size(); }
-
   void OnDisconnect() {
     if (receivers_.empty() && getters_.empty() && self_) {
       // Not here: the set that is calling would be destroyed with this.
@@ -432,7 +424,6 @@ class StoredBlob final : public base::RefCounted<StoredBlob>,
       bytes_ = MakeBytes(std::move(all));
     }
     ready_ = true;
-    CountBytes();
     parts_.clear();
     sources_.clear();
     providers_.clear();
