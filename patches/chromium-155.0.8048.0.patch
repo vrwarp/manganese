@@ -5517,7 +5517,7 @@ index 550e100..049a8ed 100644
  
  bool HTMLMediaElement::IsHLSURL(const KURL& url) {
 diff --git a/third_party/blink/renderer/core/html/parser/html_document_parser.cc b/third_party/blink/renderer/core/html/parser/html_document_parser.cc
-index b12163a..6c15009 100644
+index b12163a..6656bb6 100644
 --- a/third_party/blink/renderer/core/html/parser/html_document_parser.cc
 +++ b/third_party/blink/renderer/core/html/parser/html_document_parser.cc
 @@ -24,10 +24,12 @@
@@ -5551,7 +5551,7 @@ index b12163a..6c15009 100644
 +  url.SetUser(String());
 +  url.SetPass(String());
 +  fprintf(stderr, "One part of a page takes %zu MB: %s\n", bytes >> 20,
-+          url.GetString().GetString().Left(200).Utf8().c_str());
++          url.GetString().GetString().substr(0, 200).Utf8().c_str());
 +}
 +#endif
 +
