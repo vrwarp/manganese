@@ -1124,6 +1124,8 @@ worker.postMessage({
   compositorPort: line?.port2,
   // For finding good ones: GpuLimits in gpu_presenter.h, in megabytes.
   limits: parameters.get('limits')?.split(',').map(Number),
+  // For trying out V8's: #v8-flags=--max-semi-space-size=4
+  scriptFlags: parameters.get('v8-flags'),
   // For tests: 0 is what browsers that cannot share memory get.
   threads: parameters.get('threads') !== '0',
   touchScreen: touchScreen(), userAgent,

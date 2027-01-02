@@ -52,3 +52,33 @@ shrinks. Storage does not count.
 - All checks pass in all five modes (48, 47, 45, 45, 45). Speed, the jobs of `compare.html` twice with each: 0.985 of the time once warm and 1.03 the first time, which is noise.
 - To be published with the 92,599 functions that our checks and ten real pages use: 333 MB with three threads and 371 at the peak, and not 917 and 1,092. With only what the checks use it is 242, but then real pages load many pieces. Which functions to keep together is for another experiment.
 
+### 3. What makes the engine grow and then leaves it empty? (3:10)
+
+- Measured with the new list in the memory report, and the functions' names: on YouTube the engine goes from 384 to 544 MB within two seconds for **V8's code cache**, what is compiled of a big script, kept so that the next visit is faster: written into a buffer that doubles, copied as a whole, again for a message, and again by who receives it.
+- The Verge: 384 MB at most, by 32 MB at a time; V8's and the GPU's buffers, no spike.
+
+- The cause was worse than it looked: when a site's service worker stores a script, Chromium compiles every function of it to keep the result with it, and nothing in our engine ever reads that. Turned off: **YouTube at 320 MB and not 544** after 30 seconds (one run each), 190 in use and not 286.
+
+### 4. Smaller code for what stays (3:08)
+
+- Why: in JavaScriptCore the program takes about 0.35 KB for a function and **six bytes for each byte of code**.
+- Expected: Chromium's hardening (locals filled with a pattern, stack guards) makes much code. **False**: 1.3% and 0.9% of two of Blink's files, nothing in two of V8's. Stack guards add nothing at all.
+- `-Os` in place of `-O2`: 15 and 17% less in the two files of V8 (Blink's could not be tried alone). It takes a whole build and may cost speed.
+
+### 5. V8's settings (3:16)
+
+- A page that keeps 792,000 objects and drops many more: 147 MB used, 172 held, the engine 416 (by runs 416–448).
+- New space of at most 2 MB and not 8: 153 held, engine 384. 4 MB: 158, 416. `--heap-growing-percent=30`: 169, 448. `--memory-saver-mode`: 182, 480. So the settings give 20–30 MB at best, and the last two nothing.
+
+### 6. Why is so much of the engine empty? (3:20)
+
+- V8 never held more than 167 MB in that page, and the engine came to 416. Each page of V8's (256 KB) has to begin at a multiple of its size, and so has each of Blink's (2 MB). They come from `posix_memalign`, which puts some bytes before each block: the next block then cannot begin right after, and **between two there is a hole as large as a page, which no page fits in**.
+- Found elsewhere: nothing on this. Emscripten's own advice is about its small allocator.
+- To try: a pool of our own for pages, without anything between them. It also knows which memory is fresh, and so zero: now all is cleared, which makes an iPad count it, used or not.
+
+- **True.** With the pool the engine comes to **288 MB and not 416–448** for the same page, 231 in use. Three runs before, one after; the longest step of the page was 268 ms and not 412.
+- The first attempt to publish failed, rightly: where a browser cannot share memory at all, the loader of the pieces asked for a type that is not there. Only the check of the site without its headers has that.
+
+- Real pages, one run each, and they change from one to the next: The Verge 384 both times, with 66 MB empty and not 127; YouTube 320 both times (122 and 130 empty).
+- Together with the pool, a new space of at most 2 MB: 256 and not 288, in the same time. What it costs in speed elsewhere is to be measured.
+
