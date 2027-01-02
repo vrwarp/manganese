@@ -15,7 +15,8 @@ import sys
 
 site = pathlib.Path(sys.argv[1])
 # Pages beside the app, what the browser fetches by itself, and notices.
-LEFT_OUT = ('sw.js', 'media-sw.js', 'files.json', 'bench.html', 'bench.js', 'compare.html',
+LEFT_OUT = ('sw.js', 'media-sw.js', 'notifications-sw.js',
+            'files.json', 'bench.html', 'bench.js', 'compare.html',
             'compare.js', 'jit-bench.html', 'jit-bench.js', 'LICENSE',
             'THIRD_PARTY_LICENSE.chromium', 'dist/NOTICES.txt',
             'pwa-install/LICENSE.txt')

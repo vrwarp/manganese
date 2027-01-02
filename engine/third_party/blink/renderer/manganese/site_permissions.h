@@ -12,6 +12,7 @@
 
 #include "base/callback_list.h"
 #include "base/functional/callback.h"
+#include "third_party/blink/public/mojom/permissions/permission_status.mojom-shared.h"
 
 namespace blink {
 class ExecutionContext;
@@ -19,12 +20,15 @@ class ExecutionContext;
 
 namespace manganese {
 
-enum class SitePermission { kPopups, kLocation };
+enum class SitePermission { kPopups, kLocation, kNotifications };
 enum class SiteAnswer { kNone, kAllow, kBlock };
 
 // `origin` is a serialized origin. Opaque ones ("null") are never allowed.
 SiteAnswer AnswerFor(const std::string& origin, SitePermission permission);
 bool SiteAllows(const std::string& origin, SitePermission permission);
+// The same answer, as Blink has it.
+blink::mojom::PermissionStatus StatusFor(const std::string& origin,
+                                         SitePermission permission);
 
 // Runs `callback` with whether the site may, once the user has answered if they
 // have not before. Without an answer it may not, this time.

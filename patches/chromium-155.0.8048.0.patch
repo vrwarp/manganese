@@ -6908,6 +6908,44 @@ index c43fc9b..c2353e6 100644
  }
  
  void ModulesInitializer::InitLocalFrame(LocalFrame& frame) const {
+diff --git a/third_party/blink/renderer/modules/notifications/notification_manager.cc b/third_party/blink/renderer/modules/notifications/notification_manager.cc
+index d8e4781..eaa9249 100644
+--- a/third_party/blink/renderer/modules/notifications/notification_manager.cc
++++ b/third_party/blink/renderer/modules/notifications/notification_manager.cc
+@@ -9,6 +9,7 @@
+ #include "base/metrics/histogram_macros.h"
+ #include "base/numerics/safe_conversions.h"
+ #include "base/task/single_thread_task_runner.h"
++#include "mojo/public/cpp/bindings/generic_pending_receiver.h"
+ #include "third_party/blink/public/mojom/notifications/notification.mojom-blink.h"
+ #include "third_party/blink/public/mojom/permissions/permission.mojom-blink.h"
+ #include "third_party/blink/public/mojom/permissions/permission_status.mojom-blink.h"
+@@ -19,6 +20,7 @@
+ #include "third_party/blink/renderer/core/frame/frame.h"
+ #include "third_party/blink/renderer/core/frame/local_dom_window.h"
+ #include "third_party/blink/renderer/core/frame/local_frame.h"
++#include "third_party/blink/renderer/core/frame/manganese_binder_hook.h"
+ #include "third_party/blink/renderer/modules/notifications/notification.h"
+ #include "third_party/blink/renderer/modules/notifications/notification_metrics.h"
+ #include "third_party/blink/renderer/modules/permissions/permission_utils.h"
+@@ -305,8 +307,17 @@ NotificationManager::GetNotificationService() {
+     // See https://bit.ly/2S0zRAS for task types
+     scoped_refptr<base::SingleThreadTaskRunner> task_runner =
+         GetSupplementable()->GetTaskRunner(TaskType::kMiscPlatformAPI);
++#if defined(__EMSCRIPTEN__)
++    mojo::GenericPendingReceiver generic(
++        notification_service_.BindNewPipeAndPassReceiver(task_runner));
++    if (!BindForManganese(GetSupplementable(), generic)) {
++      GetSupplementable()->GetBrowserInterfaceBroker().GetInterface(
++          std::move(generic));
++    }
++#else
+     GetSupplementable()->GetBrowserInterfaceBroker().GetInterface(
+         notification_service_.BindNewPipeAndPassReceiver(task_runner));
++#endif
+ 
+     notification_service_.set_disconnect_handler(
+         BindOnce(&NotificationManager::OnNotificationServiceConnectionError,
 diff --git a/third_party/blink/renderer/modules/permissions/permission_utils.cc b/third_party/blink/renderer/modules/permissions/permission_utils.cc
 index bed216f..ab632fa 100644
 --- a/third_party/blink/renderer/modules/permissions/permission_utils.cc

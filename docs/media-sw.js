@@ -7,6 +7,8 @@
 // media/<page>/<player> under its scope, and keeps nothing. On its own where
 // the relay serves the app, and else part of sw.js.
 
+importScripts('notifications-sw.js');
+
 {  // Its own scope, within sw.js.
 
 const PREFIX = new URL('media/', self.registration.scope).href;

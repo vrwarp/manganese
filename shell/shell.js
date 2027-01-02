@@ -18,6 +18,7 @@ import { createTabs } from './tabs.js';
 import { createPermissions } from './permissions.js';
 import { createPopupNotice } from './popup-notice.js';
 import { createLocation } from './location.js';
+import { createNotifications } from './notifications.js';
 import { createSiteSettings } from './site-settings.js';
 import { createDevTools } from './devtools.js';
 import { createPopups } from './popups.js';
@@ -87,6 +88,8 @@ const permissions = createPermissions((type, values) => {
 });
 media.attach(worker, $('view'));
 const whereabouts = createLocation(send);
+const openTab = (url) => tabs.open({ url });
+const notifications = createNotifications({ send, open: openTab });
 const fullscreen = createFullscreen({
   view: $('view'), send,
   site: () => URL.parse(tabs.active.url ?? '')?.host || 'This page',
@@ -489,6 +492,11 @@ const handlers = {
     send('dialogAnswer', { answer });
   },
   askPermission: (data) => permissions.ask(data),
+  notify: notifications.show,
+  closeNotification: notifications.close,
+  unclaimedNotification: notifications.unclaimed,
+  // clients.openWindow() of a service worker.
+  openTab: ({ url }) => openTab(url),
   icon: addIcon,
   cursor({ tab, ...data }) {
     const over = tabs.byId(tab);

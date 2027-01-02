@@ -123,6 +123,8 @@ executable("engine") {
     "file_system.h",
     "location.cc",
     "location.h",
+    "notifications.cc",
+    "notifications.h",
     "frame_policy.cc",
     "frame_policy.h",
     "host_fonts.cc",
