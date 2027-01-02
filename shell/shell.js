@@ -543,6 +543,11 @@ const COMPOSITOR = 'manganese:compositor';
 const compositor = parameters.has('compositor')
     ? parameters.get('compositor') === '1'
     : localStorage.getItem(COMPOSITOR) === 'on';
+// V8's built-in functions as WebAssembly, and not in its simulator.
+const TRANSLATED = 'manganese:translated';
+const translated = parameters.has('translated')
+    ? parameters.get('translated') === '1'
+    : localStorage.getItem(TRANSLATED) === 'on';
 const USER_AGENT = 'manganese:user-agent';
 const userAgent = localStorage.getItem(USER_AGENT) ?? '';
 const settings = createSettings({
@@ -551,13 +556,14 @@ const settings = createSettings({
     if (text) localStorage.setItem(USER_AGENT, text);
     else localStorage.removeItem(USER_AGENT);
   },
-  isStatic, token: parameters.get('token'), scale, compositor,
+  isStatic, token: parameters.get('token'), scale, compositor, translated,
   setScale(value) {
     scale = value;
     localStorage.setItem(SCALE, scale);
     sendSizes();
   },
   setCompositor(on) { localStorage.setItem(COMPOSITOR, on ? 'on' : 'off'); },
+  setTranslated(on) { localStorage.setItem(TRANSLATED, on ? 'on' : 'off'); },
   clearCookies() {
     if (ready) send('clearCookies');
     return ready;
@@ -598,7 +604,8 @@ const timing = createTiming({
   about() {
     const { width, height } = viewSize();
     return `manganese: ${$('version').textContent}. View: ${width}x${height} at ` +
-        `${scale}. Compositor: ${compositor ? 'on' : 'off'}\n` +
+        `${scale}. Compositor: ${compositor ? 'on' : 'off'}. ` +
+        `Faster scripts: ${translated ? 'on' : 'off'}\n` +
         `Browser: ${navigator.userAgent}`;
   },
 });
@@ -1017,7 +1024,7 @@ worker.postMessage({
   relay, packed: isStatic, compositor, mediaTypes: media.playableTypes(),
   // For tests: how many of the engine's calls may nest. See calls.js.
   stack: Number(parameters.get('stack')) || undefined,
-  translated: parameters.get('translated') === '1',
+  translated,
   // For tests: 0 is what browsers that cannot share memory get.
   threads: parameters.get('threads') !== '0',
   touchScreen: touchScreen(), userAgent,

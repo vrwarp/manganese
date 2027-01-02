@@ -636,6 +636,37 @@ const checks = {
     await app.hears('is Mozilla/5.0 (X11', 40000);
     return app;
   },
+  // The setting for V8's built-in functions as WebAssembly, over a restart, and
+  // that they come to the same as without: numbers, sorting, text and errors.
+  async scripts(name) {
+    const app = await App.open(name, { '/': `${READY}<script>
+      const items = Array.from({ length: 3000 }, (_, i) => ({ i, k: 'k' + i * 7 % 101 }));
+      const group = {};
+      for (const one of items) (group[one.k] ??= []).push(one.i / 4);
+      let caught = 0;
+      const down = (n) => down(n + 1) + 1;
+      try { down(0); } catch (error) { if (error instanceof RangeError) caught = 1; }
+      try { null.x; } catch (error) { if (error instanceof TypeError) caught += 2; }
+      const sums = Object.entries(group).sort(([a], [b]) => a < b ? -1 : 1)
+          .map(([k, v]) => k + v.reduce((a, b) => a + b, 0)).slice(0, 2);
+      addEventListener('load', () =>
+          console.log('T sums ' + [...sums, 0 / 0, -0.5 | 0, caught]));
+      </script>` });
+    const wanted = 'sums k010983.75,k111201.25,NaN,0,3';
+    const here = await app.hears('sums');
+    equal(here, wanted, 'what scripts come to');
+    const before = await app.page.locator('#translated').isChecked();
+    await app.page.click('#settings-button');
+    await app.page.click('#tab-developer');
+    await app.page.click('label[for=translated]');
+    await app.page.click('#settings-save');
+    equal(await app.hears('sums', 40000), wanted, 'the same once switched');
+    await app.page.click('#settings-button');
+    // The address has the last word, as in runs of this with --translated.
+    equal(await app.page.locator('#translated').isChecked(),
+          options.translated ? true : !before, 'the setting');
+    return app;
+  },
   // Shortcuts go by what a layout has on a key. In Dvorak, T is where K is in the
   // US, N where L is, and W where the comma is; and where T is, there is Y.
   async layout(name) {
