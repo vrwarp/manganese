@@ -784,6 +784,11 @@ const checks = {
             o.onsuccess = () => postMessage(o.result.name)\`)));
         all.push(await next(from(\`let deep = () => deep();
             try { deep() } catch ({ name }) { postMessage(name) }\`)));
+        // What only the main thread could do looks absent.
+        all.push(await next(from(\`navigator.mediaCapabilities.decodingInfo({
+            type: 'file', audio: { contentType: 'audio/mpeg' } }).then(() =>
+            postMessage(['MediaSource', 'RTCDataChannel'].filter((one) => one in self)
+                .concat('gpu' in navigator ? 'gpu' : []).join('+') || 'none'))\`)));
         // More than may run at once: each goes on only when others have ended.
         await Promise.all(Array.from({ length: 40 }, async (_, i) => {
           const one = from('postMessage(0)' + (i % 4 ? '' : '; for (;;);'));
@@ -803,7 +808,7 @@ const checks = {
     if (options['no-threads']) {
       await app.hears('workers NotSupportedError');
     } else {
-      await app.hears('workers 42,data 2 7 w RangeError many', 40000);
+      await app.hears('workers 42,data 2 7 w RangeError none many', 40000);
       await app.hears('workers left');
     }
     return app;
@@ -826,6 +831,11 @@ const checks = {
       onload = async () => console.log('T answers ' + [
         await answer(navigator.mediaDevices.enumerateDevices()),
         await answer(navigator.mediaDevices.getUserMedia({ audio: true })),
+        // Gmail asks this.
+        await answer(navigator.mediaCapabilities.decodingInfo({ type: 'webrtc',
+          audio: { contentType: 'audio/opus' } }).then((one) => one.supported)),
+        await answer(navigator.mediaCapabilities.encodingInfo({ type: 'webrtc',
+          audio: { contentType: 'audio/opus' } }).then((one) => one.supported)),
         await answer(navigator.requestMediaKeySystemAccess('com.widevine.alpha',
             [{ videoCapabilities: [{ contentType: 'video/mp4' }] }]))]);
       // Choosing where sound goes stopped the whole page.
@@ -844,12 +854,37 @@ const checks = {
     // To the end: what should be missing would follow.
     await app.hears('is true,Linux,Linux x86_64.');
     await app.hears('sinks fine,NotFoundError');
-    await app.hears('answers [],NotFoundError,NotSupportedError');
+    await app.hears('answers [],NotFoundError,false,false,NotSupportedError');
     await app.click(50, 30);
     await app.hears('sent same-origin,cors,empty,,true');
     equal(app.asked('/').map((one) => [one['sec-fetch-site'], one['sec-fetch-mode'],
       one['sec-fetch-dest'], /"Manganese"/.test(one['sec-ch-ua'])]),
       [['none', 'navigate', 'document', true]], 'the page');
+    return app;
+  },
+  // A click in its track and a drag of its thumb.
+  async scrollbar(name) {
+    const app = await App.open(name, { '/': `<style>
+      ::-webkit-scrollbar { width: 20px; background: #ddd }
+      ::-webkit-scrollbar-thumb { background: #888 }</style>
+      <body style="margin:0;height:6000px">${READY}<script>
+      let timer;
+      onscroll = () => { clearTimeout(timer); timer = setTimeout(
+          () => console.log('T at ' + Math.round(scrollY)), 500); };</script>` });
+    const { page } = app;
+    const box = await page.locator('#page').boundingBox();
+    const at = async () => Number((await app.hears('at ')).split(' ')[1]);
+    await app.click(box.width - 8, box.height - 60);
+    const clicked = await at();
+    if (!(clicked > 300 && clicked < 5000)) throw new Error(`a click: ${clicked}`);
+    // The thumb is where the page is.
+    const y = box.y + (clicked + 200) / 6000 * box.height;
+    await page.mouse.move(box.x + box.width - 8, y);
+    await page.mouse.down();
+    await page.mouse.move(box.x + box.width - 8, y + 200, { steps: 8 });
+    await page.mouse.up();
+    const dragged = await at();
+    if (!(dragged > clicked + 1000)) throw new Error(`a drag: ${clicked} to ${dragged}`);
     return app;
   },
   // On an iPad a touchpad's scrolling goes on by itself only if we see to it.
