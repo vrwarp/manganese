@@ -151,3 +151,7 @@ shrinks. Storage does not count.
 
 - **Works** (5:19): with the start page in front, an engine of 656 MB that a page had filled and let go was replaced by a new one within seconds, and the page's tab was scrolled to where it had been. It only happens if 300 MB are empty after a collection. What is lost besides what sleeping loses: a tab's sessionStorage. In the next release, with a check (`afresh`).
 
+### 19. How much does an iPad allow? (5:24)
+
+- Found: an engineer of WebKit's wrote in bug 268816 (2024) that a page may have about 1.5 GB on iPhones and "4GB+" on an iPad with 8 GB, and that typed arrays are limited to some 2 GB. Nobody says that an installed app gets more than a tab. So a silent reset takes more than our engine alone: with the program itself (917 MB before tonight), the page of the app, and other apps in want of memory it may be reached.
+
