@@ -60,6 +60,7 @@
 #include "third_party/blink/renderer/manganese/indexed_db.h"
 #include "third_party/blink/renderer/manganese/interface_binder.h"
 #include "third_party/blink/renderer/manganese/sharing.h"
+#include "third_party/blink/renderer/manganese/site.h"
 #include "third_party/blink/renderer/manganese/websocket.h"
 #include "third_party/blink/renderer/platform/blob/blob_data.h"
 #include "third_party/blink/renderer/platform/loader/fetch/back_forward_cache_loader_helper.h"
@@ -731,15 +732,18 @@ class WorkerHostFactoryClient final
   base::WeakPtrFactory<WorkerHostFactoryClient> weak_factory_{this};
 };
 
-scoped_refptr<Access> AccessFor(blink::ExecutionContext* context) {
+scoped_refptr<Access> AccessFor(const Site& site, InterfaceBinder sockets) {
   std::vector<InterfaceBinder> binders;
   binders.push_back(base::BindRepeating(&BindBlobUrlStoreForWorker));
-  binders.push_back(IndexedDbBinderFor(context));
-  binders.push_back(WebSocketBinderFor(context));
-  binders.push_back(WorkerBinderFor(context));
-  binders.push_back(SharingBinderFor(context));
-  binders.push_back(CacheStorageBinderFor(context));
+  binders.push_back(IndexedDbBinderFor(site));
+  binders.push_back(std::move(sockets));
+  binders.push_back(WorkerBinderFor(site));
+  binders.push_back(SharingBinderFor(site));
+  binders.push_back(CacheStorageBinderFor(site));
   return base::MakeRefCounted<Access>(std::move(binders));
+}
+scoped_refptr<Access> AccessFor(blink::ExecutionContext* context) {
+  return AccessFor(Site::Of(context), WebSocketBinderFor(context));
 }
 
 }  // namespace

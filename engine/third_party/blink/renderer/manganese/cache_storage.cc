@@ -884,17 +884,12 @@ class Caches final : public mojom::CacheStorage {
 
 }  // namespace
 
-InterfaceBinder CacheStorageBinderFor(blink::ExecutionContext* context) {
-  const blink::SecurityOrigin* origin = context->GetSecurityOrigin();
-  // The engine's own knowledge of the document: nothing that a page says can
-  // change whose caches it sees.
-  Place place{origin->IsOpaque() ? std::string() : origin->ToString().Utf8(),
+InterfaceBinder CacheStorageBinderFor(const Site& site) {
+  Place place{site.origin->IsOpaque() ? std::string()
+                                      : site.origin->ToString().Utf8(),
               "caches"};
-  if (auto* window = blink::DynamicTo<blink::LocalDOMWindow>(context)) {
-    const blink::BlinkStorageKey& key = window->GetStorageKey();
-    if (key.IsThirdPartyContext()) {
-      place.partition += " " + key.ToDebugString().Utf8();
-    }
+  if (!site.partition.empty()) {
+    place.partition += " " + site.partition;
   }
   return base::BindRepeating(
       [](const Place& place, mojo::GenericPendingReceiver& receiver) {

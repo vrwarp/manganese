@@ -500,8 +500,9 @@ bool BindForContext(blink::ExecutionContext* context,
     BindLocation(AskingOrigin(context), std::move(location));
     return true;
   }
-  if (CacheStorageBinderFor(context).Run(receiver) ||
-      SharingBinderFor(context).Run(receiver)) {
+  const Site site = Site::Of(context);
+  if (CacheStorageBinderFor(site).Run(receiver) ||
+      SharingBinderFor(site).Run(receiver)) {
     return true;
   }
   return BindFileSystem(context, receiver);
@@ -509,7 +510,7 @@ bool BindForContext(blink::ExecutionContext* context,
 
 }  // namespace
 
-InterfaceBinder WorkerBinderFor(blink::ExecutionContext* context) {
+InterfaceBinder WorkerBinderFor(const Site& site) {
   return base::BindRepeating(
       [](const std::string& origin, const InterfaceBinder& files,
          mojo::GenericPendingReceiver& receiver) {
@@ -521,7 +522,7 @@ InterfaceBinder WorkerBinderFor(blink::ExecutionContext* context) {
         }
         return files.Run(receiver);
       },
-      AskingOrigin(context), FileSystemBinderFor(context));
+      site.asking, FileSystemBinderFor(site));
 }
 
 void InitializeBrowserInterfaces() {

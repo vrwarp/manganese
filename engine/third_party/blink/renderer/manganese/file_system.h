@@ -9,6 +9,7 @@
 #include <string>
 #include <stdint.h>
 #include "base/containers/span.h"
+#include "third_party/blink/renderer/manganese/site.h"
 #include "third_party/blink/renderer/manganese/interface_binder.h"
 #include "mojo/public/cpp/bindings/generic_pending_receiver.h"
 #include "base/functional/callback.h"
@@ -36,7 +37,7 @@ bool BindFileSystem(blink::ExecutionContext* context,
 
 // navigator.storage.persisted() and persist(), by the host's.
 // The same for what `context` starts, a worker, later.
-InterfaceBinder FileSystemBinderFor(blink::ExecutionContext* context);
+InterfaceBinder FileSystemBinderFor(const Site& site);
 
 // For what else is kept for a site, in a `partition` that no page's files are in:
 // reads, writes or removes `file`. The answer never comes before this returns.

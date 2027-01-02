@@ -1279,8 +1279,14 @@ bool BindFileSystem(blink::ExecutionContext* context,
                     mojo::GenericPendingReceiver& receiver) {
   return BindInScope(ScopeOf(context), receiver);
 }
-InterfaceBinder FileSystemBinderFor(blink::ExecutionContext* context) {
-  return base::BindRepeating(&BindInScope, ScopeOf(context));
+InterfaceBinder FileSystemBinderFor(const Site& site) {
+  std::optional<Scope> scope;
+  if (!site.origin->IsOpaque()) {
+    scope.emplace();
+    scope->origin = site.origin->ToString().Utf8();
+    scope->partition = site.partition;
+  }
+  return base::BindRepeating(&BindInScope, std::move(scope));
 }
 
 void InitializeFileSystem(

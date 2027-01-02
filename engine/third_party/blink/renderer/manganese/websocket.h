@@ -5,6 +5,7 @@
 #ifndef THIRD_PARTY_BLINK_RENDERER_MANGANESE_WEBSOCKET_H_
 #define THIRD_PARTY_BLINK_RENDERER_MANGANESE_WEBSOCKET_H_
 
+#include "third_party/blink/renderer/manganese/site.h"
 #include "third_party/blink/renderer/manganese/interface_binder.h"
 #include "base/memory/scoped_refptr.h"
 #include "base/task/single_thread_task_runner.h"
@@ -20,6 +21,8 @@ namespace manganese {
 // (shell/websocket.js). Call once, before any page script runs.
 // For the workers that `context` starts.
 InterfaceBinder WebSocketBinderFor(blink::ExecutionContext* context);
+// For a service worker of `site`.
+InterfaceBinder WebSocketBinderFor(const Site& site);
 
 void InitializeWebSockets(
     scoped_refptr<base::SingleThreadTaskRunner> task_runner);

@@ -148,6 +148,8 @@ executable("engine") {
     "runtime.h",
     "sharing.cc",
     "sharing.h",
+    "site.cc",
+    "site.h",
     "stack.cc",
     "stack.h",
     "session_history.cc",
