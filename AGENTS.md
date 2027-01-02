@@ -207,7 +207,11 @@ GitHub Pages serves `docs/` from `main`, a minute after a push: it is live for
 its users at once.
 
     tools/export_patches.sh /path/to/work/src     # engine/ and patches/; minutes
+    tools/optimize.sh /path/to/work/emsdk         # dist/, before the checks; minutes
     tools/build_site.sh /path/to/work/emsdk       # docs/ from dist/ and shell/
+
+Then look at what changed in `docs/`: something that you did not touch means that your
+`dist/` is older than what is live. `tools/build_tls.sh` makes the TLS client anew.
 
 1. Run the checks on exactly what you will publish, and do not edit `shell/`
    while they or `build_site.sh` run.

@@ -15,6 +15,7 @@
 //   --v8-flags=TEXT   for a build that reads globalThis.manganeseV8Flags
 //   --counts FILE     what globalThis.simProfile() of the Worker returns, in a
 //                     build that has it
+//   --tree DIR        another copy of this repository, with its own shell/ and dist/
 //   --native          in Chromium itself, without the engine
 //   --json FILE       the results
 //   --profile FILE    a CPU profile of the Worker (.cpuprofile)
@@ -41,6 +42,7 @@ const { values: options, positionals } = parseArgs({
     suites: { type: 'string' },
     hash: { type: 'string', default: '' },
     dist: { type: 'string' },
+    tree: { type: 'string' },
     native: { type: 'boolean', default: false },
     json: { type: 'string' },
     profile: { type: 'string' },
@@ -114,7 +116,8 @@ const env = { ...process.env, HOST: '127.0.0.1', PORT: String(port),
               ALLOW_PRIVATE: '1' };
 delete env.NODE_USE_ENV_PROXY;
 // The relay serves what is beside it: another build gets a tree of its own.
-let root = ROOT;
+const given = options.tree ? path.resolve(options.tree) : ROOT;
+let root = given;
 if (options.dist || options['v8-flags']) {
   root = mkdtempSync(path.join(tmpdir(), 'speedometer-'));
   cpSync(path.join(ROOT, 'relay'), path.join(root, 'relay'), { recursive: true });
@@ -232,7 +235,7 @@ try {
   relay.kill();
   site.close();
   site.closeAllConnections();
-  if (root !== ROOT) rmSync(root, { recursive: true });
+  if (root !== given) rmSync(root, { recursive: true });
 }
 if (options.json) writeFileSync(options.json, JSON.stringify(values, null, 1));
 for (const [name, ms] of Object.entries(values.tests ?? {})

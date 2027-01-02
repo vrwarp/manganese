@@ -301,8 +301,13 @@ async function checkPage(browser, checker, origin, name) {
       if (!busy && committed && state.frames > committed.frames &&
           !inFlight.size && now - changed >= quiet &&
           now - committed.at >= quiet) {
-        result.stable = changed - started;
-        break;
+        // Nothing drawn yet is no picture to settle on: between the pieces of a
+        // long script the engine answers, however much there is still to do.
+        if ((await colorsOf(checker, shot)).length > 1) {
+          result.stable = changed - started;
+          break;
+        }
+        result.late = now - started;
       }
     }
     // A crash leaves whatever was last drawn.
@@ -336,7 +341,8 @@ async function checkPage(browser, checker, origin, name) {
 const seconds = (ms) => ms === null ? '-' : `${(ms / 1000).toFixed(1)} s`;
 const summary = (r) => `${r.problems.length ? `FAIL (${r.problems.join(', ')})`
     : 'ok'}  commit ${seconds(r.commit)}, settled ${seconds(r.stable)}, ` +
-    `engine ready ${seconds(r.ready)}, ${r.frames} frames`;
+    `engine ready ${seconds(r.ready)}, ${r.frames} frames` +
+    (r.late ? `, still blank after ${seconds(r.late)}` : '');
 const escaped = (text) => String(text).replace(/[&<>]/g,
     (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[c]);
 
