@@ -250,3 +250,15 @@ GPU: they compare builds, and say little about an iPad.
   is good; releasing memory 1.3 s, 0.2 of it a slow list of ours; pipes for small
   files 0.6 s; decryption about 1 s; growing buffers 0.4 s. Changes for all but the
   decryption are written and wait for the release's export.
+- 13:38 **Idea 15, wild: the network in a worker of its own.** Connections, decryption,
+  unpacking and the kept files leave the thread that runs pages; cookies stay with the
+  engine, which is asked at each hop. Only messages had to be written, and 14 checks
+  passed at once. The booth page: 16.2 s of work on the page's thread in 25 s, from
+  18.6. A page without encryption had its first text 0.3 s later in one comparison,
+  on a busy machine; to be measured again when it is quiet.
+- 13:44 With the other changes of idea 14 as well: **14.8 s, a fifth less than at first**.
+  Fonts that only look whole are now unpacked when they are shown. A first try
+  stopped the engine with a picture that came whole instead of through a pipe; seen
+  in the screenshot, and mended. The library and its slides appear as before.
+- 13:46 The release with documents while they arrive, videos that name their codecs,
+  and Google's results: 66 checks through, none failed.
