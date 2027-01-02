@@ -137,3 +137,40 @@ GPU: they compare builds, and say little about an iPad.
   stop only after 30 idle seconds, and the test ended before. Being measured again.
 - 11:48 Release with WebGL and Brotli: the optimizer has been running since 11:41, the
   checks follow.
+- 11:49 Measured again with a longer wait: workers do end by themselves, 30 s after
+  they have nothing to do. What stays is the page thread's: 42 MB of scripts of
+  tabs that are gone, their texts, and files kept by caches for five minutes.
+- 11:52 **Idea 9, tell the engine that memory is short: holds, by far.** Chromium's
+  caches all give back what they hold when a browser process says so, and here
+  nobody ever did. Four tabs (BBC, YouTube, Cloudflare, an empty page), three of
+  them closed: **378 MB in use before, 186 after, 170 after the second time, in 76
+  ms.** Scripts of closed tabs went from 45 to 1 MB. Next: when to do it.
+- 11:55 It rings by itself now: a second after a tab closes, and when more than 600 MB
+  are used and 128 more than after the last time. Six tabs, five closed: 350 MB in
+  use without it, 182 with it. The engine's whole memory was 815 and 796 MB: what
+  was once taken stays taken.
+- 11:57 For a page that stays open it does little. The booth page: 1,137 MB at its
+  highest, 1,233 without; settled 584 and 579 MB in use, no difference.
+- 12:02 Where the rest is, after closing the tabs: **PartitionAlloc, Chromium's
+  allocator for texts, holds 57 MB for 1.5 MB in use.** It takes memory in blocks of
+  2 MB and never gives one back, and giving back parts of them does nothing in
+  WebAssembly. Only 10 MB are blocks that are empty altogether, so returning those
+  is not enough. **Idea 10:** texts from malloc() directly, which shares with all
+  others what is free.
+- 12:06 **Idea 10, texts from malloc(): holds.** After closing the tabs 113 MB in use,
+  153 with PartitionAlloc, and 378 before tonight's changes. The booth page settles
+  at 474 MB (584), its highest is 1,095 (1,137; 1,233 before). Whether it is slower
+  is still to be measured.
+- 12:12 The same for arrays: the booth page had 55 blocks of 2 MB for them, while in
+  Chromium itself the page keeps no array at all once garbage is collected. From
+  malloc() now. **The booth page's highest goes from 1,233 to 920 MB**; the four tabs,
+  three closed: 98 MB in use, from 378 at first. Settled it still has 473 in use, 390
+  right after memory is released: about 80 MB are garbage that waits. So it is also to
+  be released when a page has been quiet for a while. Speed still to be measured.
+- 12:16 **Release checks with HTTP/2, the blob fix, WebGL, canvases by workers,
+  Brotli, and the optimized engine (143 MB instead of 230): all 188 pass**, and the
+  nine pages. The last group, 32 tests of tabs, is under way: 14 done, none failed.
+  Then it is published. Tonight's later memory changes (ideas 9 and 10) are not in
+  it: they come with the next release, with the fonts.
+- 12:21 Memory is also released once more when a page has settled for 30 seconds: what
+  waits then is mostly in workers that have nothing left to do. Not measured yet.
