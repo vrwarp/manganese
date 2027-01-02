@@ -654,6 +654,52 @@ const checks = {
     return app;
   },
 
+  // Where a screen's tiles are more than may be held, scrolling still goes on and
+  // ends, and the page still answers.
+  async tiles(name) {
+    const app = await App.open(name, {
+      '/': `<style>body { margin: 0 } div { width: 230px; height: 230px;
+          margin: 8px; display: inline-block; will-change: transform }</style>
+          <div style="display:block;width:1px;height:20000px;
+          position:absolute"></div><script>
+          // Pictures, every other one in a layer, which come in one by one.
+          (async () => { for (let i = 0; i < 300; ++i) {
+            const c = new OffscreenCanvas(700, 560); const x = c.getContext('2d');
+            for (let k = 0; k < 40; ++k) { x.fillStyle = 'hsl(' + (i * 40 + k * 9) + ' 80% 50%)'; x.fillRect(k * 16, k * 12, 300, 160); }
+            const m = new Image(); m.src = URL.createObjectURL(await c.convertToBlob({ type: 'image/jpeg' }));
+            m.style = 'width:300px;height:240px;margin:4px;border-radius:9px;will-change:' + (i % 2 ? 'transform' : 'auto'); document.body.append(m);
+          } setTimeout(() => console.log('T loaded'), 1500); })();
+          onkeydown = () => console.log('T at ' + Math.round(scrollY));
+          </script>${READY}`,
+    }, { hash: '&limits=64,64,64,24' + (options['no-threads'] ? '&compositor=1'
+             : '&compositor=1&compositor-thread=1'),
+         context: { hasTouch: true, deviceScaleFactor: 2 } });
+    const { page } = app;
+    const box = await page.locator('#page').boundingBox();
+    const client = await page.context().newCDPSession(page);
+    const touch = (type, y) => client.send('Input.dispatchTouchEvent', {
+      type, touchPoints: type === 'touchEnd' ? [] : [{ x: 300, y }] });
+    await app.click(300, 300);
+    await app.hears('loaded', 25000);
+    let before = 0;
+    for (let i = 0; i < 4; ++i) {
+      await touch('touchStart', box.y + 550);
+      for (let y = 530; y >= 150; y -= 20) {
+        await touch('touchMove', box.y + y);
+        await app.rest(10);
+      }
+      await touch('touchEnd');
+      let at;
+      await app.until(`scrolling by swipe ${i} from ${before}`, async () => {
+        await page.keyboard.press('a');
+        at = Number((await app.hears('at', 6000)).slice(3));
+        return at >= before + 150;
+      }, 6000);
+      before = at;
+    }
+    return app;
+  },
+
   // A tab behind another neither draws over it nor makes the GPU work.
   async behind(name) {
     const app = await App.open(name, {

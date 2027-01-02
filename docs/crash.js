@@ -9,6 +9,17 @@ const LINES = 15;  // Of the console, kept for the report.
 
 import { measureStack, shortenTrace } from './stack.js';
 
+// In megabytes, by what it is for.
+const describeHeld = (held) => 'Of that: ' + [
+  ['in use', held.malloc], ['scripts', held.scriptHeld],
+  ['scripts, outside', held.scriptOutside], ['pages', held.pageHeld],
+  ['texts and arrays', held.buffers],
+  ['decoded pictures', held.decoded + held.decoders],
+  ['files', held.pictureFiles + held.otherFiles], ['tiles', held.tiles],
+  ['uploaded pictures', held.uploaded],
+].map(([name, bytes]) => `${name} ${Math.round(bytes / 1048576)}`).join(', ') +
+    `. Documents: ${held.contexts}, left: ${held.detached}`;
+
 // Whether this page went away while it was in view and without a word, as when
 // the system closes it for its use of memory, or after the engine had stopped.
 const RUNNING = 'manganese:running';
@@ -40,12 +51,13 @@ export function createCrashReport({ view, about, reload }) {
     return element;
   }
 
-  function describe({ text, doing, memory, stack, threads }) {
+  function describe({ text, doing, memory, stack, threads, held }) {
     const { page, scale, size, version } = about();
     return [
       `manganese: ${version}. After ${Math.round((Date.now() - started) / 1000)} s`,
       `Page: ${page ?? 'none'}`,
       `Engine memory: ${memory ?? '?'} MB, ${threads ? '' : 'not '}shared. Doing: ${doing ?? '?'}`,
+      ...held ? [describeHeld(held)] : [],
       `View: ${size.width}x${size.height} at ${scale}`,
       `Stack: ${stack ?? '?'}. In the page: ${measureStack()}`,
       `Browser: ${navigator.userAgent}`, '', shortenTrace(text), '', 'Console:',
