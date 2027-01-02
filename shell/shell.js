@@ -24,6 +24,7 @@ import { createPopups } from './popups.js';
 import { addIcon } from './favicons.js';
 import { createTiming } from './timing.js';
 import { createMemory } from './memory.js';
+import { timed } from './page-work.js';
 import { ask, askFor } from './dialog.js';
 import { offerInstall } from './install.js';
 import { createFullscreen } from './fullscreen.js';
@@ -545,7 +546,8 @@ const handlers = {
     crashReport.show(data);
   },
 };
-const onMessage = ({ data }) => handlers[data.type]?.(data);
+const onMessage = ({ data }) => timed(data.type === 'media' ? `media ${data.op}`
+    : data.type, () => handlers[data.type]?.(data));
 worker.onmessage = onMessage;
 worker.onerror = (event) =>
     handlers.crash({ text: event.message || 'engine worker failed to load' });
@@ -1075,6 +1077,8 @@ worker.postMessage({
   // For tests: how many of the engine's calls may nest. See calls.js.
   stack: Number(parameters.get('stack')) || undefined,
   compositorPort: line?.port2,
+  // For finding good ones: GpuLimits in gpu_presenter.h, in megabytes.
+  limits: parameters.get('limits')?.split(',').map(Number),
   // For tests: 0 is what browsers that cannot share memory get.
   threads: parameters.get('threads') !== '0',
   touchScreen: touchScreen(), userAgent,

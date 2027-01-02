@@ -625,6 +625,7 @@ const commands = {
     if (site.userAgent) {
       withString(site.userAgent, (p) => engine._manganese_set_user_agent(p));
     }
+    if (site.limits) engine._manganese_set_graphics_limits(...site.limits);
     await engine._manganese_start(width, height, scale,
                                   site.compositor ? 1 : 0);
     // Before anything is loaded.

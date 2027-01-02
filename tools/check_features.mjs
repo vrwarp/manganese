@@ -1273,6 +1273,9 @@ const checks = {
         !/compositor's thread\nFrames: \d+/.test(await report.inputValue())) {
       throw new Error('nothing of the compositor in the report');
     }
+    if (!/The app's page/.test(await report.inputValue())) {
+      throw new Error('nothing of the page in the report');
+    }
     return app;
   },
   // A first visit to the published site: nothing starts until this is answered.

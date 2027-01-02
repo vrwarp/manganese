@@ -118,6 +118,14 @@ void manganese_timing_mark(const char* mark) {
   }
 }
 
+// What each kind of work of this thread has taken until now, in the order of
+// Work, as doubles.
+EMSCRIPTEN_KEEPALIVE const double* manganese_timing_times() {
+  manganese::Timing& timing = manganese::Get();
+  timing.Add();
+  return timing.all.data();
+}
+
 // Starts a report, or ends it and returns it as JSON.
 EMSCRIPTEN_KEEPALIVE const char* manganese_timing(int on) {
   static thread_local std::string* const json = new std::string;

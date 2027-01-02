@@ -79,7 +79,7 @@ class UploadedImages final : public graphite::ImageProvider {
     bytes_ += texture->textureSize();
     images_.emplace_front(key, texture);
     by_key_[key] = images_.begin();
-    while (bytes_ > kBudget && images_.size() > 1) {
+    while (bytes_ > GetGpuLimits().uploaded && images_.size() > 1) {
       bytes_ -= images_.back().second->textureSize();
       by_key_.erase(images_.back().first);
       images_.pop_back();
@@ -89,7 +89,6 @@ class UploadedImages final : public graphite::ImageProvider {
   }
 
  private:
-  static constexpr size_t kBudget = 128 * 1024 * 1024;
   using Entry = std::pair<uint64_t, sk_sp<SkImage>>;
   std::list<Entry> images_;
   std::unordered_map<uint64_t, std::list<Entry>::iterator> by_key_;
@@ -150,6 +149,11 @@ std::unique_ptr<VideoTexture> VideoTexture::Create(int width, int height) {
                                                 std::move(image));
 }
 
+GpuLimits& GetGpuLimits() {
+  static GpuLimits limits;
+  return limits;
+}
+
 GpuMemory& GetGpuMemory() {
   static GpuMemory memory;
   return memory;
@@ -170,14 +174,14 @@ bool InitializeGpu() {
   // No fTick: waiting for the GPU would mean returning to the event loop, so
   // the context is a non-yielding one and never waits.
   graphite::ContextOptions options;
-  options.fGpuBudgetInBytes = 128 * 1024 * 1024;
+  options.fGpuBudgetInBytes = GetGpuLimits().context;
   gpu->context = graphite::ContextFactory::MakeDawn(backend, options);
   if (!gpu->context) {
     return false;
   }
   graphite::RecorderOptions recorder_options;
   recorder_options.fImageProvider = sk_make_sp<UploadedImages>();
-  recorder_options.fGpuBudgetInBytes = 128 * 1024 * 1024;
+  recorder_options.fGpuBudgetInBytes = GetGpuLimits().recorder;
   recorder_options.fRequireOrderedRecordings = true;
   gpu->recorder = gpu->context->makeRecorder(recorder_options);
   if (!gpu->recorder) {

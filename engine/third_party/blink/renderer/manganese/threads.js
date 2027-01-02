@@ -49,6 +49,10 @@ if (ENVIRONMENT_IS_PTHREAD && typeof WebAssembly.Suspending === 'function' &&
                                        ready: _manganese_gpu_ready,
                                        timing: (on) => UTF8ToString(
                                            _manganese_timing(on)),
+                                       times: () => new Float64Array(
+                                           wasmMemory.buffer,
+                                           _manganese_timing_times() >>> 0, 12)
+                                           .slice(),
                                        input: _manganese_compositor_input,
                                        malloc: _malloc, free: _free,
                                        get buffer() { return wasmMemory.buffer; } }));

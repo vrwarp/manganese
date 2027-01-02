@@ -533,7 +533,8 @@ cc::LayerTreeSettings CompositorSettings(const gfx::Size& size, float scale) {
   // for computers: gigabytes, on an iPad that ends a page for less.
   const size_t screen = size.Area64() * 4;
   settings.memory_policy.bytes_limit_when_visible =
-      std::clamp<size_t>(6 * screen, 64 * 1024 * 1024, 256 * 1024 * 1024);
+      std::min<size_t>(std::max<size_t>(6 * screen, 64 * 1024 * 1024),
+                       GetGpuLimits().tiles);
   return settings;
 }
 

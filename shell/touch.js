@@ -50,8 +50,9 @@ export function createTouch({ canvas, getScale, send, tap, ended }) {
             pen ? e.width : size(e.width), pen ? e.height : size(e.height),
             e.timeStamp];
   }
-  const post = (kind, samples) =>
-      send('touch', { kind, samples, scale: getScale() });
+  // `late`: how long it took to get here, for the timing report.
+  const post = (kind, samples) => send('touch', {
+    kind, samples, scale: getScale(), late: performance.now() - samples.at(-1)[10] });
 
   canvas.addEventListener('pointerdown', (e) => {
     if (!isTouch(e)) return;

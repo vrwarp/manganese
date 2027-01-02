@@ -31,6 +31,16 @@ SkCanvas* BeginGpuFrame(int width, int height);
 // False if it could not be drawn. What surfaces were to get is lost then as well.
 bool EndGpuFrame();
 
+// How much GPU memory may be held for use again, in bytes. Set before
+// InitializeGpu(), if at all.
+struct GpuLimits {
+  std::atomic<size_t> context = 128 * 1024 * 1024;   // Graphite's two caches.
+  std::atomic<size_t> recorder = 128 * 1024 * 1024;
+  std::atomic<size_t> uploaded = 128 * 1024 * 1024;  // Pictures.
+  std::atomic<size_t> tiles = 256 * 1024 * 1024;     // At most, of a tab.
+};
+GpuLimits& GetGpuLimits();
+
 // What is known here to hold GPU memory, in bytes, for the memory report. Any
 // thread may read it.
 struct GpuMemory {
