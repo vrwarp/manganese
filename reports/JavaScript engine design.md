@@ -350,6 +350,10 @@ far more than in Speedometer: all of their time is in simulated code.
 | Binaryen's optimizer on the finished engine (`tools/optimize.sh`) | 1.87 against 1.80 |
 | A comparison and the branch behind it in one step of the simulator | 1.77 against 1.78: dropped |
 
+The optimizer, TurboFan off and locals filled with zeros come to **2% together**, four
+runs each against the engine that was live on 2027-01-02: 1.83 against 1.79. That is
+less than each of them seemed to give alone, and about what the runs differ by.
+
 Outside the simulator and the translated functions no function has more than 1% of
 the time. Style and layout have some 7%, Maglev 5%, garbage collection 4%.
 
