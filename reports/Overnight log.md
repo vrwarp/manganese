@@ -262,3 +262,24 @@ GPU: they compare builds, and say little about an iPad.
   in the screenshot, and mended. The library and its slides appear as before.
 - 13:46 The release with documents while they arrive, videos that name their codecs,
   and Google's results: 66 checks through, none failed.
+- 13:53 **Round 5. Pages are told of their first paint and of taps now** (paint,
+  largest-contentful-paint, event timing): without the compositor nobody ever
+  answered, and what asked waited for ever.
+- 14:02 While a page loads and paints nothing for a while, the engine took itself for
+  idle and collected garbage, 13 times in 6 s on the booth page. Now only when there
+  is something new to collect. **From the PIN to the first slide of the library: 20.6
+  s, from 24.5**, three runs each by turns, with the network thread and all of idea
+  14. With all but this last change: 23.5 (one run).
+- 14:03 **Chromium itself, on this machine, needs 20.2 s to that first slide** (one run), so
+  what is left there is the app's own waiting. Its list is there after 3.2 s, ours
+  after 5.6.
+- 14:02 Release checks: all 200 pass.
+- A test of ours that "lost its browser" now and then was only its own time limit.
+- 14:07 **Idea 16, PDFs: holds.** One was shown as gibberish. Now it lies over its tab,
+  by Mozilla's pdf.js (Apache 2.0), which runs in the host page at full speed: pages
+  drawn as they are needed, text that can be selected, links, zoom by buttons or a
+  pinch, Save, and Back and Forward as for any page. One inside another page gets a
+  link to a tab of its own. 5 MB, fetched with the first PDF. Two new checks.
+- 14:09 The network thread again, with encryption: 400 small files over HTTP/2 in 413
+  to 433 ms, 430 to 436 without it; 3 MB in 0.14 s, 0.12 without. So it costs nothing
+  to speak of, and the page's thread is free meanwhile.

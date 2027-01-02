@@ -89,8 +89,20 @@ base::TimeTicks g_released;
 bool g_released_settled = false;  // Since memory last grew by much.
 size_t g_in_use_after = 0;
 
-size_t MemoryInUse() {
-  return static_cast<size_t>(static_cast<uint32_t>(mallinfo().uordblks));
+// Walks through all of malloc's memory, which takes longer the more there is. So
+// `old` says how old an answer may be, and looking takes 1% of the time at most.
+size_t MemoryInUse(base::TimeDelta old = base::TimeDelta()) {
+  static base::TimeTicks looked;
+  static base::TimeDelta took;
+  static size_t in_use = 0;
+  const base::TimeTicks now = base::TimeTicks::Now();
+  if (looked.is_null() || now - looked > std::max(old, 100 * took) ||
+      old.is_zero()) {
+    in_use = static_cast<size_t>(static_cast<uint32_t>(mallinfo().uordblks));
+    looked = now;
+    took = base::TimeTicks::Now() - now;
+  }
+  return in_use;
 }
 
 Consumers& GetConsumers() {
@@ -121,7 +133,7 @@ bool ShouldReleaseMemory() {
   // has to happen well before.
   constexpr size_t kLeast = 600 * 1024 * 1024;
   constexpr size_t kLeastMore = 128 * 1024 * 1024;
-  const size_t in_use = MemoryInUse();
+  const size_t in_use = MemoryInUse(base::Seconds(2));
   if (in_use > std::max(kLeast, g_in_use_after + kLeastMore)) {
     g_released_settled = false;
     return true;
@@ -146,7 +158,7 @@ std::optional<base::TimeDelta> WhenToPutTabsAway() {
   next = now + base::Seconds(20);
   // Of 2 GB. Loading a page takes some hundred more than it keeps.
   constexpr size_t kMegabyte = 1024 * 1024;
-  const size_t in_use = MemoryInUse();
+  const size_t in_use = MemoryInUse(base::Seconds(20));
   return in_use > 1000 * kMegabyte  ? std::optional(base::Seconds(20))
          : in_use > 700 * kMegabyte ? std::optional(base::Minutes(3))
          : in_use > 400 * kMegabyte ? std::optional(base::Minutes(20))
@@ -156,7 +168,8 @@ std::optional<base::TimeDelta> WhenToPutTabsAway() {
 bool ShouldReleaseMemoryWhenIdle() {
   constexpr size_t kLeast = 200 * 1024 * 1024;
   constexpr size_t kLeastMore = 32 * 1024 * 1024;
-  return MemoryInUse() > std::max(kLeast, g_in_use_after + kLeastMore);
+  return MemoryInUse(base::Seconds(2)) >
+         std::max(kLeast, g_in_use_after + kLeastMore);
 }
 
 void ReleaseMemory() {

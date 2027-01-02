@@ -592,6 +592,12 @@ class FrameClientImpl final : public FrameClient {
   void OnDocument(std::unique_ptr<blink::WebNavigationParams> params,
                   NavigationSource source,
                   HostResponse host) {
+    std::unique_ptr<ArrivingBody> rest;
+    base::TimeTicks started;
+    if (fetch_) {
+      rest = fetch_->TakeRest();
+      started = fetch_->started();
+    }
     fetch_.reset();
     if (!frame_) {
       return;
@@ -627,7 +633,7 @@ class FrameClientImpl final : public FrameClient {
       CommitBlocked(std::move(params), source);
       return;
     }
-    const blink::WebURLResponse response = ToWebURLResponse(host);
+    blink::WebURLResponse response = ToWebURLResponse(host);
     params->url = blink::WebURL(final_url);
     // What a redirect, or a reload, made of the request.
     params->referrer = blink::WebString::FromUtf8(
@@ -636,22 +642,30 @@ class FrameClientImpl final : public FrameClient {
     if (host.method != "POST") {
       params->http_body.Reset();
     }
-    blink::WebString mime_type = response.MimeType();
-    blink::WebNavigationParams::FillStaticResponse(
-        params.get(), mime_type, blink::WebString::FromUtf8("UTF-8"),
-        base::as_chars(base::span(host.body)));
+    if (rest) {
+      response.SetExpectedContentLength(-1);
+      params->body_loader = std::move(rest);
+    } else {
+      blink::WebNavigationParams::FillStaticResponse(
+          params.get(), response.MimeType(), blink::WebString::FromUtf8("UTF-8"),
+          base::as_chars(base::span(host.body)));
+    }
     params->response = response;
-    Commit(std::move(params), source, &host);
+    Commit(std::move(params), source, &host, /*blocked=*/false, started);
   }
 
   void Commit(std::unique_ptr<blink::WebNavigationParams> params,
               const NavigationSource& source,
               const HostResponse* response,
-              bool blocked = false) {
+              bool blocked = false,
+              base::TimeTicks started = base::TimeTicks()) {
     const blink::KURL url = params->url;
     PrepareCommit(frame_, source, response, blocked, params.get());
-    params->navigation_timings.navigation_start = base::TimeTicks::Now();
-    params->navigation_timings.fetch_start = base::TimeTicks::Now();
+    if (started.is_null()) {
+      started = base::TimeTicks::Now();
+    }
+    params->navigation_timings.navigation_start = started;
+    params->navigation_timings.fetch_start = started;
     committing_source_ = source;
     from_host_ = false;
     // The document's scripts run during this, and may remove the frame.
