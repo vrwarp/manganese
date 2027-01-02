@@ -39,8 +39,14 @@ for f in "$H2"/lib/*.c; do
 done | EMCC=${EMXX%em++}emcc T=$T H2=$H2 xargs -P "$(nproc)" -I{} bash -c '
   "$EMCC" -O3 -flto -DNGHTTP2_STATICLIB -DHAVE_ARPA_INET_H -DHAVE_NETINET_IN_H \
     -I"$H2/lib/includes" -c "$1" -o "$T/h2_$(basename "$1").o"' _ {}
-"$EMXX" "${FLAGS[@]}" -DNGHTTP2_STATICLIB -I"$H2/lib/includes" \
-  "$REPO/tls/tls.cc" "$REPO/tls/http2.cc" "$T"/*.o -o "$OUT/tls.mjs" \
+# Brotli's decoder (MIT), which is in Chromium's tree.
+BROTLI=$SRC/third_party/brotli
+for f in "$BROTLI"/common/*.c "$BROTLI"/dec/*.c; do
+  "${EMXX%em++}emcc" -O3 -flto -I"$BROTLI/include" -c "$f" \
+    -o "$T/brotli_$(basename "$(dirname "$f")")_$(basename "$f").o" &
+done; wait
+"$EMXX" "${FLAGS[@]}" -DNGHTTP2_STATICLIB -I"$BROTLI/include" -I"$H2/lib/includes" \
+  "$REPO/tls/tls.cc" "$REPO/tls/http2.cc" "$REPO/tls/brotli.cc" "$T"/*.o -o "$OUT/tls.mjs" \
   -sMODULARIZE -sEXPORT_ES6 -sENVIRONMENT=web,worker,node -sFILESYSTEM=0 \
   -sALLOW_MEMORY_GROWTH -sMALLOC=emmalloc \
   -sEXPORTED_FUNCTIONS=_malloc,_free \
