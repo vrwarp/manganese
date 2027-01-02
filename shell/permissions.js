@@ -8,9 +8,12 @@
 // which asks (site_permissions.h).
 
 import { askFor } from './dialog.js';
+import { askHost, hostPermission } from './notifications.js';
 
-export const NAMES = { popups: 'Pop-ups', location: 'Location' };
-const WANTS = { location: 'know where you are' };
+export const NAMES = { popups: 'Pop-ups', location: 'Location',
+                       notifications: 'Notifications' };
+const WANTS = { location: 'know where you are',
+                notifications: 'send you notifications' };
 
 const KEY = 'manganese:permissions';
 
@@ -24,6 +27,11 @@ export function createPermissions(send) {
       return {};
     }
   }
+  // A site is allowed no more than this browser lets the app itself do. Until
+  // that has been asked, the site asks again, as it takes a tap to ask.
+  const limited = (name, value) =>
+      name !== 'notifications' || value !== 'allow' ? value
+      : { granted: 'allow', denied: 'block' }[hostPermission()];
   const tell = (origin, name, value) =>
       send('permission', { origin, name,
                            answer: { allow: 1, block: -1 }[value] ?? 0 });
@@ -43,20 +51,25 @@ export function createPermissions(send) {
       } catch (error) {
         console.warn(`The permission was not saved: ${error.message}`);
       }
-      tell(origin, name, value);
+      tell(origin, name, limited(name, value));
     },
     // All of them, to an engine that has just started.
     sync() {
       for (const [origin, site] of Object.entries(load())) {
         for (const [name, value] of Object.entries(site)) {
-          tell(origin, name, value);
+          tell(origin, name, limited(name, value));
         }
       }
     },
     // The engine has no answer for a site, and a page of it asks. Closing the
     // question is an answer for this time only.
     async ask({ id, origin, name }) {
-      let value = self.get(origin, name);
+      let value = limited(name, self.get(origin, name));
+      if (name === 'notifications' && hostPermission() === 'denied') {
+        // Nothing the user says to the site would help. Not remembered, as they
+        // may allow the app later.
+        tell(origin, name, value = 'block');
+      }
       if (!value) {
         const { ok, answer } = await askFor({
           title: `${URL.parse(origin)?.host || origin} wants to ${WANTS[name]}`,
@@ -64,7 +77,9 @@ export function createPermissions(send) {
           ok: 'Allow', other: 'Don’t allow', cancel: 'Not now',
         });
         value = ok ? 'allow' : answer === 'other' ? 'block' : undefined;
+        if (ok && name === 'notifications') await askHost();
         if (value) self.set(origin, name, value);
+        value = limited(name, value);
       }
       send('permissionAnswer', { id, allowed: value === 'allow' });
     },
