@@ -6920,7 +6920,7 @@ var UTF8ToString_cache = {};
    */ var UTF8ToString = (ptr, maxBytesToRead, ignoreNul) => {
   // Only cache full string reads (when maxBytesToRead is omitted).
   // We use `== null` here since its shorter than `=== undefined`
-  var useCache = maxBytesToRead == null && ptr >= 1024 && ptr < 21652064;
+  var useCache = maxBytesToRead == null && ptr >= 1024 && ptr < 21649184;
   if (useCache) {
     var rtn = UTF8ToString_cache[ptr];
     if (rtn != null) {
