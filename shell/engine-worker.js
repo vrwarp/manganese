@@ -101,6 +101,8 @@ async function placeRest({ exports }, memory, pieces, data) {
         if (numbers.getUint16(at + i * 2, true) !== 0xffff) all[missing + i] = 1;
       }
       all.set(parts.subarray(at, at + size), piece);
+      new DataView(memory.buffer).setUint32(exports.manganese_pieces(3) >>> 0,
+                                            size / 2, true);
     }
     at += size;
   }
@@ -110,6 +112,7 @@ async function placeRest({ exports }, memory, pieces, data) {
   all.set(packed, address);
   new DataView(memory.buffer).setUint32(exports.manganese_pieces(0) >>> 0, address,
                                         true);
+  exports.manganese_look();
 }
 
 const laterFonts = new Map();  // Where they are, by number.
@@ -809,6 +812,19 @@ const commands = {
     engine._manganese_place_tab(id, width, height, scale);
   },
   closeTab({ id }) { engine._manganese_close_tab(id); },
+  async saveTab({ id }) {
+    const history = engine.UTF8ToString(
+        await engine._manganese_save_tab(id) >>> 0);
+    postMessage({ type: 'saved', tab: id, history });
+  },
+  // Goes to `url`, with `history` around it if that is of use.
+  async restoreTab({ id, url, history }) {
+    if (!history || !await withString(history, (p) =>
+        engine._manganese_restore_tab(id, p))) {
+      commands.navigate({ url });
+    }
+    schedule(0);
+  },
   // Those of `tabs`, the one that was seen longest ago first, that were not for
   // `after` seconds, and more if memory gets short.
   async sleepTabs({ tabs, after }) {

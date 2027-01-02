@@ -120,3 +120,22 @@ shrinks. Storage does not count.
 - As agreed: a tab in the background for 10 minutes gives up its page and keeps its history; sooner, the oldest first, with more than 800 MB in use; the three seen last stay while there is room. Not with sound, something typed, a live connection, allowed notifications, or another tab that it opened or that opened it. Chrome's Memory Saver was the model (`discard_eligibility_policy.cc`).
 - Works in a first check: of two old tabs the one that was typed into stays, the other sleeps, and comes back where it was scrolled to, with its history. What it saves is still to be measured.
 
+### 13. A function table that fills as it is used (4:40)
+
+- Expected: of the 52,678 places that are filled in every thread, few are ever used there.
+- Measured in JavaScriptCore, where a place is only filled, by one instruction (`table.init` of one element), when it is first called: **239 MB with three threads and not 284**, 17 for a further one (a web worker) and not 32. To it comes some 300 bytes for each function a thread calls that way. The engine's side is written but not tried.
+
+### 14. Another session had the same goal (4:30)
+
+- It found that Chromium's caches are never told that memory is short, that PartitionAlloc keeps 2 MB blocks for little in them, and the same leak of Blobs. We divided what is left: it does those, I do the program's size, the pages' pool, sleeping tabs and fonts. Its WebGL, HTTP/2 and Brotli are merged here.
+
+### 15. Functions grouped by which sites use them (4:54)
+
+- Recorded on 16 real sites with the optimized engine: each uses 16,000 to 30,000 functions, 45,176 in all; 9,600 are used by all of the first seven.
+- Measured in JavaScriptCore, one thread, for what Hacker News and YouTube load (about 58 MB of it is the test's own): all 45,176 in the main part 261 MB; only those of 40% of the sites, the others in pieces of 128 KB, 246; of 32 KB, 236; of 16 KB, 236. **Those of a quarter of the sites and 32 KB: 237, with 9 and 52 pieces to load, 37 and 101 ms in all.** That one is taken. So 25 MB, which is less than expected: what a site adds is spread over many pieces.
+
+### 16. Tabs that outlive the app (5:15)
+
+- Each tab's history is kept in the browser's storage, as Blink writes it (`PageState`), when it changed and when the tab is left: what was typed and how far each page was scrolled is in it. After a reload a tab is where it was, and going back works. There is a check (`restart`).
+- The self-filling function table (13) and the grouped pieces (15) now work in the engine, with and without threads.
+

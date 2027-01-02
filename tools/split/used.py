@@ -19,7 +19,7 @@ import sys
 import zlib
 
 USED = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'used.bin')
-SHARE = 0.4
+SHARE = 0.25
 
 
 def number(data, at):

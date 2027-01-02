@@ -387,6 +387,43 @@ const checks = {
     return app;
   },
 
+  // After the app itself had to start again, a tab is where it was, with what was
+  // typed and the pages before it.
+  async restart(name) {
+    const page = (title) => `<title>${title}</title><body style="margin:0;height:5000px">
+        <input id=i ${BUTTON}>${READY}<script>
+        onpageshow = () => setTimeout(() => console.log('T at ' + Math.round(scrollY) +
+            ' of ' + history.length + ' has ' + i.value), 500);
+        onkeydown = ({ key, target }) => {
+          if (key === 's' && target !== i) scrollTo(0, 900);
+        };</script>`;
+    const app = await App.open(name, { '/': '<title>start</title>' + READY,
+      '/one': page('one'), '/two': page('two'), '/three': page('three') });
+    const tab = app.page;
+    const go = async (path) => {
+      await tab.fill('#address', app.url(path));
+      await tab.press('#address', 'Enter');
+      await app.hears('at ');
+    };
+    await go('/one');
+    await go('/two');
+    await app.click(50, 30);
+    await tab.keyboard.type('mine');
+    await app.click(500, 300);
+    await tab.keyboard.press('s');
+    await app.rest(600);
+    await tab.locator('.new-tab:visible').first().click();
+    await go('/three');
+    await app.rest(2600);  // Kept two seconds after it came.
+    await tab.evaluate(() => { location.hash = ''; location.reload(); });
+    await app.hears('at ', 40000);
+    await tab.locator('.tab .select').first().click();
+    equal(await app.hears('at '), 'at 900 of 3 has mine', 'where it was');
+    await tab.click('#back');
+    equal(await app.hears('at '), 'at 0 of 3 has ', 'the page before');
+    return app;
+  },
+
   // Going back finds the page's form as it was left, after a collection.
   async back(name) {
     const app = await App.open(name, {

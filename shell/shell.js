@@ -15,6 +15,7 @@ import { appleHost, createClipboard } from './clipboard.js';
 import { createMenu } from './menu.js';
 import * as media from './media.js';
 import { createSleep } from './sleep.js';
+import { createTabStore } from './tab-store.js';
 import { createTabs } from './tabs.js';
 import { createPermissions } from './permissions.js';
 import { createPopupNotice } from './popup-notice.js';
@@ -167,7 +168,10 @@ function step(by) {
 }
 
 // Brings the engine, and what belongs to the page in view, to `tab`.
+let lastShown = null;
 function showTab(tab) {
+  if (lastShown !== tab) keepTab(lastShown);
+  lastShown = tab;
   popups.show(tab, tabs.all);
   menu.close();
   fullscreen.leave();
@@ -197,7 +201,13 @@ function showTab(tab) {
     if (tab.pending && !tab.sent && !tab.home) {
       status('Loading…');
       tab.sent = true;
-      send('navigate', { url: tab.pending });
+      const url = tab.pending;
+      // As it was the last time, if that is known.
+      tabStore.get(tab.key).then((history) => {
+        // The user may be elsewhere by now. It is loaded when it is shown again.
+        if (tab === tabs.active) send('restoreTab', { id: tab.id, url, history });
+        else tab.sent = false;
+      });
     }
   }
   showToolbar();
@@ -337,6 +347,13 @@ const tabs = createTabs({
   onClose: (tab) => send('closeTab', { id: tab.id }),
   onRemove: () => popups.show(tabs.active, tabs.all),
 });
+// Each tab's history is kept after it changed, and as its page is left.
+const tabStore = createTabStore();
+const keepTab = (tab) => {
+  if (ready && tab?.live && !tab.asleep && !tab.popup) send('saveTab', { id: tab.id });
+};
+setInterval(() => { if (!document.hidden) keepTab(tabs.active); }, 20000);
+document.addEventListener('visibilitychange', () => keepTab(tabs.active));
 const SLEEP = 'manganese:sleep';
 const sleep = createSleep({
   tabs, send, isOn: () => ready && localStorage.getItem(SLEEP) !== 'off',
@@ -442,6 +459,7 @@ const handlers = {
     }
     if (tab === tabs.active) showToolbar();
     tabs.changed();
+    setTimeout(() => keepTab(tab), 2000);
   },
   history(data) {
     const tab = tabOf(data);
@@ -568,6 +586,10 @@ const handlers = {
   },
   keyboard: keyboard.change,
   chooseFiles: chooser.choose,
+  saved(data) {
+    const tab = tabOf(data);
+    if (tab && data.history) tabStore.set(tab.key, data.history);
+  },
   slept(data) {
     const tab = tabOf(data);
     if (!tab) return;
@@ -646,6 +668,7 @@ const settings = createSettings({
     localStorage.setItem(COMPOSITOR_THREAD, on ? 'on' : 'off');
   },
   clearCookies() {
+    tabStore.clear();
     if (ready) send('clearCookies');
     return ready;
   },
@@ -1104,6 +1127,9 @@ resized.observe($('pane'));
 resized.observe(popupScreen);
 
 tabs.start(parameters.get('url'), watchForBadEnd());
+if (parameters.get('window') !== 'another') {
+  tabStore.keep(new Set(tabs.all.map((tab) => tab.key)));
+}
 
 const siteStorage = Object.fromEntries(Object.entries(localStorage)
     .filter(([key]) => key.startsWith(STORAGE))

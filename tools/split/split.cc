@@ -6,22 +6,27 @@
 //
 // A browser keeps several times as much for a module as its file has, for every
 // function, and most of ours never run. OUT has those that nearly everything needs:
-// for which USED, 32 bits for each (used.py), has 0. The others are in PIECES, modules of about BYTES of
-// code each, whose functions are called by way of the table. The host puts them
-// there when it is told to load a piece (manganese_load_piece()), and until then
-// their places are empty: even a stub costs much in each of them. So whoever
-// calls sees to it first. Where it is known what is called, that is a check of
-// whether the piece was loaded; where a pointer is called or asked about, a look at a table in
-// memory of what is missing (the engine's pieces.cc). JavaScript is never on the
-// stack while one of these functions runs, as it could not be suspended then.
+// for which USED, 32 bits for each (used.py), has 0. The others are in PIECES,
+// modules of about BYTES of code each, whose functions are called by way of the
+// table. The host puts them there when it is told to load a piece
+// (manganese_load_piece()), and until then their places are empty: even a stub
+// costs much in each of them. So whoever calls sees to it first. Where it is known
+// what is called, that is a check of whether the piece was loaded; where a pointer
+// is called or asked about, a look at a table in memory of what is missing (the
+// engine's pieces.cc). As a browser has a function table for each thread, and takes
+// some 300 bytes for each place that is filled, the functions of OUT are not in
+// theirs either until one is called by way of it. JavaScript is never on the stack while one of these
+// functions runs, as it could not be suspended then.
 //
 // A browser also keeps the module's data, which is in memory soon after. So most
 // of that is in DATA, for the host to place before it starts the engine.
 //
 // PIECES: how many, as 32 bits, then where each ends, then the modules. DATA: for
 // each part where it goes and its size, as 32 bits, and then what it is; last,
-// for 0 as where, for each pointer to a function the piece, as 16 bits, or 0xffff. MAP says
-// for each function of OUT which one of IN it was; in a piece they have names.
+// for 0 as where, for each place of the table the piece, as 16 bits, or 0xfffe for
+// a function of OUT, or 0xffff for what is always there.
+// MAP says for each function of OUT which one of IN it was; in a piece they have
+// names.
 
 #include <algorithm>
 #include <map>
@@ -32,13 +37,20 @@
 namespace {
 
 constexpr char kLoad[] = "manganese_load_piece";
+// Imports that the engine calls and which are made here.
+constexpr char kFill[] = "manganese_fill_place";
+constexpr char kLookAt[] = "manganese_look_at";
 constexpr char kTable[] = "__indirect_function_table";
 
 Module m;
 uint32_t load = ~0u;             // The import.
 uint32_t load_index;             // In OUT.
 uint32_t find = ~0u;             // manganese_find_function().
-uint32_t missing;                // Where the engine looks.
+uint32_t missing;                // Where the engine looks at first.
+uint32_t fill = ~0u;             // The imports of these names.
+uint32_t look_at = ~0u;
+uint32_t look_global;            // Where a thread looks: its own table.
+constexpr uint32_t kPlaces = 1 << 19;  // As in pieces.cc.
 std::vector<uint8_t> hot;        // By function.
 std::vector<int> piece_of;       // By function; -1 for those that stay.
 std::vector<uint32_t> new_index; // In OUT, by function.
@@ -77,7 +89,7 @@ uint32_t TypeFor(const Bytes& parameters, const Bytes& results) {
   Fail("no type for a helper");
 }
 
-enum { kGetGlobal, kSetGlobal, kForward, kNeedPiece };
+enum { kGetGlobal, kSetGlobal, kForward, kNeedPiece, kFillPlace };
 
 // The helper's number. A variable the modules shared would be slower for OUT too,
 // which uses the stack's pointer everywhere; and what is imported may suspend,
@@ -95,6 +107,12 @@ uint32_t HelperFor(int kind, uint32_t index) {
       }
       one.body.push_back(0x10);
       PutU(one.body, index);
+    } else if (kind == kFillPlace) {
+      // From the first segment, which has the whole table.
+      one.type = TypeFor({0x7f}, {});
+      one.body.insert(one.body.end(), {0x20, 0, 0x20, 0, 0x41});
+      PutS(one.body, m.table_offset);
+      one.body.insert(one.body.end(), {0x6b, 0x41, 1, 0xfc, 12, 0, 0});
     } else if (kind == kNeedPiece) {
       // A variable of its own says if that was done.
       const uint32_t done = m.globals.size();
@@ -164,13 +182,13 @@ bool CallsPointers(uint32_t function) {
 }
 
 // Before a call of a pointer. The caller adds how to call find_function with what
-// is on the stack.
-void PutLook(Bytes& out, uint32_t local, const Bytes& find) {
+// is on the stack. `global` says where to look.
+void PutLook(Bytes& out, uint32_t local, uint32_t global, const Bytes& find) {
   out.push_back(0x22);
   PutU(out, local);
-  out.insert(out.end(), {0x2d, 0});
-  PutU(out, missing);
-  out.insert(out.end(), {0x04, 0x40, 0x20});
+  out.push_back(0x23);
+  PutU(out, global);
+  out.insert(out.end(), {0x6a, 0x2d, 0, 0, 0x04, 0x40, 0x20});
   PutU(out, local);
   Put(out, find);
   out.insert(out.end(), {0x0b, 0x20});
@@ -292,7 +310,7 @@ Bytes PieceOf(const std::vector<uint32_t>& functions) {
                  immediate == Immediate::kTable) {
         Bytes call;
         PutIndirect(call, false, type(m.functions[find]), SlotOf(find));
-        PutLook(body, local, call);
+        PutLook(body, local, 0, call);
         if (immediate == Immediate::kTable) {
           Put(body, start, after);
           return;
@@ -319,6 +337,14 @@ Bytes PieceOf(const std::vector<uint32_t>& functions) {
           if (piece_of[callee] >= 0) {
             const Helper& need = helpers[HelperFor(kNeedPiece, piece_of[callee])];
             PutIndirect(body, false, type(need.type), need.slot);
+          } else if (callee >= m.imported_functions && callee != find) {
+            body.push_back(0x41);
+            PutS(body, SlotOf(callee));
+            body.insert(body.end(),
+                        {0x23, 0, 0x6a, 0x2d, 0, 0, 0x04, 0x40, 0x41});
+            PutS(body, SlotOf(callee));
+            PutIndirect(body, false, type(m.functions[find]), SlotOf(find));
+            body.push_back(0x0b);
           }
           PutIndirect(body, op == 0x12, type(m.functions[callee]),
                       callee < m.imported_functions
@@ -345,7 +371,7 @@ Bytes PieceOf(const std::vector<uint32_t>& functions) {
 
   // The memory comes first, which pieces.js relies on.
   section.clear();
-  PutU(section, 2);
+  PutU(section, 3);
   for (const Import& one : m.imports) {
     if (one.kind == 2) {
       PutName(section, "e");
@@ -358,6 +384,9 @@ Bytes PieceOf(const std::vector<uint32_t>& functions) {
   PutName(section, "t");
   section.insert(section.end(), {1, 0x70, 0});
   PutU(section, 1);  // At least; how many there are is not known yet.
+  PutName(section, "e");
+  PutName(section, "l");
+  section.insert(section.end(), {3, 0x7f, 0});
   PutSection(out, 2, section);
   PutSection(out, 3, declared);
 
@@ -405,7 +434,7 @@ int main(int argc, char** argv) {
     Fail("IN USED OUT PIECES DATA MAP [BYTES]");
   }
   m.Read(argv[1]);
-  const size_t limit = argc > 7 ? atoi(argv[7]) : 128 * 1024;
+  const size_t limit = argc > 7 ? atoi(argv[7]) : 32 * 1024;
   const uint32_t all = m.functions.size();
   const uint32_t imported = m.imported_functions;
   std::vector<uint32_t> order(all, ~0u);
@@ -422,6 +451,10 @@ int main(int argc, char** argv) {
       hot[n] = 1;
       if (m.imports[i].name == kLoad) {
         load = n;
+      } else if (m.imports[i].name == kFill) {
+        fill = n;
+      } else if (m.imports[i].name == kLookAt) {
+        look_at = n;
       }
       ++n;
     }
@@ -501,9 +534,14 @@ int main(int argc, char** argv) {
     pointers[table[i]].push_back(m.table_offset + i);
   }
 
-  if (find == ~0u || !missing) {
+  if (find == ~0u || !missing || fill == ~0u || look_at == ~0u) {
     Fail("the engine cannot look for functions");
   }
+  look_global = m.globals.size();
+  Global look{0x7f, 1, {0x41}};
+  PutS(look.init, int32_t(missing));
+  look.init.push_back(0x0b);
+  m.globals.push_back(look);
 
   // USED also says which are needed together: those with the same number, and then
   // those with the next. Neighbors among them come from the same source.
@@ -557,7 +595,7 @@ int main(int argc, char** argv) {
         done = start;
         Bytes call = {0x10};
         PutU(call, new_index[find]);
-        PutLook(body, local, call);
+        PutLook(body, local, look_global, call);
         return;
       }
       if (immediate != Immediate::kFunction) {
@@ -567,7 +605,12 @@ int main(int argc, char** argv) {
       done = after;
       const uint8_t* p = at;
       const uint32_t callee = ReadU(p);
-      if (hot[callee]) {
+      if (callee == fill || callee == look_at) {
+        body.push_back(op);
+        PutU(body, first_helper + (callee == fill
+                                       ? HelperFor(kFillPlace, 0)
+                                       : HelperFor(kSetGlobal, look_global)));
+      } else if (hot[callee]) {
         body.push_back(op);
         PutU(body, new_index[callee]);
       } else {
@@ -633,7 +676,7 @@ int main(int argc, char** argv) {
   };
   for (size_t i = 0; i < table.size(); ++i) {
     const uint32_t what = table[i];
-    if (!(what & kHelper) && !hot[what]) {
+    if (!(what & kHelper) && what != find) {
       end_segment(i);
       continue;
     }
@@ -643,20 +686,33 @@ int main(int argc, char** argv) {
                                  : new_index[what]);
   }
   end_segment(table.size());
-  for (uint32_t number : {0u, uint32_t(2 * (m.table_offset + m.table.size()))}) {
+  if (m.table_offset + table.size() > kPlaces) {
+    Fail("the table is larger than pieces.cc has room for");
+  }
+  for (uint32_t number : {0u, uint32_t(2 * (m.table_offset + table.size()))}) {
     for (int shift = 0; shift < 32; shift += 8) {
       data.push_back(number >> shift);
     }
   }
   data.insert(data.end(), 2 * m.table_offset, 0xff);
-  for (uint32_t what : m.table) {
-    const int piece = piece_of[what];
+  for (uint32_t what : table) {
+    const int piece = what & kHelper || what == find ? -1
+                      : hot[what]                    ? -2
+                                                     : piece_of[what];
     data.push_back(piece);
     data.push_back(piece >> 8);
   }
   WriteFile(argv[5], data);
   Bytes counted;
-  PutU(counted, segments);
+  PutU(counted, segments + 1);
+  // Passive, for kFillPlace. What is in a piece is never asked of it.
+  counted.insert(counted.end(), {1, 0});
+  PutU(counted, table.size());
+  for (uint32_t what : table) {
+    PutU(counted, what & kHelper ? first_helper + (what & ~kHelper)
+                  : hot[what]    ? new_index[what]
+                                 : new_index[find]);
+  }
   Put(counted, elements);
   elements = counted;
   PutU(declared, types.size());
