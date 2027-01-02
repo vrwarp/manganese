@@ -39,20 +39,25 @@ if (!shell || !tests) {
   console.error('usage: check_mjsunit.mjs [options] <d8.mjs> <test/mjsunit> [filter ...]');
   process.exit(2);
 }
-// Helpers, and what pages' own WebAssembly is for: the browser's engine has that.
-const LEFT_OUT = /(^|\/)(mjsunit|.*-helper|.*_helper|helpers?|resources|test-async)\.js$|^wasm\/|^sandbox\/|^tools\//;
+// Helpers, what pages' own WebAssembly is for, which is the browser's, and the
+// shell's workers, which wait for ever without threads that were started before.
+const LEFT_OUT = /(^|\/)(mjsunit|.*-helper|.*_helper|helpers?|resources|test-async)\.js$|^wasm\/|^sandbox\/|^tools\/|^d8\/d8-worker/;
 const names = readdirSync(tests, { recursive: true })
     .filter((name) => name.endsWith('.js') && !LEFT_OUT.test(name) &&
         (!filters.length || filters.some((filter) => name.includes(filter))))
     .sort().filter((_, i) => i % options.every === Number(options.offset));
 
+// As in runtime.cc. Without these, marking goes on in tasks that do not know what
+// the stack held, and some tests crash now and then.
+const ENGINE = ['--single-threaded', '--no-incremental-marking',
+  '--no-idle-gc-on-context-disposal', '--no-memory-reducer'];
 // The shell's file only has a function that makes one.
 const START = 'import(process.argv[1]).then(({ default: make }) => ' +
     'make({ arguments: process.argv.slice(2) }))';
 function start(args, translated) {
   return new Promise((resolve) => {
     const child = spawn(process.execPath, ['--stack-size=3900', '--input-type=module',
-      '-e', START, '--', path.resolve(shell), '--single-threaded', ...args], {
+      '-e', START, '--', path.resolve(shell), ...ENGINE, ...args], {
       cwd: path.resolve(tests, '../..'), stdio: ['ignore', 'pipe', 'pipe'],
       env: { ...process.env, MANGANESE_TRANSLATED: translated ? '1' : '' } });
     let said = '', late = false;
