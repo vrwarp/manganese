@@ -237,3 +237,16 @@ GPU: they compare builds, and say little about an iPad.
   than 9 s here. eBay and Stack Overflow show their barriers against robots, maybe
   for this machine's address. Mended on the way: pages that ask for saved passwords
   are told "none", and no longer that it failed (Facebook, Instagram).
+- 13:30 **Published e35c1a1**: memory given back, tabs put away, fonts at once. 192
+  checks, 32 tests of tabs and nine pages pass. The next release, with all since, is
+  being optimized and then checked.
+- 13:34 The tour, third part: Google Maps (with WebGL, and right), Figma, Canva,
+  Notion, Yahoo, weather.com, IMDb, Microsoft, Excalidraw, CodePen. **None of the 32
+  sites stops the engine.** Ten of them had 20 s each and look right; weather.com
+  was not done by then.
+- **Round 4, idea 14: what does the engine do for the booth page that nobody needs?**
+  In 25 s from signing in to the library it works for 18.6 s (slower here than on an
+  iPad). Of that: fonts 1.3 s, as each of thousands is unpacked only to see that it
+  is good; releasing memory 1.3 s, 0.2 of it a slow list of ours; pipes for small
+  files 0.6 s; decryption about 1 s; growing buffers 0.4 s. Changes for all but the
+  decryption are written and wait for the release's export.
