@@ -14,6 +14,7 @@ import { createCrashReport, watchForBadEnd } from './crash.js';
 import { appleHost, createClipboard } from './clipboard.js';
 import { createMenu } from './menu.js';
 import * as media from './media.js';
+import { createSleep } from './sleep.js';
 import { createTabs } from './tabs.js';
 import { createPermissions } from './permissions.js';
 import { createPopupNotice } from './popup-notice.js';
@@ -181,8 +182,14 @@ function showTab(tab) {
   if (tabs.front.home) home.show();
   else home.hide();
   if (!tab.popup) $('address').blur();
+  sleep.see(tab);
   if (ready) {
     tab.live = true;
+    if (tab.asleep) {  // Showing it loads its page again.
+      tab.asleep = false;
+      tabs.changed();
+      status('Loading…');
+    }
     // A pop-up and the page below it are seen at once.
     const beside = tab.popup ? tabs.front : popups.open;
     send('activateTab', { id: tab.id, popup: !!tab.popup, ...viewSize(tab),
@@ -329,6 +336,11 @@ const tabs = createTabs({
   onActivate: showTab,
   onClose: (tab) => send('closeTab', { id: tab.id }),
   onRemove: () => popups.show(tabs.active, tabs.all),
+});
+const SLEEP = 'manganese:sleep';
+const sleep = createSleep({
+  tabs, send, isOn: () => ready && localStorage.getItem(SLEEP) !== 'off',
+  after: Number(parameters.get('sleep-after')) || undefined,
 });
 const popups = createPopups({
   view: $('view'), surface: canvas, pane: $('pane'), panel: $('popup-window'),
@@ -556,6 +568,12 @@ const handlers = {
   },
   keyboard: keyboard.change,
   chooseFiles: chooser.choose,
+  slept(data) {
+    const tab = tabOf(data);
+    if (!tab) return;
+    tab.asleep = true;
+    tabs.changed();
+  },
   download,
   clipboardWrite: clipboard.write,
   clipboardAsk: clipboard.ask,
@@ -621,6 +639,8 @@ const settings = createSettings({
   },
   setCompositor(on) { localStorage.setItem(COMPOSITOR, on ? 'on' : 'off'); },
   setTranslated(on) { localStorage.setItem(TRANSLATED, on ? 'on' : 'off'); },
+  sleepTabs: localStorage.getItem(SLEEP) !== 'off',
+  setSleepTabs(on) { localStorage.setItem(SLEEP, on ? 'on' : 'off'); },
   compositorThread,
   setCompositorThread(on) {
     localStorage.setItem(COMPOSITOR_THREAD, on ? 'on' : 'off');

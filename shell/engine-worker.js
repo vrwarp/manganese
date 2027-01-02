@@ -809,6 +809,28 @@ const commands = {
     engine._manganese_place_tab(id, width, height, scale);
   },
   closeTab({ id }) { engine._manganese_close_tab(id); },
+  // Those of `tabs`, the one that was seen longest ago first, that were not for
+  // `after` seconds, and more if memory gets short.
+  async sleepTabs({ tabs, after }) {
+    const SHORT = 800 * 2 ** 20;  // In use.
+    const used = () => JSON.parse(readMemory()).malloc;
+    for (const pressed of [false, true]) {
+      for (const tab of tabs) {
+        const due = pressed ? tab.age > 60 && used() > SHORT
+            : tab.age > after && !tab.recent || !tab.recent && used() > SHORT;
+        if (tab.slept || !due) continue;
+        const why = engine.UTF8ToString(
+            await engine._manganese_sleep_tab(tab.id) >>> 0);
+        if (why) {
+          tab.age = 0;
+          continue;
+        }
+        tab.slept = true;
+        postMessage({ type: 'slept', tab: tab.id });
+        await engine._manganese_collect_garbage();
+      }
+    }
+  },
   leave({ id, proceed }) { engine._manganese_leave(id, proceed ? 1 : 0); },
   openBlocked({ id }) { engine._manganese_open_blocked(id); },
   permission({ origin, name, answer }) {

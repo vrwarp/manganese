@@ -173,6 +173,7 @@ export function createTabs({ element, header, appleHost, another, onActivate,
       select.setAttribute('aria-selected', tab === front);
       close.setAttribute('aria-label', `Close ${text}`);
       item.classList.toggle('active', tab === front);
+      item.classList.toggle('asleep', !!tab.asleep);
       // Moved only if out of place: moving an element ends a press on it.
       if (list.children[index] !== item) {
         list.insertBefore(item, list.children[index] ?? null);

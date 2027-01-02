@@ -341,6 +341,51 @@ const checks = {
     return app;
   },
 
+  // A tab that was not looked at for long gives its page up, and is where it was
+  // once it is shown. One that the user typed into keeps it.
+  async sleep(name) {
+    const body = `<body style="margin:0;height:5000px"><input id=i ${BUTTON}>${READY}
+        <script>onpageshow = () => setTimeout(() => console.log(
+            'T at ' + Math.round(scrollY) + ' of ' + history.length), 400);
+        onkeydown = ({ key }) => { if (key === 's') scrollTo(0, 900); };</script>`;
+    const app = await App.open(name, { '/': '<title>start</title>' + READY,
+      '/old': `<title>old</title>${body}`, '/typed': `<title>typed</title>${body}`,
+      '/a': READY, '/b': READY, '/c': READY, '/d': READY,
+    }, { hash: '&sleep-after=3' });
+    const { page } = app;
+    const go = async (path) => {
+      await page.fill('#address', app.url(path));
+      await page.press('#address', 'Enter');
+      await app.hears('ready');
+      await app.rest(600);
+    };
+    const another = () => page.locator('.new-tab:visible').first().click();
+    await go('/old');
+    await app.click(500, 300);
+    await page.keyboard.press('s');
+    await app.rest(800);
+    await another();
+    await go('/typed');
+    await app.click(50, 30);
+    await page.keyboard.type('mine');
+    for (const path of ['/a', '/b', '/c', '/d']) {
+      await another();
+      await go(path);
+    }
+    await app.until('a tab asleep', async () =>
+        await page.locator('.tab.asleep').count() > 0);
+    await app.rest(3500);  // For another look.
+    const names = (which) =>
+        page.locator(`.tab.${which} .select span:last-child`).allInnerTexts();
+    equal(await names('asleep'), ['old'], 'asleep');
+    app.said.length = 0;
+    await page.locator('.tab.asleep .select').click();
+    equal(await app.hears('at '), 'at 900 of 2', 'where it was');
+    equal(await names('active'), ['old'], 'title');
+    equal(await page.inputValue('#address'), app.url('/old'), 'address');
+    return app;
+  },
+
   // Going back finds the page's form as it was left, after a collection.
   async back(name) {
     const app = await App.open(name, {

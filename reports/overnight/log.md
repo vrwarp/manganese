@@ -98,6 +98,8 @@ shrinks. Storage does not count.
 - Transient attachments work in Chromium (WebGPU has them there since version 146; for Safari nothing was found, and where they are missing nothing changes). Depth and the samples of edges, 17 MB for the screen and 12 to 30 for tiles, take no memory then.
 - The second and third attempt to publish: another agent was faster; and a check looked for function numbers where there are names now.
 
+- Put right later: only depth may be without memory. Skia sometimes needs the samples of edges again in the next pass, and the page of a Chinese typography lab stayed blank for it, which a check of real pages found. Depth it always clears first (`RenderPassDesc.cpp`).
+
 ### 9. Smaller things looked at (3:45)
 
 - A web worker takes 6 MB in the engine, 4 of them a stack that it hardly touches, and in Safari 31 more for its instance of the program, for the function table. To try: fill a thread's table only with what it calls.
@@ -108,4 +110,13 @@ shrinks. Storage does not count.
 - Expected: pictures, files and arrays from the same pool as the pages of the heaps, so that one can use what the other gave back.
 - Found while measuring: **a page that makes 40 files (`Blob`) of 2 to 16 MB, each for a moment, brought the engine to 1,536 MB with 80 in use.** Arrays by themselves were wrongly suspected first: without the files it is 256, and having V8 collect sooner changed nothing (taken out again). Blink takes a Blob for a small object, as its bytes are elsewhere, and so sees no reason to collect; and there are some three copies of each. Perhaps what the crash at 2,048 MB was.
 - Done: bytes of Blobs count when Blink decides whether to collect between tasks. 40 files of two arrays: **640 MB and not 1,536**; files of 6 MB alone: 512 and not 1,024. Large blocks of all kinds (from 512 KB) come from the pool: YouTube 256 MB and not 288 (one run each).
+
+### 11. The engine's constant data, 22 MB (4:08)
+
+- Half is ICU's, for languages and regions (10.8 MB). Chromium's own smaller editions: Android's 9.3, iOS's 6.5 without much that pages can ask for, Cast's 5.2. **Not worth it.**
+
+### 12. Sleeping tabs (4:13)
+
+- As agreed: a tab in the background for 10 minutes gives up its page and keeps its history; sooner, the oldest first, with more than 800 MB in use; the three seen last stay while there is room. Not with sound, something typed, a live connection, allowed notifications, or another tab that it opened or that opened it. Chrome's Memory Saver was the model (`discard_eligibility_policy.cc`).
+- Works in a first check: of two old tabs the one that was typed into stays, the other sleeps, and comes back where it was scrolled to, with its history. What it saves is still to be measured.
 
