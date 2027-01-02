@@ -112,6 +112,12 @@ async function placeRest({ exports }, memory, pieces, data) {
                                         true);
 }
 
+const laterFonts = new Map();  // Where they are, by number.
+
+async function loadFont(url) {
+  return new Uint8Array(await (await load(url, 'font/ttf')).arrayBuffer());
+}
+
 async function openHttp(relay) {
   const [tls, roots] = await Promise.all([
     createTls(), fetch(new URL('./dist/roots.pem', import.meta.url))]);
@@ -267,6 +273,19 @@ const host = {
     request?.wake?.();
   },
   console(level, text) { postMessage({ type: 'console', level, text }); },
+  // A page used characters that only this font has. It is laid out again then.
+  async wantFont(number) {
+    const url = laterFonts.get(number);
+    if (!url) return;
+    laterFonts.delete(number);
+    try {
+      const bytes = await loadFont(url);
+      withBytes(bytes, (p) => engine._manganese_load_font(number, p, bytes.length));
+      schedule(0);
+    } catch (error) {
+      host.console(2, `${url}: ${error.message}`);
+    }
+  },
   committed(url, sameDocument, failed, tab) {
     postMessage({ type: 'committed', url, sameDocument, failed, tab });
   },
@@ -702,9 +721,12 @@ const commands = {
         engine.UTF8ToString(instance.exports.manganese_memory() >>> 0);
     nesting = orderCalls(engine, instance, site.stack);
     if (site.stack) host.console(1, `Calls nest ${nesting}`);
-    for (const url of fonts) {
-      const bytes = new Uint8Array(await (await load(url, 'font/ttf')).arrayBuffer());
-      withBytes(bytes, (p) => engine._manganese_add_font(p, bytes.length));
+    for (const [i, font] of fonts.entries()) {
+      const bytes = await loadFont(font.outline ?? font);
+      withBytes(bytes, (p) => font.outline ?
+          engine._manganese_declare_font(i, p, bytes.length) :
+          engine._manganese_add_font(p, bytes.length));
+      if (font.outline) laterFonts.set(i, font.whole);
     }
     http = await opening;
     startMedia(engine, mediaTypes, gpuQueue);

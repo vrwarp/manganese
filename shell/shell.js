@@ -1132,5 +1132,9 @@ worker.postMessage({
   timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
   fonts: ['./dist/fonts/Arimo.ttf', './dist/fonts/Arimo-Italic.ttf',
           './dist/fonts/Tinos.ttf', './dist/fonts/Cousine.ttf',
-          './dist/fonts/NotoSansSC.ttf', './dist/fonts/NotoColorEmoji.ttf'],
+          // Only an outline until a page has use for them: tools/outline_font.py.
+          { outline: './dist/fonts/NotoSansSC.outline.ttf',
+            whole: './dist/fonts/NotoSansSC.ttf' },
+          { outline: './dist/fonts/NotoColorEmoji.outline.ttf',
+            whole: './dist/fonts/NotoColorEmoji.ttf' }],
 }, line ? [...offscreen, line.port2] : offscreen);

@@ -87,3 +87,14 @@ shrinks. Storage does not count.
 - Another agent published an engine that Binaryen's optimizer had gone over (136 to 112 MB), which was on my list too. In JavaScriptCore, with three threads: **659 MB by itself, 284 with the split as well** (347 at the peak), and 917 (1,092) without either.
 - Found on the way: the optimizer makes one of functions that are alike, so that many pointers lead to the same, and a piece has to fill all of their places.
 
+### 8. What else is there from the start, and on the GPU (3:38)
+
+- Six fonts take 24.7 MB of the engine from the start: 17.8 for Chinese, 5.0 for emoji. Most pages need neither.
+- The GPU's textures on The Verge at the iPad's size: 207 MB, of which tiles 131, and **a depth buffer as large as the screen, 17 MB**, for putting tiles on the screen, which needs none.
+
+- Done: the two large fonts come only when a page uses characters of theirs; until then the engine has an outline of each (0.4 MB together). **A page with one word has 24.6 MB in use and not 47.8.** Chinese and emoji appear within a moment of their first use.
+- A new space of at most 4 MB, with the pool: the engine 256 and not 288, 157 held and not 169–171. Taken, rather than 2, for speed's sake; not yet measured for that.
+
+- Transient attachments work in Chromium (WebGPU has them there since version 146; for Safari nothing was found, and where they are missing nothing changes). Depth and the samples of edges, 17 MB for the screen and 12 to 30 for tiles, take no memory then.
+- The second and third attempt to publish: another agent was faster; and a check looked for function numbers where there are names now.
+

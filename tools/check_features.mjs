@@ -524,7 +524,7 @@ const checks = {
     await app.click(300, 400);
     await page.keyboard.press('g');
     await app.hears('held');
-    if (!/^\d+ s: \d+ to \d+ MB: \d+ \d+/m.test((await report()).text)) {
+    if (!/^\d+ s: \d+ to \d+ MB: f?\d+ f?\d+/m.test((await report()).text)) {
       throw new Error('the report does not say why the memory grew');
     }
     return app;
@@ -710,6 +710,53 @@ const checks = {
       }, 6000);
       before = at;
     }
+    return app;
+  },
+
+  // Large fonts are fetched once a page has use for them, and it then shows them.
+  async fonts(name) {
+    const app = await App.open(name, {
+      '/': `<meta charset="utf-8">
+          <body style="margin:0;font:60px Arial">plain<div id="a"></div>
+          <script>onkeydown = ({ key }) => {
+            a.textContent = key === 'c' ? '\u4f60\u597d\u4e16\u754c' : '\u{1f600}\u{1f600}';
+            requestAnimationFrame(() => setTimeout(() => console.log('T wrote ' + key)));
+          };</script>${READY}`,
+    });
+    const { page } = app;
+    const box = await page.locator('#page').boundingBox();
+    // How much of the line is dark, and how much has a color.
+    const look = async () => {
+      const shot = await page.screenshot({ scale: 'css', clip: {
+        x: box.x, y: box.y + 75, width: 400, height: 80 } });
+      return page.evaluate(async (url) => {
+        const image = await createImageBitmap(await (await fetch(url)).blob());
+        const context = new OffscreenCanvas(image.width, image.height)
+            .getContext('2d');
+        context.drawImage(image, 0, 0);
+        const { data } = context.getImageData(0, 0, image.width, image.height);
+        let dark = 0, color = 0;
+        for (let i = 0; i < data.length; i += 4) {
+          if (data[i] < 90 && data[i + 2] < 90) ++dark;
+          if (data[i] - data[i + 2] > 90) ++color;
+        }
+        return { dark, color };
+      }, `data:image/png;base64,${shot.toString('base64')}`);
+    };
+    const until = async (what, good) => {
+      for (let i = 0; i < 40; ++i) {
+        if (good(await look())) return;
+        await app.rest(250);
+      }
+      throw new Error(`no ${what}: ${JSON.stringify(await look())}`);
+    };
+    await app.click(300, 400);
+    await page.keyboard.press('c');
+    await app.hears('wrote c');
+    await until('Chinese', ({ dark }) => dark > 1500);
+    await page.keyboard.press('e');
+    await app.hears('wrote e');
+    await until('emoji', ({ color }) => color > 1500);
     return app;
   },
 
