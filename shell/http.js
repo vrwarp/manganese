@@ -48,8 +48,47 @@ function within(ms, promise) {
   })]).finally(() => clearTimeout(timer));
 }
 
+// `pieces`, unpacked as they come, by the module that has TLS: the browsers'
+// DecompressionStream has no Brotli, or only the newest do.
+async function* unpackBrotli(pieces, module) {
+  const state = module._brotli_open();
+  const buffer = module._malloc(CHUNK + 12);
+  const at = buffer + CHUNK, left = at + 4, size = at + 8;  // By reference.
+  const memory = () => new DataView(module.HEAPU8.buffer);  // It may have grown.
+  try {
+    let result = 0, any = false;
+    for await (const piece of pieces) {
+      for (let from = 0; from < piece.length && result !== 1; from += CHUNK) {
+        const part = piece.subarray(from, from + CHUNK);
+        any = true;
+        module.HEAPU8.set(part, buffer);
+        memory().setUint32(at, buffer, true);
+        memory().setUint32(left, part.length, true);
+        do {
+          result = module._brotli_give(state, at, left);
+          if (result < 0) throw new TypeError('The packed data is broken');
+          for (;;) {
+            const data = module._brotli_take(state, size);
+            const length = memory().getUint32(size, true);
+            if (!length) break;
+            yield module.HEAPU8.slice(data, data + length);
+          }
+        } while (result === 2);
+      }
+    }
+    if (any && result !== 1) throw new TypeError('The packed data ends too early');
+  } finally {
+    module._free(buffer);
+    module._brotli_close(state);
+  }
+}
+
 // `pieces`, undoing their Content-Encoding as they come.
-async function* inflate(pieces, encoding) {
+async function* inflate(pieces, encoding, module) {
+  if (encoding === 'br') {
+    yield* unpackBrotli(pieces, module);
+    return;
+  }
   let held = await pieces.next();
   if (held.done) return;  // No bytes at all are not a broken stream.
   const source = new ReadableStream({
@@ -177,11 +216,16 @@ class Secure {
 // One connection, which carries one request at a time.
 class Connection {
   #pipe;
+  #module;
   #rest = new Uint8Array();  // Read but not used yet.
   used = false;
   #patience = REPLY_MS;
 
-  constructor(pipe) { this.#pipe = pipe; }
+  // `module` is what unpacks.
+  constructor(pipe, module) {
+    this.#pipe = pipe;
+    this.#module = module;
+  }
 
   get closed() { return this.#pipe.closed; }
   close() { this.#pipe.close(); }
@@ -250,7 +294,7 @@ class Connection {
     this.#patience = REPLY_MS;
     const lines = [`${method} ${target.pathname}${target.search} HTTP/1.1`,
                    `Host: ${target.host}`, 'Connection: keep-alive',
-                   ...toSend(method, headers, body).map(
+                   ...toSend(target, method, headers, body).map(
                        ([name, value]) => `${name}: ${value}`)];
     this.#pipe.send(join([utf8.encode(`${lines.join('\r\n')}\r\n\r\n`), body]));
 
@@ -294,18 +338,24 @@ class Connection {
       keep = false;
     }
     if (isEndless(header('content-type'))) this.#patience = Infinity;
-    await passOn({ status, headers: received, size }, pieces, take);
+    await passOn({ status, headers: received, size }, pieces, take,
+                 this.#module);
     return keep;
   }
 }
 
+// Which packings are undone, as sites name them.
+const PACKED = new Set(['gzip', 'deflate', 'br']);
+
 const isEndless = (type) => /^\s*text\/event-stream\b/.test(type);
 
 // The headers of a request besides those that a connection has for itself.
-function toSend(method, headers, body) {
+function toSend(target, method, headers, body) {
   // A range is of the bytes as they are, not as packed.
   const ranged = headers.some(([name]) => name.toLowerCase() === 'range');
-  const sent = [['Accept-Encoding', ranged ? 'identity' : 'gzip, deflate']];
+  // Brotli only with TLS, as in other browsers: some who stand between spoil it.
+  const sent = [['Accept-Encoding', ranged ? 'identity' : 'gzip, deflate' +
+      (target.protocol === 'https:' ? ', br' : '')]];
   for (const [name, value] of headers) {
     if (!NOT_OURS_TO_SEND.has(name.toLowerCase())) {
       sent.push([name, value.replace(/[\r\n\0]/g, ' ')]);
@@ -318,17 +368,18 @@ function toSend(method, headers, body) {
 }
 
 // Gives `take` an answer, as it says above, and what that returns the pieces of
-// its body, unpacked. `size` is the body's as it comes, or -1.
-async function passOn({ status, headers, size }, pieces, take) {
+// its body, unpacked. `size` is the body's as it comes, or -1. `module` has TLS and
+// Brotli.
+async function passOn({ status, headers, size }, pieces, take, module) {
   const header = (name) => headers
       .filter(([n]) => n.toLowerCase() === name).map(([, v]) => v)
       .join(', ').toLowerCase();
   const encoding = header('content-encoding').replace('x-gzip', 'gzip');
-  const encoded = encoding === 'gzip' || encoding === 'deflate';
+  const encoded = PACKED.has(encoding);
   const sink = take({ status, headers, length: encoded && pieces ? -1 : size,
                       endless: isEndless(header('content-type')) });
   if (!pieces) return;
-  if (sink && encoded) pieces = inflate(pieces, encoding);
+  if (sink && encoded) pieces = inflate(pieces, encoding, module);
   for await (const part of pieces) await sink?.(part);
 }
 
@@ -373,7 +424,7 @@ export class HttpClient {
             pool.http2 = new Http2(this.#tls, pipe);
           } else {
             pool.hasHttp2 = false;
-            pool.idle.push(new Connection(pipe));
+            pool.idle.push(new Connection(pipe, this.#tls));
           }
         }).finally(() => { pool.opening = null; });
         await pool.opening;
@@ -382,7 +433,7 @@ export class HttpClient {
       if (!pool.hasHttp2) return false;
       let heard = false;
       try {
-        await pool.http2.exchange(target, method, toSend(method, headers, body),
+        await pool.http2.exchange(target, method, toSend(target, method, headers, body),
             body, signal, (reply) => {
               heard = true;
               return take(reply);
@@ -391,7 +442,7 @@ export class HttpClient {
               const none = method === 'HEAD' || status === 204 || status === 304;
               return passOn({ status, headers, size: none ? 0
                   : /^\d+$/.test(length ?? '') ? Number(length) : -1 },
-                            none ? null : pieces, take);
+                            none ? null : pieces, take, this.#tls);
             });
         return true;
       } catch (error) {
@@ -405,7 +456,7 @@ export class HttpClient {
   }
 
   async #connect(target) {
-    return new Connection(await this.open(target));
+    return new Connection(await this.open(target), this.#tls);
   }
 
   async #once(target, method, headers, body, signal, take) {

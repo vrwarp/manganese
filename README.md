@@ -115,6 +115,9 @@ Chromium.
 
 - No video calls (WebRTC), camera, microphone, passkeys or WebGPU for pages. They
   look absent to a page, which can then do without.
+- WebGL is the browser's own, and its pictures pass through memory to be painted
+  with the page, so a large canvas costs more than in the browser itself. Safari
+  allows few pages at once to have it. It has not been tried there.
 - Two windows of manganese are two browsers: `BroadcastChannel` and
   `navigator.locks` reach the tabs of one.
 - Web workers need shared memory, which the published page has from its second
@@ -127,8 +130,7 @@ Chromium.
   windows are tabs. Both are blocked without a tap or a click, unless the site is
   allowed. `alert()`, `confirm()` and `prompt()` stop every
   tab until they are answered. `Cross-Origin-Opener-Policy` does not cut an opener off,
-  `BroadcastChannel` does not work, and
-  going back in a tab's history does not survive a restart.
+  and going back in a tab's history does not survive a restart.
 - The engine needs JavaScript Promise Integration (Safari 27, Chrome 137): with
   it, deep recursion goes on from an empty stack, and a dialog can wait. Without
   it, pages that nest deeply crash in Safari, and dialogs are as if cancelled.

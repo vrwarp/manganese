@@ -24,6 +24,7 @@ import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
+import { brotliCompressSync } from 'node:zlib';
 
 const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const { values: options, positionals } = parseArgs({
@@ -2050,6 +2051,115 @@ const checks = {
     equal(await app.page.evaluate(() =>
       /maximum-scale=1/.test(document.querySelector('meta[name=viewport]').content)),
           true, 'the limit of the viewport');
+    return app;
+  },
+  // WebGL, and canvases that a worker draws on: each is painted, and keeps up.
+  async webgl(name) {
+    const draw = `
+      const draw = (gl, [r, g, b]) => {
+        const make = (type, text) => {
+          const shader = gl.createShader(type);
+          gl.shaderSource(shader, text);
+          gl.compileShader(shader);
+          return shader;
+        };
+        const program = gl.createProgram();
+        gl.attachShader(program, make(gl.VERTEX_SHADER,
+            'attribute vec2 at; void main() { gl_Position = vec4(at, 0, 1); }'));
+        gl.attachShader(program, make(gl.FRAGMENT_SHADER,
+            'precision mediump float; uniform vec4 color;' +
+            'void main() { gl_FragColor = color; }'));
+        gl.linkProgram(program);
+        gl.useProgram(program);
+        gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+        gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]),
+                      gl.STATIC_DRAW);
+        gl.enableVertexAttribArray(0);
+        gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+        gl.uniform4f(gl.getUniformLocation(program, 'color'), r, g, b, 1);
+        gl.drawArrays(gl.TRIANGLES, 0, 3);
+        const pixel = new Uint8Array(4);
+        gl.readPixels(9, 9, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
+        return pixel.join() + ' ' + gl.getError();
+      };`;
+    const app = await App.open(name, {
+      '/worker.js': ['text/javascript', `${draw}
+        onmessage = ({ data: [canvas, kind, first, then] }) => {
+          const context = canvas.getContext(kind);
+          const paint = (color) => kind === '2d'
+              ? (context.fillStyle = 'rgb(' + color.map((c) => c * 255) + ')',
+                 context.fillRect(0, 0, 100, 100))
+              : draw(context, color);
+          paint(first);
+          setTimeout(() => { paint(then); postMessage(kind); }, 300);
+        };`],
+      '/': `<body style="margin:0"><style>canvas{display:block;float:left}</style>
+        ${'<canvas width=100 height=100></canvas>'.repeat(4)}${READY}<script>${draw}
+        onload = () => {
+          const all = document.querySelectorAll('canvas');
+          const one = all[0].getContext('webgl'), two = all[1].getContext('webgl2');
+          console.log('T one ' + draw(one, [1, 0, 0]));
+          requestAnimationFrame(() => requestAnimationFrame(() => {
+            console.log('T again ' + draw(one, [0, 1, 0]));
+            console.log('T two ' + draw(two, [0, 0, 1]));
+          }));
+          if (${!!options['no-threads']}) return;
+          const hand = (canvas, ...how) => {
+            const worker = new Worker('/worker.js');
+            worker.onmessage = ({ data }) => console.log('T worker ' + data);
+            canvas = canvas.transferControlToOffscreen();
+            worker.postMessage([canvas, ...how], [canvas]);
+          };
+          hand(all[2], '2d', [1, 1, 0], [1, 0, 1]);
+          hand(all[3], 'webgl', [1, 1, 0], [0, 1, 1]);
+        };</script>` });
+    equal(await app.hears('one '), 'one 255,0,0,255 0', 'WebGL 1');
+    equal(await app.hears('again '), 'again 0,255,0,255 0', 'its second frame');
+    equal(await app.hears('two '), 'two 0,0,255,255 0', 'WebGL 2');
+    const wanted = ['0,255,0', '0,0,255'];
+    if (!options['no-threads']) {
+      await app.hears('worker 2d');
+      await app.hears('worker webgl');
+      wanted.push('255,0,255', '0,255,255');
+    }
+    let seen;
+    await app.until('right colors', async () => {
+      const box = await app.page.locator('#page').boundingBox();
+      const shot = await app.page.screenshot();
+      seen = await app.page.evaluate(async ([png, x, y, count]) => {
+        const image = await createImageBitmap(
+            await (await fetch('data:image/png;base64,' + png)).blob());
+        const context = new OffscreenCanvas(image.width, image.height).getContext('2d');
+        context.drawImage(image, 0, 0);
+        return Array.from({ length: count }, (_, i) => context.getImageData(
+            x + 50 + 100 * i, y + 50, 1, 1).data.slice(0, 3).join());
+      }, [shot.toString('base64'), box.x, box.y, wanted.length]);
+      return seen.join(' ') === wanted.join(' ');
+    }, 8000).catch(() => {});
+    equal(seen, wanted, 'what is seen');
+    return app;
+  },
+  // Packed as most sites do. It is only asked for with TLS, but always unpacked.
+  async brotli(name) {
+    const text = 'packed as most sites do, '.repeat(40000);
+    const packed = brotliCompressSync(text);
+    const send = (bytes) => (_, reply) => {
+      reply.writeHead(200, { 'content-type': 'text/plain', 'content-encoding': 'br' });
+      // In two pieces, the first a single byte.
+      reply.write(bytes.subarray(0, 1));
+      setTimeout(() => reply.end(bytes.subarray(1)), 50);
+    };
+    const app = await App.open(name, {
+      '/good': send(packed),
+      '/cut': send(packed.subarray(0, packed.length >> 1)),
+      '/': `${READY}<script>onload = async () => {
+        const text = await (await fetch('/good')).text();
+        console.log('T good ' + text.length + ' ' + text.slice(-5));
+        console.log('T cut ' + await fetch('/cut').then((r) => r.text())
+            .then(() => 'taken', (error) => error.name));
+      };</script>` });
+    equal(await app.hears('good '), `good ${text.length} ${text.slice(-5)}`, 'the text');
+    equal(await app.hears('cut '), 'cut TypeError', 'half of it');
     return app;
   },
   async decode(name) {

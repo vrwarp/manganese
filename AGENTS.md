@@ -27,7 +27,10 @@ on one thread but for the pages' own workers. Where to look, in `third_party/bli
 `engine.cc` (what the page calls), `tab.cc` and `frame_client.cc` (views, frames,
 navigation), `browser_interfaces.cc` (what a browser process would answer),
 `fetch_loader.cc` (the network), `compositor.cc`, `workers.cc` (web workers,
-each on a thread of its own), `service_workers.cc`, `shared_workers.cc`. In `shell/`: `shell.js` (the
+each on a thread of its own), `service_workers.cc`, `shared_workers.cc`,
+`webgl.cc` (pages' WebGL, handed to the browser's; `webgl_calls.h` is made by
+`tools/webgl_calls.py`). The connection to sites is `shell/http.js`, `http2.js` and
+`tls/` (TLS, HTTP/2 and Brotli, built by `tools/build_tls.sh`). In `shell/`: `shell.js` (the
 page), `engine-worker.js` (the Worker), `calls.js` (how the Worker calls the
 engine, which every such call goes through).
 
@@ -196,7 +199,8 @@ Settings → Developer → Timing report says what the engine spends its time on
 Speedometer how each suite divides. With the compositor on its own thread,
 that has a part of its own, which has the frames. The Memory report next to it says
 what holds memory, the GPU's too (`shell/memory.js`, and `countMemory()` in
-`shell/gpu-device.js`). Put `MANGANESE_TIMED`
+`shell/gpu-device.js`). `_manganese_heap_profile(1)` in the Worker notes who asks for memory from then on, and `(2)`
+returns text with who still holds it, most first (`heap_profile.cc`). Put `MANGANESE_TIMED`
 (`v8/include/manganese-timing.h`) where a kind of work begins. `compare.html` does
 the same small jobs in any browser, so Safari and manganese can be set side by
 side. Times from a container are a hint at most: ask for a run on the iPad.

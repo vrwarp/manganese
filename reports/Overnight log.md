@@ -105,3 +105,19 @@ GPU: they compare builds, and say little about an iPad.
 - 11:20 WebGL in the other modes: drawn from the page as in Safari, with the
   compositor, with it on its own thread, and without threads. All draw the two
   triangles right (24 to 39 frames a second here, two tests at a time).
+- 11:26 Release checks of HTTP/2 and the blob fix: all 180 pass. Not published: main
+  has a new engine (TurboFan off, optimized after linking), so this is merged, built
+  and checked again, now with WebGL and Brotli.
+- 11:24 **Brotli works**: the decoder adds 166 KB to the TLS module and unpacks 570 MB
+  a second here. Checked against Node's packer with many sizes and cuts; YouTube,
+  Wikipedia, Cloudflare and the BBC load with it.
+- 11:25 WebGL's cost: a canvas as large as the window is drawn 25 times a second here,
+  by Chromium itself 60 times, both with a software GPU. The difference is reading
+  the picture back and uploading it again.
+- 11:29 WebGL when the browser takes it away, as iPads do: the page is told, and gets
+  it back. It works in workers too. **Found on the way: a canvas that a page hands
+  to a worker was never seen, also without WebGL.** Being mended.
+- 11:34 **Idea: WebGL's picture to the screen without passing through memory**, by
+  `copyExternalImageToTexture()`. Set aside: by WebKit's bug 258637 Safari goes
+  through memory there itself, and a direct way is being worked on (bug 294602).
+  To look at again when that is out.
