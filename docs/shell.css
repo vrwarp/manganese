@@ -45,10 +45,13 @@ button:disabled { opacity: .3; }
 @keyframes rate-mark { to { transform: translateX(1px); } }
 
 /* An element of the site's page is fullscreen. */
-body.fullscreen { padding-top: 0; }
-body.fullscreen header { display: none; }
+/* The header stays, black and empty, behind the clock or the window's buttons:
+   without it iPadOS blurs the top, and goes on once it is back. */
+body.fullscreen { --bar: calc(var(--top) - 6px); background: #000; }
+body.fullscreen header { padding: 0; border: 0; background: #000; }
+body.fullscreen header > * { display: none !important; }
 #leave-fullscreen {
-  position: absolute; top: max(8px, env(safe-area-inset-top)); left: 8px; z-index: 3;
+  position: absolute; top: 8px; left: 8px; z-index: 3;
   width: 44px; height: 44px; border: 1px solid #fff6; border-radius: 22px;
   background: rgb(0 0 0 / 70%); color: #fff; font-size: 18px;
   animation: leave-fade 1s 3s forwards;
@@ -57,7 +60,7 @@ body.fullscreen header { display: none; }
 #leave-fullscreen:hover, #leave-fullscreen:focus-visible { animation: none; }
 @keyframes leave-fade { to { opacity: 0.15; } }
 #fullscreen-notice {
-  position: absolute; top: max(8px, env(safe-area-inset-top)); left: 60px; z-index: 3;
+  position: absolute; top: 8px; left: 60px; z-index: 3;
   max-width: calc(100% - 68px); margin: 0; padding: 13px 14px; border-radius: 22px;
   overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
   background: rgb(0 0 0 / 75%); color: #fff; font-size: 14px; pointer-events: none;

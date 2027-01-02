@@ -6,7 +6,7 @@
 // event loop drives it and presents its frames.
 
 import createEngine from './dist/manganese.mjs';
-import { after, orderCalls, prepareImports, timeCalls } from './calls.js';
+import { after, canSuspend, orderCalls, prepareImports, timeCalls } from './calls.js';
 import createTls from './dist/tls.mjs';
 import { unshare } from './unshare.js';
 import { openDevice } from './gpu-device.js';
@@ -250,6 +250,10 @@ const host = {
   chooseFiles(id, accept, multiple) {
     postMessage({ type: 'chooseFiles', id, accept, multiple });
   },
+  // They need what calls.js does about the stack (threads.js) too.
+  hasThreads: () => threads && canSuspend,
+  // Another of the engine's threads has given this one something to do.
+  wake() { schedule(0); },
 };
 
 Object.assign(host, webSocketHost({

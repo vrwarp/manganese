@@ -10,6 +10,9 @@ export function createFullscreen({ view, send, site }) {
   const root = document.documentElement;
   let on = false;
   let real = false;  // This browser is fullscreen for it.
+  // What is behind the clock on an iPad follows this.
+  const theme = document.querySelector('meta[name=theme-color]');
+  const themeColor = theme.content;
   const button = document.createElement('button');
   button.id = 'leave-fullscreen';
   button.type = 'button';
@@ -39,6 +42,7 @@ export function createFullscreen({ view, send, site }) {
     if (value === on) return;
     on = value;
     document.body.classList.toggle('fullscreen', on);
+    theme.content = on ? '#000000' : themeColor;
     button.hidden = !on;
     notice.hidden = !on;
     if (on) {
