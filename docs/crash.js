@@ -13,7 +13,6 @@ import { measureStack, shortenTrace } from './stack.js';
 const describeHeld = (held) => 'Of that: ' + [
   ['in use', held.malloc], ['scripts', held.scriptHeld],
   ['scripts, outside', held.scriptOutside], ['pages', held.pageHeld],
-  ['texts and arrays', held.buffers],
   ['decoded pictures', held.decoded + held.decoders],
   ['files', held.pictureFiles + held.otherFiles], ['tiles', held.tiles],
   ['uploaded pictures', held.uploaded],

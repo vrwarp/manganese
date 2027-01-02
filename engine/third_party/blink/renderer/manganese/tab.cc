@@ -7,9 +7,11 @@
 #include <emscripten/em_js.h>
 #include <emscripten/emscripten.h>
 
+#include <algorithm>
 #include <map>
 #include <optional>
 #include <utility>
+#include <vector>
 
 #include "base/functional/bind.h"
 #include "base/json/json_writer.h"
@@ -30,6 +32,8 @@
 #include "third_party/blink/public/platform/web_media_player.h"
 #include "third_party/blink/public/web/web_settings.h"
 #include "third_party/blink/public/web/web_view.h"
+#include "third_party/blink/renderer/core/dom/document.h"
+#include "third_party/blink/renderer/core/dom/element_traversal.h"
 #include "third_party/blink/renderer/core/exported/web_view_impl.h"
 #include "third_party/blink/renderer/core/frame/local_dom_window.h"
 #include "third_party/blink/renderer/core/frame/local_frame.h"
@@ -37,9 +41,11 @@
 #include "third_party/blink/renderer/core/frame/manganese_window_hook.h"
 #include "third_party/blink/renderer/core/frame/web_frame_widget_impl.h"
 #include "third_party/blink/renderer/core/frame/web_local_frame_impl.h"
+#include "third_party/blink/renderer/core/html/media/html_media_element.h"
 #include "third_party/blink/renderer/core/page/context_menu_controller.h"
 #include "third_party/blink/renderer/core/page/focus_controller.h"
 #include "third_party/blink/renderer/core/page/page.h"
+#include "third_party/blink/renderer/manganese/memory_pressure.h"
 #include "third_party/blink/renderer/manganese/blob_store.h"
 #include "third_party/blink/renderer/manganese/browser_interfaces.h"
 #include "third_party/blink/renderer/manganese/compositor.h"
@@ -47,6 +53,7 @@
 #include "third_party/blink/renderer/manganese/dialogs.h"
 #include "third_party/blink/renderer/manganese/favicon.h"
 #include "third_party/blink/renderer/manganese/frame_client.h"
+#include "third_party/blink/renderer/manganese/site_permissions.h"
 #include "third_party/blink/renderer/manganese/touch_input.h"
 #include "third_party/blink/renderer/platform/scheduler/public/thread_scheduler.h"
 #include "ui/display/screen_info.h"
@@ -181,6 +188,20 @@ void Tab::Initialize(blink::scheduler::WebThreadScheduler* scheduler,
        &UpdateFavicon, &ShowCursor});
 }
 
+namespace {
+
+// A tab that was put away.
+struct Away {
+  std::string session;
+  SessionHistory::Kept history;
+};
+std::map<int, Away>& TabsAway() {
+  static base::NoDestructor<std::map<int, Away>> away;
+  return *away;
+}
+
+}  // namespace
+
 // static
 Tab* Tab::Find(int id) {
   auto it = Tabs().find(id);
@@ -206,6 +227,9 @@ int Tab::Count() {
 void Tab::ReleaseLeftDocuments() {
   for (const auto& [id, tab] : Tabs()) {
     tab->history_.ReleaseLeftDocuments();
+  }
+  for (auto& [id, away] : TabsAway()) {
+    away.history.ReleaseLeftDocuments();
   }
 }
 
@@ -234,10 +258,102 @@ Tab& Tab::Create(int id) {
   if (Tab* tab = Find(id)) {
     return *tab;
   }
-  auto tab = std::make_unique<Tab>(id, nullptr, /*visible=*/false);
+  auto away = TabsAway().extract(id);
+  auto tab = std::make_unique<Tab>(
+      id, nullptr, /*visible=*/false,
+      away.empty() ? std::string() : std::move(away.mapped().session));
   Tab& result = *tab;
   Tabs()[id] = std::move(tab);
+  if (!away.empty()) {
+    result.history_.Restore(std::move(away.mapped().history));
+  }
   return result;
+}
+
+bool Tab::CanBePutAway() {
+  blink::WebLocalFrameImpl* main = MainFrame();
+  const FrameState* state = history_.Current("");
+  // One that a page opened, or that opened another: they may talk to each other.
+  if (shown_ || id_ < 0 || typed_ || holds_on_ || !main || !state ||
+      !main->GetFrame()->GetDocument()->LoadEventFinished() ||
+      !state->url.SchemeIsHTTPOrHTTPS() || state->item.IsNull() ||
+      !state->item.HttpBody().IsNull() || leaving_ || asking_ ||
+      !web_view_->GetPage()->RelatedPages().empty()) {
+    return false;
+  }
+  for (blink::Frame* frame = main->GetFrame(); frame;
+       frame = frame->Tree().TraverseNext()) {
+    auto* local = blink::DynamicTo<blink::LocalFrame>(frame);
+    blink::Document* document = local ? local->GetDocument() : nullptr;
+    if (!document) {
+      continue;
+    }
+    for (blink::Element& element :
+         blink::ElementTraversal::DescendantsOf(*document)) {
+      auto* media = blink::DynamicTo<blink::HTMLMediaElement>(element);
+      if (media && !media->paused() && !media->muted()) {
+        return false;
+      }
+    }
+  }
+  // It tells of what happens there.
+  if (SiteAllows(AskingOrigin(main->GetFrame()->DomWindow()),
+                 SitePermission::kNotifications)) {
+    return false;
+  }
+  // As if it were closed. Many pages listen to this only to note that it happens,
+  // so that they do says nothing.
+  base::WeakPtr<Tab> self = weak_factory_.GetWeakPtr();
+  asking_ = true;
+  asked_ = false;
+  base::TimeTicks opened;
+  base::TimeTicks closed;
+  const bool leave =
+      main->DispatchBeforeUnloadEvent(/*is_reload=*/false, opened, closed);
+  if (!self) {
+    return false;
+  }
+  asking_ = false;
+  holds_on_ = !leave;
+  return leave;
+}
+
+// static
+bool Tab::PutOneAway(base::TimeDelta unseen_for) {
+  // By when they were last seen. Asking them runs scripts.
+  std::vector<std::pair<base::TimeTicks, int>> unseen;
+  const base::TimeTicks latest = base::TimeTicks::Now() - unseen_for;
+  for (const auto& [id, tab] : Tabs()) {
+    if (!tab->hidden_.is_null() && tab->hidden_ <= latest) {
+      unseen.emplace_back(tab->hidden_, id);
+    }
+  }
+  std::ranges::sort(unseen);
+  Tab* oldest = nullptr;
+  for (const auto& [when, id] : unseen) {
+    Tab* const tab = Find(id);
+    if (tab && tab->CanBePutAway()) {
+      oldest = tab;
+      break;
+    }
+  }
+  if (!oldest) {
+    return false;
+  }
+  for (blink::Frame* frame = oldest->MainFrame()->GetFrame(); frame;
+       frame = frame->Tree().TraverseNext()) {
+    if (auto* local = blink::DynamicTo<blink::LocalFrame>(frame)) {
+      blink::WebLocalFrameImpl::FromFrame(local)->UpdateCurrentHistoryItem();
+    }
+  }
+  auto node = Tabs().extract(oldest->id_);
+  oldest->weak_factory_.InvalidateWeakPtrs();
+  Away& away = TabsAway()[oldest->id_];
+  away.session = oldest->session_;
+  away.history = oldest->history_.Take();
+  oldest->web_view_.ExtractAsDangling()->Close();
+  NoteDroppedFrames(1000);
+  return true;
 }
 
 // static
@@ -250,9 +366,10 @@ Tab& Tab::Open(OpenedBy* by, bool visible) {
   return result;
 }
 
-Tab::Tab(int id, OpenedBy* by, bool visible)
+Tab::Tab(int id, OpenedBy* by, bool visible, std::string session)
     : id_(id),
-      session_(blink::AllocateSessionStorageNamespaceId()),
+      session_(session.empty() ? blink::AllocateSessionStorageNamespaceId()
+                               : std::move(session)),
       // Pages that can reach each other share a browsing context group.
       browsing_context_group_(
           by && by->frame && Of(by->frame->View())
@@ -314,6 +431,7 @@ Tab::Tab(int id, OpenedBy* by, bool visible)
 }
 
 Tab::~Tab() {
+  NoteTabClosed();
   if (surface_ids_.HasValidLocalSurfaceId()) {
     ForgetSurface(surface_ids_.GetCurrentLocalSurfaceId());
   }
@@ -388,6 +506,7 @@ void Tab::Fit() {
 
 void Tab::Show() {
   shown_ = true;
+  holds_on_ = false;
   opened_popup_ = false;
   Fit();
   web_view_->SetVisibilityState(
@@ -418,6 +537,7 @@ void Tab::SetFocused(bool focused) {
 
 void Tab::Hide() {
   shown_ = false;
+  hidden_ = base::TimeTicks::Now();
   SetFocused(false);
   // The page's own scheduler throttles a hidden page's timers.
   web_view_->SetVisibilityState(
@@ -534,6 +654,17 @@ void Tab::Leave(bool proceed) {
   }
 }
 
+// static
+void Tab::CloseAway(int id) {
+  if (auto away = TabsAway().extract(id); !away.empty()) {
+    DropSessionStorage(away.mapped().session);
+    base::DictValue message;
+    message.Set("type", "tabClosed");
+    message.Set("tab", id);
+    NotifyHost(std::move(message));
+  }
+}
+
 void Tab::Destroy() {
   // Out of the table first: unload handlers must not find it, and `this` lives
   // until the end.
@@ -552,6 +683,7 @@ void Tab::Destroy() {
 }
 
 void Tab::Committed() {
+  typed_ = false;
   blocked_.clear();
   blocked_count_ = 0;
   too_many_ = false;
@@ -608,6 +740,8 @@ extern "C" {
 EMSCRIPTEN_KEEPALIVE void manganese_close_tab(int id) {
   if (manganese::Tab* tab = manganese::Tab::Find(id)) {
     tab->Close();
+  } else {
+    manganese::Tab::CloseAway(id);
   }
 }
 

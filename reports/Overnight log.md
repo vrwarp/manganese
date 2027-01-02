@@ -230,3 +230,10 @@ GPU: they compare builds, and say little about an iPad.
 - **Idea 13:** visit some thirty of the most used sites one after another, and see
   which stop the engine or never finish. The two best finds of this round came from
   two sites.
+- 13:28 **Idea 13, a tour of popular sites: 22 so far, and none stops the engine** with
+  the build of 13:24. Right in pictures: Amazon, Facebook, Instagram, LinkedIn,
+  Netflix, the New York Times, Reddit, Twitch, X, ESPN, CNN, Pinterest (only its
+  head after 9 s), TikTok, Spotify, Apple, Bing. TikTok, Spotify and CNN needed more
+  than 9 s here. eBay and Stack Overflow show their barriers against robots, maybe
+  for this machine's address. Mended on the way: pages that ask for saved passwords
+  are told "none", and no longer that it failed (Facebook, Instagram).
