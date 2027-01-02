@@ -172,10 +172,12 @@ void HeapDiscardableMemoryAllocator::DiscardDownTo(size_t limit) {
   }
 }
 
+// With this browser's own name, as others made of Chromium have theirs. Google's
+// sign-in refuses what says that it is Chrome and is not.
 std::string& OwnUserAgent() {
   static base::NoDestructor<std::string> user_agent(
       "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like "
-      "Gecko) Chrome/155.0.0.0 Safari/537.36");
+      "Gecko) Chrome/155.0.0.0 Safari/537.36 Manganese/2027.01.01");
   return *user_agent;
 }
 // The user's own says something else than what is told of this browser besides.
@@ -269,9 +271,9 @@ class EnginePlatform final : public blink::Platform {
       return metadata;
     }
     metadata.brand_version_list = {
-        {"Chromium", "155"}, {"Manganese", "1"}, {"Not/A)Brand", "8"}};
+        {"Chromium", "155"}, {"Manganese", "2027"}, {"Not/A)Brand", "8"}};
     metadata.brand_full_version_list = {{"Chromium", "155.0.8048.0"},
-                                        {"Manganese", "1.0.0.0"},
+                                        {"Manganese", "2027.1.1.0"},
                                         {"Not/A)Brand", "8.0.0.0"}};
     metadata.full_version = "155.0.8048.0";
     metadata.platform = "Linux";
