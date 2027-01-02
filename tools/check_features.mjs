@@ -336,6 +336,8 @@ const checks = {
     await page.locator('#strip .new-tab').click();
     equal(await page.evaluate(() => document.activeElement.id), 'address', 'focus');
     await page.locator('.tab.active .close').click();
+    // The engine closes it, so until then it is still the one in front.
+    await app.until('two tabs', async () => (await titles()).length === 2);
     await page.locator('.tab.active .close').click();
     await app.until('first tab', async () => !await page.locator('#strip').isVisible());
     equal(await page.inputValue('#address'), app.url('/'), 'address');
