@@ -52,7 +52,10 @@ def main(src, build, output):
           folder == build or build in folder.parents):
         break
       folders.add(folder)
-  notices = {}
+  # First what tools/build_tls.sh takes from elsewhere.
+  repository = pathlib.Path(__file__).resolve().parent.parent
+  notices = {path.read_text().strip(): [path.stem] for path in
+             sorted((repository / 'tls').glob('*.LICENSE'))}
   missing = []
   for folder in sorted(folders):
     readme = folder / 'README.chromium'

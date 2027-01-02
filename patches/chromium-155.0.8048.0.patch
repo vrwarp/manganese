@@ -5585,6 +5585,95 @@ index 413283b..5314645 100644
  }
  
  void CanvasPerformanceMonitor::RecordMetrics(TimeTicks start_time,
+diff --git a/third_party/blink/renderer/core/html/canvas/html_canvas_element.cc b/third_party/blink/renderer/core/html/canvas/html_canvas_element.cc
+index 570bf6e..827d829 100644
+--- a/third_party/blink/renderer/core/html/canvas/html_canvas_element.cc
++++ b/third_party/blink/renderer/core/html/canvas/html_canvas_element.cc
+@@ -1266,6 +1266,14 @@ void HTMLCanvasElement::Paint(GraphicsContext& context,
+ 
+   // FIXME: crbug.com/438240; there is a bug with the new CSS blending and
+   // compositing feature.
++#if defined(__EMSCRIPTEN__)
++  if (ShownImage()) {
++    context.DrawImage(*ShownImage(), Image::kSyncDecode,
++                      ImageAutoDarkMode::Disabled(), ReportPaintTiming::kReport,
++                      gfx::RectF(ToPixelSnappedRect(r)));
++    return;
++  }
++#endif
+   if (!context_ && !HasOffscreenCanvasFrame()) {
+     return;
+   }
+@@ -1388,6 +1396,11 @@ scoped_refptr<StaticBitmapImage> HTMLCanvasElement::Snapshot(
+   }
+ 
+   scoped_refptr<StaticBitmapImage> image_bitmap;
++#if defined(__EMSCRIPTEN__)
++  if (ShownImage()) {
++    image_bitmap = ShownImage();
++  } else
++#endif
+   if (HasOffscreenCanvasFrame()) {  // Offscreen Canvas
+     DCHECK(OffscreenCanvasFrame()->OriginClean());
+     image_bitmap = OffscreenCanvasFrame()->Bitmap();
+@@ -1587,6 +1600,11 @@ bool HTMLCanvasElement::OriginClean() const {
+       GetDocument().GetSettings()->GetDisableReadingFromCanvas()) {
+     return false;
+   }
++#if defined(__EMSCRIPTEN__)
++  if (ShownImage()) {
++    return ShownImage()->OriginClean();
++  }
++#endif
+   if (HasOffscreenCanvasFrame()) {
+     return OffscreenCanvasFrame()->OriginClean();
+   }
+@@ -1991,6 +2009,11 @@ HTMLCanvasElement::GetSourceImageForCanvasInternal(SourceImageStatus* status) {
+ 
+   scoped_refptr<StaticBitmapImage> image;
+ 
++#if defined(__EMSCRIPTEN__)
++  if (ShownImage()) {
++    image = ShownImage();
++  } else
++#endif
+   if (HasOffscreenCanvasFrame()) {
+     // This may be false to set status to normal if a valid image can be got
+     // even if this HTMLCanvasElement has been transferred
+@@ -2071,6 +2094,19 @@ void HTMLCanvasElement::SetOffscreenCanvasResource(
+   }
+ }
+ 
++#if defined(__EMSCRIPTEN__)
++void HTMLCanvasElement::DidShow() {
++  if (Size() != ShownImage()->Size()) {
++    SetSize(ShownImage()->Size());
++  }
++  if (LayoutObject* layout_object = GetLayoutObject()) {
++    layout_object->SetShouldCheckForPaintInvalidation();
++    layout_object->SetShouldDoFullPaintInvalidation();
++  }
++  NotifyListenersCanvasChanged();
++}
++#endif
++
+ bool HTMLCanvasElement::IsOpaque() const {
+   return RenderingContext() && RenderingContext()->IsOpaque();
+ }
+diff --git a/third_party/blink/renderer/core/html/canvas/html_canvas_element.h b/third_party/blink/renderer/core/html/canvas/html_canvas_element.h
+index 179817e..5d0aaef 100644
+--- a/third_party/blink/renderer/core/html/canvas/html_canvas_element.h
++++ b/third_party/blink/renderer/core/html/canvas/html_canvas_element.h
+@@ -282,6 +282,9 @@ class CORE_EXPORT HTMLCanvasElement final
+   // OffscreenCanvasPlaceholder implementation.
+   void SetOffscreenCanvasResource(
+       scoped_refptr<ExportedCanvasResource>&&) override;
++#if defined(__EMSCRIPTEN__)
++  void DidShow() override;
++#endif
+ 
+   // Accessibility support related functions.
+   void OnAxObjectIgnoredStateChanged(bool is_ignored);
 diff --git a/third_party/blink/renderer/core/html/forms/file_input_type.cc b/third_party/blink/renderer/core/html/forms/file_input_type.cc
 index 8e52955..38e88ad 100644
 --- a/third_party/blink/renderer/core/html/forms/file_input_type.cc
@@ -6108,6 +6197,67 @@ index 39a58fe..e52a221 100644
  
    if (!script_streaming_enabled) {
      DisableStreaming(
+diff --git a/third_party/blink/renderer/core/offscreencanvas/offscreen_canvas.cc b/third_party/blink/renderer/core/offscreencanvas/offscreen_canvas.cc
+index fab79aa..dc20edf 100644
+--- a/third_party/blink/renderer/core/offscreencanvas/offscreen_canvas.cc
++++ b/third_party/blink/renderer/core/offscreencanvas/offscreen_canvas.cc
+@@ -745,7 +745,24 @@ void OffscreenCanvas::DidDraw(const gfx::Rect& rect) {
+         }
+       }
+ 
++#if defined(__EMSCRIPTEN__)
++      // No GPU process says when: as soon as this task is over.
++      auto* dispatcher = GetOrCreateResourceDispatcher();
++      auto* context = GetTopExecutionContext();
++      if (context && !dispatcher->NeedsBeginFrame()) {
++        dispatcher->SetNeedsBeginFrame(true);
++        context->GetTaskRunner(TaskType::kInternalDefault)
++            ->PostTask(FROM_HERE, blink::BindOnce(
++                [](OffscreenCanvas* canvas) {
++                  if (canvas && canvas->frame_dispatcher_) {
++                    canvas->BeginFrame();
++                  }
++                },
++                WrapWeakPersistent(this)));
++      }
++#else
+       GetOrCreateResourceDispatcher()->SetNeedsBeginFrame(true);
++#endif
+     }
+   }
+ }
+@@ -757,6 +774,31 @@ bool OffscreenCanvas::BeginFrame() {
+ }
+ 
+ bool OffscreenCanvas::PushFrameIfNeeded() {
++#if defined(__EMSCRIPTEN__)
++  auto* top = GetTopExecutionContext();
++  if (needs_push_frame_ && context_ && top && HasPlaceholderCanvas() &&
++      !Size().IsEmpty()) {
++    needs_push_frame_ = false;
++    current_frame_damage_rect_ = gfx::Rect();
++    scoped_refptr<StaticBitmapImage> image;
++    if (context_->IsWebGL()) {
++      image = context_->PaintRenderingResultsToSnapshot(kBackBuffer);
++      context_->MarkLayerComposited();
++    } else {
++      context_->FinalizeFrame(FlushReason::kOther);
++      image = context_->GetImage();
++    }
++    image = image ? image->MakeUnaccelerated() : nullptr;
++    if (image) {
++      image->SetOriginClean(OriginClean());
++      OffscreenCanvasPlaceholder::Show(
++          placeholder_canvas_id_,
++          top->GetAgentGroupSchedulerCompositorTaskRunner(), std::move(image));
++      return true;
++    }
++  }
++  return false;
++#endif
+   if (needs_push_frame_ && context_) {
+     bool should_call_push_frame = false;
+     scoped_refptr<CanvasResource> canvas_resource =
 diff --git a/third_party/blink/renderer/core/page/chrome_client_impl.cc b/third_party/blink/renderer/core/page/chrome_client_impl.cc
 index 8a9acc6..1c98069 100644
 --- a/third_party/blink/renderer/core/page/chrome_client_impl.cc
@@ -6455,6 +6605,32 @@ index 0691cc7..4066a84 100644
  }
  
  void SharedWorkerClientHolder::Connect(
+diff --git a/third_party/blink/renderer/core/workers/worker_thread.cc b/third_party/blink/renderer/core/workers/worker_thread.cc
+index b0c7e16..34eb35c 100644
+--- a/third_party/blink/renderer/core/workers/worker_thread.cc
++++ b/third_party/blink/renderer/core/workers/worker_thread.cc
+@@ -75,6 +75,11 @@
+ #include "third_party/blink/renderer/platform/wtf/text/wtf_string.h"
+ #include "third_party/blink/renderer/platform/wtf/threading.h"
+ 
++#if defined(__EMSCRIPTEN__)
++// In renderer/manganese/workers.cc: collects garbage if there is much.
++void ManganeseCollectBetweenTasks();
++#endif
++
+ namespace blink {
+ 
+ using ExitCode = WorkerThread::ExitCode;
+@@ -322,6 +327,9 @@ void WorkerThread::WillProcessTask(const base::PendingTask& pending_task,
+ 
+ void WorkerThread::DidProcessTask(const base::PendingTask& pending_task) {
+   DCHECK(IsCurrentThread());
++#if defined(__EMSCRIPTEN__)
++  ManganeseCollectBetweenTasks();
++#endif
+ 
+   // TODO(tzik): Move this to WorkerThreadScheduler::OnTaskCompleted(), so that
+   // metrics for microtasks are counted as a part of the preceding task.
 diff --git a/third_party/blink/renderer/modules/accessibility/BUILD.gn b/third_party/blink/renderer/modules/accessibility/BUILD.gn
 index 12a864b..9ae848b 100644
 --- a/third_party/blink/renderer/modules/accessibility/BUILD.gn
@@ -6610,6 +6786,20 @@ index 0a96ed9..0d5e2dd 100644
        exception_state.ThrowSecurityError(
            "Cache storage isn't available on detached context. No browser "
            "interface broker.");
+diff --git a/third_party/blink/renderer/modules/canvas/htmlcanvas/html_canvas_element_module.cc b/third_party/blink/renderer/modules/canvas/htmlcanvas/html_canvas_element_module.cc
+index 65d8171..dbae2f8 100644
+--- a/third_party/blink/renderer/modules/canvas/htmlcanvas/html_canvas_element_module.cc
++++ b/third_party/blink/renderer/modules/canvas/htmlcanvas/html_canvas_element_module.cc
+@@ -58,7 +58,9 @@ OffscreenCanvas* HTMLCanvasElementModule::transferControlToOffscreen(
+         DOMExceptionCode::kInvalidStateError,
+         "Cannot transfer control from a canvas for more than one time.");
+   } else {
++#if !defined(__EMSCRIPTEN__)
+     canvas.CreateLayer();
++#endif
+     offscreen_canvas = TransferControlToOffscreenInternal(script_state, canvas);
+   }
+ 
 diff --git a/third_party/blink/renderer/modules/clipboard/clipboard_item.h b/third_party/blink/renderer/modules/clipboard/clipboard_item.h
 index d473487..fc026af 100644
 --- a/third_party/blink/renderer/modules/clipboard/clipboard_item.h
@@ -7225,6 +7415,61 @@ index d611207..75bc436 100644
  
    public_deps = [ "//device/vr/public/mojom:vr_service_blink" ]
    deps = [
+diff --git a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc b/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
+index b2dc280..a7d239d 100644
+--- a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
++++ b/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.cc
+@@ -2042,6 +2042,17 @@ WebGLRenderingContextBase::PaintRenderingResultsToSnapshot(
+     return resource ? resource->Bitmap() : nullptr;
+   }
+ 
++#if defined(__EMSCRIPTEN__)
++  // The page is painted again, for something else in it. A layer of its own would
++  // still show what was drawn last, while for scripts the canvas is empty by now.
++  if (!must_paint_to_canvas_ && cached_snapshot_ && canvas() &&
++      canvas()->GetDocument().Lifecycle().GetState() ==
++          DocumentLifecycle::kInPaint &&
++      cached_snapshot_->Size() == GetDrawingBuffer()->Size()) {
++    return cached_snapshot_;
++  }
++#endif
++
+   bool cleared_content = ClearIfComposited(kClearCallerOther) != kSkipped;
+ 
+   if (resource_provider_.get() &&
+@@ -2070,8 +2081,15 @@ WebGLRenderingContextBase::PaintRenderingResultsToSnapshot(
+     }
+   }
+ 
++#if defined(__EMSCRIPTEN__)
++  // What draws here and what paints the page share nothing but memory.
++  CanvasNon2DResourceProvider* resource_provider = nullptr;
++  // The snapshot is of an earlier frame.
++  cached_snapshot_.reset();
++#else
+   CanvasNon2DResourceProvider* resource_provider =
+       GetSharedImageResourceProvider();
++#endif
+   if (!resource_provider) {
+     // As a last resort, try to create and return an unaccelerated snapshot.
+     // Match the SBI configuration to that produced when using GPU compositing:
+diff --git a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.h b/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.h
+index 2e5ca58..265a6ff 100644
+--- a/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.h
++++ b/third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.h
+@@ -720,7 +720,12 @@ class MODULES_EXPORT WebGLRenderingContextBase
+       SourceDrawingBuffer);
+ 
+   // CanvasRenderingContext implementation.
++#if defined(__EMSCRIPTEN__)
++  // It is painted with the page: see webgl.cc in renderer/manganese/.
++  bool IsComposited() const override { return false; }
++#else
+   bool IsComposited() const override { return true; }
++#endif
+   void PageVisibilityChanged() override;
+   void SizeChanged() override;
+   scoped_refptr<StaticBitmapImage> PaintRenderingResultsToSnapshot(
 diff --git a/third_party/blink/renderer/modules/webrtc/BUILD.gn b/third_party/blink/renderer/modules/webrtc/BUILD.gn
 index d4d290f..cc57340 100644
 --- a/third_party/blink/renderer/modules/webrtc/BUILD.gn
@@ -7242,7 +7487,7 @@ index d4d290f..cc57340 100644
    allow_circular_includes_from =
        [ "//third_party/blink/renderer/modules/mediastream" ]
 diff --git a/third_party/blink/renderer/platform/BUILD.gn b/third_party/blink/renderer/platform/BUILD.gn
-index 4d6a9ef..8f8e39e 100644
+index 4d6a9ef..0acfe3f 100644
 --- a/third_party/blink/renderer/platform/BUILD.gn
 +++ b/third_party/blink/renderer/platform/BUILD.gn
 @@ -303,7 +303,7 @@ config("blink_platform_pch") {
@@ -7254,7 +7499,16 @@ index 4d6a9ef..8f8e39e 100644
        precompiled_source =
            "//third_party/blink/renderer/platform/precompile_platform.h"
      }
-@@ -1740,6 +1740,9 @@ component("platform") {
+@@ -637,6 +637,8 @@ component("platform") {
+     "fonts/font_cache_client.h",
+     "fonts/font_cache_key.h",
+     "fonts/font_custom_platform_data.cc",
++    "fonts/manganese_web_font.cc",
++    "fonts/manganese_web_font.h",
+     "fonts/font_custom_platform_data.h",
+     "fonts/font_data.h",
+     "fonts/font_data_cache.cc",
+@@ -1740,6 +1742,9 @@ component("platform") {
        "fonts/linux/font_unique_name_lookup_linux.h",
      ]
    }
@@ -7307,6 +7561,90 @@ index 160a98c..e10676a 100644
  }
  
  // static
+diff --git a/third_party/blink/renderer/platform/blob/blob_data.h b/third_party/blink/renderer/platform/blob/blob_data.h
+index fa9cab9..e8e382f 100644
+--- a/third_party/blink/renderer/platform/blob/blob_data.h
++++ b/third_party/blink/renderer/platform/blob/blob_data.h
+@@ -48,6 +48,7 @@
+ #include "mojo/public/cpp/system/data_pipe.h"
+ #include "third_party/blink/public/mojom/blob/data_element.mojom-blink-forward.h"
+ #include "third_party/blink/public/mojom/blob/file_backed_blob_factory.mojom-blink-forward.h"
++#include "third_party/blink/renderer/platform/blob/manganese_blob_memory.h"
+ #include "third_party/blink/renderer/platform/platform_export.h"
+ #include "third_party/blink/renderer/platform/wtf/allocator/allocator.h"
+ #include "third_party/blink/renderer/platform/wtf/forward.h"
+@@ -249,6 +250,9 @@ class PLATFORM_EXPORT BlobDataHandle
+   const String type_;
+   const uint64_t size_;
+   const bool is_single_unknown_size_file_;
++#if defined(__EMSCRIPTEN__)
++  const manganese::BlobMemory memory_{size_};
++#endif
+   // This class is supposed to be thread safe. So to be able to use the mojo
+   // Blob interface from multiple threads store a PendingRemote combined with
+   // a lock, and make sure any access to the mojo interface is done protected
+diff --git b/third_party/blink/renderer/platform/blob/manganese_blob_memory.h b/third_party/blink/renderer/platform/blob/manganese_blob_memory.h
+new file mode 100644
+index 0000000..1aef3ec
+--- /dev/null
++++ b/third_party/blink/renderer/platform/blob/manganese_blob_memory.h
+@@ -0,0 +1,56 @@
++// Copyright 2027 The Manganese Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++// How much blobs hold. A browser process has their bytes elsewhere; here they are
++// in the same memory, and to a collector that is not told a blob of a hundred
++// megabytes is an object of a few bytes, which is not worth collecting.
++
++#ifndef THIRD_PARTY_BLINK_RENDERER_PLATFORM_BLOB_MANGANESE_BLOB_MEMORY_H_
++#define THIRD_PARTY_BLINK_RENDERER_PLATFORM_BLOB_MANGANESE_BLOB_MEMORY_H_
++
++#include <stddef.h>
++#include <stdint.h>
++
++#include <algorithm>
++#include <atomic>
++
++namespace manganese {
++
++class BlobMemory {
++ public:
++  // For as long as a handle of Blink's to a blob lives. Several for one blob are
++  // rare, and count as several.
++  explicit BlobMemory(uint64_t size)
++      : size_(size > kMost ? 0 : static_cast<size_t>(size)) {
++    made += size_;
++    all += size_;
++  }
++  BlobMemory(const BlobMemory&) = delete;
++  BlobMemory& operator=(const BlobMemory&) = delete;
++  ~BlobMemory() { all -= size_; }
++
++  // Whether this thread has made so much since its last collection that it is
++  // worth another.
++  static bool WantsCollection() {
++    return made > std::max<size_t>(kLeast, left);
++  }
++  static void Collected() {
++    made = 0;
++    left = all / 2;
++  }
++
++ private:
++  static constexpr uint64_t kMost = uint64_t{1} << 31;
++  static constexpr size_t kLeast = 48 * 1024 * 1024;
++
++  static inline constinit thread_local size_t made = 0;
++  static inline constinit thread_local size_t left = 0;
++  static inline constinit std::atomic<size_t> all = 0;
++
++  const size_t size_;
++};
++
++}  // namespace manganese
++
++#endif  // THIRD_PARTY_BLINK_RENDERER_PLATFORM_BLOB_MANGANESE_BLOB_MEMORY_H_
 diff --git a/third_party/blink/renderer/platform/fonts/font_cache.cc b/third_party/blink/renderer/platform/fonts/font_cache.cc
 index 372b109..7be8fc5 100644
 --- a/third_party/blink/renderer/platform/fonts/font_cache.cc
@@ -7395,7 +7733,7 @@ index cdeca58..064f552 100644
  #endif
  
 diff --git a/third_party/blink/renderer/platform/fonts/font_custom_platform_data.cc b/third_party/blink/renderer/platform/fonts/font_custom_platform_data.cc
-index def3822..1132b55 100644
+index def3822..6218ead 100644
 --- a/third_party/blink/renderer/platform/fonts/font_custom_platform_data.cc
 +++ b/third_party/blink/renderer/platform/fonts/font_custom_platform_data.cc
 @@ -49,6 +49,10 @@
@@ -7403,35 +7741,132 @@ index def3822..1132b55 100644
  #include "v8/include/v8.h"
  
 +#if defined(__EMSCRIPTEN__)
-+#include "third_party/blink/renderer/platform/fonts/manganese_known_fonts.h"
++#include "third_party/blink/renderer/platform/fonts/manganese_web_font.h"
 +#endif
 +
  namespace {
  
  constexpr SkFourByteTag kOpszTag = SkSetFourByteTag('o', 'p', 's', 'z');
-@@ -328,12 +332,22 @@ FontCustomPlatformData* FontCustomPlatformData::Create(
+@@ -92,6 +96,25 @@ FontCustomPlatformData::FontCustomPlatformData(PassKey,
+   }
+ }
+ 
++#if defined(__EMSCRIPTEN__)
++FontCustomPlatformData::FontCustomPlatformData(
++    PassKey,
++    scoped_refptr<manganese::WebFont> font)
++    : web_font_(std::move(font)), data_size_(web_font_->TakeSize()) {
++  if (v8::Isolate* isolate = v8::Isolate::TryGetCurrent()) {
++    external_memory_accounter_.Increase(isolate, data_size_);
++  }
++}
++#endif
++
++void FontCustomPlatformData::NeedTypeface() const {
++#if defined(__EMSCRIPTEN__)
++  if (!base_typeface_ && web_font_) {
++    base_typeface_ = web_font_->Use();
++  }
++#endif
++}
++
+ FontCustomPlatformData::~FontCustomPlatformData() {
+   if (v8::Isolate* isolate = v8::Isolate::TryGetCurrent()) {
+     // Safe cast since DecodedWebFont has max decompressed size of 128MB.
+@@ -112,6 +135,7 @@ const FontPlatformData* FontCustomPlatformData::GetFontPlatformData(
+     FontOrientation orientation,
+     const FontVariationSettings* variation_settings,
+     const FontPalette* palette) const {
++  NeedTypeface();
+   DCHECK(base_typeface_);
+ 
+   sk_sp<SkTypeface> return_typeface = base_typeface_;
+@@ -294,10 +318,12 @@ const FontPlatformData* FontCustomPlatformData::GetFontPlatformData(
+ }
+ 
+ Vector<VariationAxis> FontCustomPlatformData::GetVariationAxes() const {
++  NeedTypeface();
+   return VariableAxesNames::GetVariationAxes(base_typeface_);
+ }
+ 
+ String FontCustomPlatformData::FamilyNameForInspector() const {
++  NeedTypeface();
+   SkTypeface::LocalizedStrings* font_family_iterator =
+       base_typeface_->createFamilyNameIterator();
+   SkTypeface::LocalizedString localized_string;
+@@ -315,6 +341,7 @@ String FontCustomPlatformData::FamilyNameForInspector() const {
+ 
+ String FontCustomPlatformData::GetPostScriptNameOrFamilyNameForInspector()
+     const {
++  NeedTypeface();
+   SkString postscript_name;
+   bool success = base_typeface_->getPostScriptName(&postscript_name);
+   if (!success) {
+@@ -328,6 +355,13 @@ FontCustomPlatformData* FontCustomPlatformData::Create(
      SharedBuffer* buffer,
      String& ots_parse_message) {
    DCHECK(buffer);
 +#if defined(__EMSCRIPTEN__)
-+  // A page may load the same font again and again. One in memory is enough.
-+  std::string digest;
-+  if (sk_sp<SkTypeface> known = manganese::KnownFont(*buffer, digest)) {
-+    return Create(std::move(known), 0);
-+  }
-+#endif
++  scoped_refptr<manganese::WebFont> font =
++      manganese::WebFont::Find(*buffer, ots_parse_message);
++  return font ? MakeGarbageCollected<FontCustomPlatformData>(PassKey(),
++                                                             std::move(font))
++              : nullptr;
++#else
    base::expected<DecodedWebFont, String> decode_result =
        DecodedWebFont::Create(buffer);
    if (!decode_result.has_value()) {
-     ots_parse_message = std::move(decode_result).error();
-     return nullptr;
+@@ -336,6 +370,7 @@ FontCustomPlatformData* FontCustomPlatformData::Create(
    }
-+#if defined(__EMSCRIPTEN__)
-+  manganese::RememberFont(digest, decode_result->sk_typeface.get());
-+#endif
    return Create(std::move(decode_result->sk_typeface),
                  decode_result->decoded_size);
++#endif
  }
+ 
+ FontCustomPlatformData* FontCustomPlatformData::Create(
+diff --git a/third_party/blink/renderer/platform/fonts/font_custom_platform_data.h b/third_party/blink/renderer/platform/fonts/font_custom_platform_data.h
+index c6d6e28..9bf6238 100644
+--- a/third_party/blink/renderer/platform/fonts/font_custom_platform_data.h
++++ b/third_party/blink/renderer/platform/fonts/font_custom_platform_data.h
+@@ -51,6 +51,12 @@
+ 
+ class SkTypeface;
+ 
++#if defined(__EMSCRIPTEN__)
++namespace manganese {
++class WebFont;
++}
++#endif
++
+ namespace blink {
+ 
+ class FontPlatformData;
+@@ -66,6 +72,9 @@ class PLATFORM_EXPORT FontCustomPlatformData
+   using PassKey = base::PassKey<FontCustomPlatformData>;
+ 
+   FontCustomPlatformData(PassKey, sk_sp<SkTypeface>, size_t data_size);
++#if defined(__EMSCRIPTEN__)
++  FontCustomPlatformData(PassKey, scoped_refptr<manganese::WebFont>);
++#endif
+   FontCustomPlatformData(const FontCustomPlatformData&) = delete;
+   FontCustomPlatformData& operator=(const FontCustomPlatformData&) = delete;
+   ~FontCustomPlatformData();
+@@ -99,7 +108,14 @@ class PLATFORM_EXPORT FontCustomPlatformData
+   size_t DataSize() const { return data_size_; }
+ 
+  private:
+-  sk_sp<SkTypeface> base_typeface_;
++#if defined(__EMSCRIPTEN__)
++  // Null for those of the system.
++  scoped_refptr<manganese::WebFont> web_font_;
++#endif
++  // Of a web font, null while only its file is in memory.
++  mutable sk_sp<SkTypeface> base_typeface_;
++  // To be called before that is used.
++  void NeedTypeface() const;
+   size_t data_size_;
+ 
+   NO_UNIQUE_ADDRESS V8ExternalMemoryAccounterBase external_memory_accounter_;
 diff --git a/third_party/blink/renderer/platform/fonts/font_description.cc b/third_party/blink/renderer/platform/fonts/font_description.cc
 index d194820..ba574d1 100644
 --- a/third_party/blink/renderer/platform/fonts/font_description.cc
@@ -7526,79 +7961,186 @@ index a1db041..86900cd 100644
  
    // If `text-rendering: geometric-precision`, use subpixel positioning.
    // https://svgwg.org/svg2-draft/painting.html#TextRenderingProperty
-diff --git b/third_party/blink/renderer/platform/fonts/manganese_known_fonts.h b/third_party/blink/renderer/platform/fonts/manganese_known_fonts.h
+diff --git b/third_party/blink/renderer/platform/fonts/manganese_web_font.cc b/third_party/blink/renderer/platform/fonts/manganese_web_font.cc
 new file mode 100644
-index 0000000..9cd27d3
+index 0000000..06d28a5
 --- /dev/null
-+++ b/third_party/blink/renderer/platform/fonts/manganese_known_fonts.h
-@@ -0,0 +1,67 @@
++++ b/third_party/blink/renderer/platform/fonts/manganese_web_font.cc
+@@ -0,0 +1,111 @@
 +// Copyright 2027 The Manganese Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
 +
-+// The web fonts that are in use, by their files' contents, for those that are
-+// loaded more than once. Each thread has its own.
-+
-+#ifndef THIRD_PARTY_BLINK_RENDERER_PLATFORM_FONTS_MANGANESE_KNOWN_FONTS_H_
-+#define THIRD_PARTY_BLINK_RENDERER_PLATFORM_FONTS_MANGANESE_KNOWN_FONTS_H_
++#include "third_party/blink/renderer/platform/fonts/manganese_web_font.h"
 +
 +#include <map>
-+#include <string>
++#include <utility>
 +
++#include "base/check.h"
++#include "base/containers/span.h"
++#include "base/functional/bind.h"
++#include "base/task/single_thread_task_runner.h"
 +#include "crypto/hash.h"
++#include "third_party/blink/renderer/platform/fonts/web_font_decoder.h"
++
++namespace manganese {
++
++namespace {
++
++// Fonts that a page is about to show are used by then.
++constexpr base::TimeDelta kUntilDropped = base::Seconds(4);
++
++std::map<std::string, WebFont*>& Fonts() {
++  static thread_local std::map<std::string, WebFont*> fonts;
++  return fonts;
++}
++constinit thread_local bool g_tidying = false;
++
++base::expected<blink::DecodedWebFont, blink::String> Decode(
++    const std::vector<uint8_t>& file) {
++  blink::SegmentedBuffer buffer;
++  buffer.Append(base::as_chars(base::span(file)));
++  return blink::DecodedWebFont::Create(&buffer);
++}
++
++}  // namespace
++
++// static
++scoped_refptr<WebFont> WebFont::Find(const blink::SegmentedBuffer& buffer,
++                                     blink::String& message) {
++  std::vector<uint8_t> file;
++  file.reserve(buffer.size());
++  for (const auto& part : buffer) {
++    const auto bytes = base::as_bytes(part);
++    file.insert(file.end(), bytes.begin(), bytes.end());
++  }
++  std::string digest(crypto::hash::kSha256Size, 0);
++  crypto::hash::Hash(crypto::hash::kSha256, file,
++                     base::as_writable_byte_span(digest));
++  auto it = Fonts().find(digest);
++  if (it != Fonts().end()) {
++    return it->second;
++  }
++  auto decoded = Decode(file);
++  if (!decoded.has_value()) {
++    message = std::move(decoded).error();
++    return nullptr;
++  }
++  auto font = base::WrapRefCounted(
++      new WebFont(std::move(digest), std::move(file)));
++  font->typeface_ = std::move(decoded->sk_typeface);
++  font->decoded_at_ = base::TimeTicks::Now();
++  if (!g_tidying && base::SingleThreadTaskRunner::HasCurrentDefault()) {
++    g_tidying = true;
++    base::SingleThreadTaskRunner::GetCurrentDefault()->PostDelayedTask(
++        FROM_HERE, base::BindOnce(&WebFont::Tidy), kUntilDropped);
++  }
++  return font;
++}
++
++// static
++void WebFont::Tidy() {
++  g_tidying = false;
++  const base::TimeTicks old = base::TimeTicks::Now() - kUntilDropped;
++  for (auto& [digest, font] : Fonts()) {
++    if (font->used_ || !font->typeface_) {
++      continue;
++    }
++    if (font->decoded_at_ <= old) {
++      font->typeface_ = nullptr;
++    } else {
++      g_tidying = true;
++    }
++  }
++  if (g_tidying) {
++    base::SingleThreadTaskRunner::GetCurrentDefault()->PostDelayedTask(
++        FROM_HERE, base::BindOnce(&WebFont::Tidy), kUntilDropped / 2);
++  }
++}
++
++WebFont::WebFont(std::string digest, std::vector<uint8_t> file)
++    : digest_(std::move(digest)), file_(std::move(file)), size_(file_.size()) {
++  Fonts()[digest_] = this;
++}
++
++WebFont::~WebFont() {
++  Fonts().erase(digest_);
++}
++
++sk_sp<SkTypeface> WebFont::Use() {
++  used_ = true;
++  if (!typeface_) {
++    auto decoded = Decode(file_);
++    CHECK(decoded.has_value());  // It was before.
++    typeface_ = std::move(decoded->sk_typeface);
++  }
++  return typeface_;
++}
++
++}  // namespace manganese
+diff --git b/third_party/blink/renderer/platform/fonts/manganese_web_font.h b/third_party/blink/renderer/platform/fonts/manganese_web_font.h
+new file mode 100644
+index 0000000..1bacc1a
+--- /dev/null
++++ b/third_party/blink/renderer/platform/fonts/manganese_web_font.h
+@@ -0,0 +1,57 @@
++// Copyright 2027 The Manganese Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef THIRD_PARTY_BLINK_RENDERER_PLATFORM_FONTS_MANGANESE_WEB_FONT_H_
++#define THIRD_PARTY_BLINK_RENDERER_PLATFORM_FONTS_MANGANESE_WEB_FONT_H_
++
++#include <stddef.h>
++#include <stdint.h>
++
++#include <string>
++#include <vector>
++
++#include "base/memory/ref_counted.h"
++#include "base/time/time.h"
 +#include "third_party/blink/renderer/platform/wtf/shared_buffer.h"
++#include "third_party/blink/renderer/platform/wtf/text/wtf_string.h"
 +#include "third_party/skia/include/core/SkTypeface.h"
 +
 +namespace manganese {
 +
-+// Of weak references, each of which is the map's own.
-+inline std::map<std::string, SkTypeface*>& KnownFonts() {
-+  static thread_local std::map<std::string, SkTypeface*> fonts;
-+  return fonts;
-+}
++// A web font's file, and what it was decoded to for as long as that is worth its
++// place: some pages load hundreds of fonts of which they show a few, and decoded
++// each takes several times as much. One for all that have the same contents, as
++// pages load the same font again and again. Each thread has its own.
++class WebFont final : public base::RefCounted<WebFont> {
++ public:
++  // Decodes the file, as whoever loads a font is told whether it is one. Null if
++  // it is not, and then `message` may say why.
++  static scoped_refptr<WebFont> Find(const blink::SegmentedBuffer& file,
++                                     blink::String& message);
 +
-+// Sets `digest` for RememberFont(), and returns null if there is none.
-+inline sk_sp<SkTypeface> KnownFont(const blink::SegmentedBuffer& file,
-+                                   std::string& digest) {
-+  crypto::hash::Hasher hasher(crypto::hash::kSha256);
-+  for (const auto& part : file) {
-+    hasher.Update(base::as_bytes(part));
-+  }
-+  digest.resize(crypto::hash::kSha256Size);
-+  hasher.Finish(base::as_writable_byte_span(digest));
-+  auto it = KnownFonts().find(digest);
-+  return it != KnownFonts().end() && it->second->try_ref()
-+             ? sk_sp<SkTypeface>(it->second)
-+             : nullptr;
-+}
++  // For something to be shown. It stays decoded from then on.
++  sk_sp<SkTypeface> Use();
 +
-+inline void RememberFont(const std::string& digest, SkTypeface* font) {
-+  auto& fonts = KnownFonts();
-+  // Those that are gone, now and then.
-+  static thread_local size_t limit = 64;
-+  if (fonts.size() >= limit) {
-+    for (auto it = fonts.begin(); it != fonts.end();) {
-+      if (it->second->try_ref()) {
-+        it->second->unref();
-+        ++it;
-+      } else {
-+        it->second->weak_unref();
-+        it = fonts.erase(it);
-+      }
-+    }
-+    limit = fonts.size() * 2 + 64;
-+  }
-+  font->weak_ref();
-+  auto [it, added] = fonts.try_emplace(digest, font);
-+  if (!added) {
-+    it->second->weak_unref();
-+    it->second = font;
-+  }
-+}
++  // How much it holds, for the first who asks: the others share it.
++  size_t TakeSize() { return std::exchange(size_, 0); }
++
++ private:
++  friend class base::RefCounted<WebFont>;
++  WebFont(std::string digest, std::vector<uint8_t> file);
++  ~WebFont();
++
++  // Drops what has been decoded and not used for a while.
++  static void Tidy();
++
++  const std::string digest_;
++  const std::vector<uint8_t> file_;
++  sk_sp<SkTypeface> typeface_;
++  bool used_ = false;
++  base::TimeTicks decoded_at_;
++  size_t size_;
++};
 +
 +}  // namespace manganese
 +
-+#endif  // THIRD_PARTY_BLINK_RENDERER_PLATFORM_FONTS_MANGANESE_KNOWN_FONTS_H_
++#endif  // THIRD_PARTY_BLINK_RENDERER_PLATFORM_FONTS_MANGANESE_WEB_FONT_H_
 diff --git b/third_party/blink/renderer/platform/fonts/wasm/font_cache_wasm.cc b/third_party/blink/renderer/platform/fonts/wasm/font_cache_wasm.cc
 new file mode 100644
 index 0000000..7bb3926
@@ -7764,6 +8306,117 @@ index d55e983..9c84056 100644
  
    HeapMojoReceiver<viz::mojom::blink::CompositorFrameSinkClient,
                     BeginFrameProvider>
+diff --git a/third_party/blink/renderer/platform/graphics/offscreen_canvas_placeholder.cc b/third_party/blink/renderer/platform/graphics/offscreen_canvas_placeholder.cc
+index 80f23ab..7757c03 100644
+--- a/third_party/blink/renderer/platform/graphics/offscreen_canvas_placeholder.cc
++++ b/third_party/blink/renderer/platform/graphics/offscreen_canvas_placeholder.cc
+@@ -4,6 +4,13 @@
+ 
+ #include "third_party/blink/renderer/platform/graphics/offscreen_canvas_placeholder.h"
+ 
++#if defined(__EMSCRIPTEN__)
++#include <map>
++
++#include "base/no_destructor.h"
++#include "base/synchronization/lock.h"
++#include "third_party/blink/renderer/platform/graphics/static_bitmap_image.h"
++#endif
+ #include "base/task/single_thread_task_runner.h"
+ #include "third_party/blink/renderer/platform/graphics/canvas_resource.h"
+ #include "third_party/blink/renderer/platform/graphics/exported_canvas_resource.h"
+@@ -157,6 +164,50 @@ void OffscreenCanvasPlaceholder::SetOffscreenCanvasResource(
+   placeholder_frame_ = std::move(new_frame);
+ }
+ 
++#if defined(__EMSCRIPTEN__)
++namespace {
++
++struct Waiting {
++  base::Lock lock;
++  std::map<DOMNodeId, scoped_refptr<StaticBitmapImage>> images;
++};
++Waiting& WaitingImages() {
++  static base::NoDestructor<Waiting> waiting;
++  return *waiting;
++}
++
++}  // namespace
++
++void OffscreenCanvasPlaceholder::Show(
++    DOMNodeId placeholder_id,
++    scoped_refptr<base::SingleThreadTaskRunner> to,
++    scoped_refptr<StaticBitmapImage> image) {
++  image->Transfer();
++  {
++    base::AutoLock locked(WaitingImages().lock);
++    const bool is_asked = WaitingImages().images.contains(placeholder_id);
++    WaitingImages().images[placeholder_id] = std::move(image);
++    if (is_asked) {
++      return;
++    }
++  }
++  to->PostTask(FROM_HERE, base::BindOnce(
++      [](DOMNodeId id) {
++        scoped_refptr<StaticBitmapImage> newest;
++        {
++          base::AutoLock locked(WaitingImages().lock);
++          newest = std::move(WaitingImages().images[id]);
++          WaitingImages().images.erase(id);
++        }
++        if (auto* canvas = GetPlaceholderCanvasById(id)) {
++          canvas->shown_ = std::move(newest);
++          canvas->DidShow();
++        }
++      },
++      placeholder_id));
++}
++#endif
++
+ void OffscreenCanvasPlaceholder::SetClient(
+     base::WeakPtr<Client> client,
+     scoped_refptr<base::SingleThreadTaskRunner> task_runner) {
+diff --git a/third_party/blink/renderer/platform/graphics/offscreen_canvas_placeholder.h b/third_party/blink/renderer/platform/graphics/offscreen_canvas_placeholder.h
+index 7cac1be..fdbe2e4 100644
+--- a/third_party/blink/renderer/platform/graphics/offscreen_canvas_placeholder.h
++++ b/third_party/blink/renderer/platform/graphics/offscreen_canvas_placeholder.h
+@@ -26,6 +26,9 @@ namespace blink {
+ class Element;
+ class ElementImage;
+ class ExportedCanvasResource;
++#if defined(__EMSCRIPTEN__)
++class StaticBitmapImage;
++#endif
+ 
+ class PLATFORM_EXPORT OffscreenCanvasPlaceholder {
+   DISALLOW_NEW();
+@@ -126,6 +129,17 @@ class PLATFORM_EXPORT OffscreenCanvasPlaceholder {
+     return placeholder_frame_.get();
+   }
+ 
++#if defined(__EMSCRIPTEN__)
++  // There is no GPU process for a worker to send its frames to. The element gets
++  // the picture itself, and paints it with the page. From any thread; only the
++  // newest is kept for the main thread, which `to` runs on.
++  static void Show(DOMNodeId placeholder_id,
++                   scoped_refptr<base::SingleThreadTaskRunner> to,
++                   scoped_refptr<StaticBitmapImage> image);
++  const scoped_refptr<StaticBitmapImage>& ShownImage() const { return shown_; }
++  virtual void DidShow() {}
++#endif
++
+   bool IsOffscreenCanvasRegistered() const {
+     return placeholder_id_ != kInvalidDOMNodeId;
+   }
+@@ -154,6 +168,9 @@ class PLATFORM_EXPORT OffscreenCanvasPlaceholder {
+   bool PostSetAnimationStateToOffscreenCanvasThread(
+       AnimationState animation_state);
+ 
++#if defined(__EMSCRIPTEN__)
++  scoped_refptr<StaticBitmapImage> shown_;
++#endif
+   // Information about the Offscreen Canvas:
+   scoped_refptr<ExportedCanvasResource> placeholder_frame_;
+   base::WeakPtr<Client> client_;
 diff --git a/third_party/blink/renderer/platform/graphics/paint/geometry_mapper_transform_cache.cc b/third_party/blink/renderer/platform/graphics/paint/geometry_mapper_transform_cache.cc
 index 0c299f9..538e16f 100644
 --- a/third_party/blink/renderer/platform/graphics/paint/geometry_mapper_transform_cache.cc
@@ -7792,6 +8445,25 @@ index 0c299f9..538e16f 100644
        plane_root_transform_ = MakeGarbageCollected<PlaneRootTransform>();
        plane_root_transform_->plane_root = parent.plane_root();
        plane_root_transform_->to_plane_root.MakeIdentity();
+diff --git a/third_party/blink/renderer/platform/graphics/web_graphics_context_3d_provider_util.cc b/third_party/blink/renderer/platform/graphics/web_graphics_context_3d_provider_util.cc
+index f0f13aa..fdec09a 100644
+--- a/third_party/blink/renderer/platform/graphics/web_graphics_context_3d_provider_util.cc
++++ b/third_party/blink/renderer/platform/graphics/web_graphics_context_3d_provider_util.cc
+@@ -84,7 +84,13 @@ CreateWebGLGraphicsContextProvider(bool prefer_low_power_gpu,
+                                    Platform::WebGLContextType context_type,
+                                    Platform::WebGLContextInfo* gl_info,
+                                    const KURL& url) {
+-  if (IsMainThread()) {
++#if defined(__EMSCRIPTEN__)
++  // A worker makes its own: no other process has to be asked.
++  constexpr bool kHere = true;
++#else
++  const bool kHere = IsMainThread();
++#endif
++  if (kHere) {
+     return Platform::Current()->CreateWebGLGraphicsContextProvider(
+         prefer_low_power_gpu, fail_if_major_performance_caveat, context_type,
+         url, gl_info);
 diff --git a/third_party/blink/renderer/platform/heap/thread_state.cc b/third_party/blink/renderer/platform/heap/thread_state.cc
 index d96c1e5..99d5f45 100644
 --- a/third_party/blink/renderer/platform/heap/thread_state.cc

@@ -27,9 +27,6 @@ SSL_CTX* Context() {
     SSL_CTX_set_min_proto_version(made, TLS1_2_VERSION);
     SSL_CTX_set_verify(made, SSL_VERIFY_PEER, nullptr);
     SSL_CTX_set_grease_enabled(made, 1);
-    static constexpr uint8_t kAlpn[] = {8,   'h', 't', 't', 'p',
-                                        '/', '1', '.', '1'};
-    SSL_CTX_set_alpn_protos(made, kAlpn, sizeof(kAlpn));
     return made;
   }();
   return context;
@@ -87,7 +84,10 @@ EMSCRIPTEN_KEEPALIVE int tls_add_roots(const char* pem, int length) {
   return count;
 }
 
-EMSCRIPTEN_KEEPALIVE Connection* tls_open(const char* host, int is_address) {
+// `http2`: offers that besides HTTP/1.1.
+EMSCRIPTEN_KEEPALIVE Connection* tls_open(const char* host,
+                                          int is_address,
+                                          int http2) {
   auto* connection = new Connection;
   SSL* ssl = connection->ssl = SSL_new(Context());
   connection->input = BIO_new(BIO_s_mem());
@@ -106,6 +106,10 @@ EMSCRIPTEN_KEEPALIVE Connection* tls_open(const char* host, int is_address) {
     delete connection;
     return nullptr;
   }
+  static constexpr uint8_t kProtocols[] = {2,   'h', '2', 8,   'h', 't',
+                                           't', 'p', '/', '1', '.', '1'};
+  const size_t skip = http2 ? 0 : 3;
+  SSL_set_alpn_protos(ssl, kProtocols + skip, sizeof(kProtocols) - skip);
   SSL_set_connect_state(ssl);
   return connection;
 }
@@ -133,6 +137,14 @@ EMSCRIPTEN_KEEPALIVE int tls_send(Connection* connection,
 EMSCRIPTEN_KEEPALIVE int tls_handshake(Connection* connection) {
   ERR_clear_error();
   return connection->ToResult(SSL_do_handshake(connection->ssl));
+}
+
+// Whether HTTP/2 is what the server chose.
+EMSCRIPTEN_KEEPALIVE int tls_is_http2(Connection* connection) {
+  const uint8_t* name;
+  unsigned length;
+  SSL_get0_alpn_selected(connection->ssl, &name, &length);
+  return length == 2 && name[0] == 'h' && name[1] == '2';
 }
 
 EMSCRIPTEN_KEEPALIVE int tls_read(Connection* connection,

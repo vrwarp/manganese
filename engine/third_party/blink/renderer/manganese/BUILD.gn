@@ -125,6 +125,7 @@ executable("engine") {
     "location.h",
     "notifications.cc",
     "notifications.h",
+    "heap_profile.cc",
     "frame_policy.cc",
     "frame_policy.h",
     "host_fonts.cc",
@@ -178,6 +179,9 @@ executable("engine") {
     "touch_input.h",
     "websocket.cc",
     "websocket.h",
+    "webgl.cc",
+    "webgl.h",
+    "webgl_calls.h",
     "workers.cc",
     "workers.h",
   ]
@@ -244,6 +248,9 @@ executable("engine") {
     "-sINCOMING_MODULE_JS_API=instantiateWasm,noExitRuntime,print,printErr,wasmMemory",
     "-sENVIRONMENT=web,worker,node",
     "-sSTACK_SIZE=8388608",
+    # For webgl.cc.
+    "-sMAX_WEBGL_VERSION=2",
+    "-lGL",
     # For each thread. Blink asks for no size of its own.
     "-sDEFAULT_PTHREAD_STACK_SIZE=4194304",
     "-sINITIAL_MEMORY=268435456",
@@ -258,6 +265,8 @@ executable("engine") {
     # from the link become imports that report their name if called; data, null.
     "-sERROR_ON_UNDEFINED_SYMBOLS=0",
     "-Wl,--unresolved-symbols=ignore-all",
+    # See heap_profile.cc.
+    "-Wl,--wrap=malloc,--wrap=calloc,--wrap=realloc,--wrap=posix_memalign,--wrap=free",
     "-sMODULARIZE",
     "--post-js",
     rebase_path("threads.js", root_build_dir),

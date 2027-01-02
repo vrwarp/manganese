@@ -48,6 +48,7 @@
 #include "third_party/blink/renderer/manganese/blob_store.h"
 #include "third_party/blink/renderer/manganese/browser_interfaces.h"
 #include "third_party/blink/renderer/manganese/context_menu.h"
+#include "third_party/blink/renderer/platform/blob/manganese_blob_memory.h"
 #include "third_party/blink/renderer/manganese/document_fetch.h"
 #include "third_party/blink/renderer/manganese/downloads.h"
 #include "third_party/blink/renderer/manganese/fetch_loader.h"
@@ -711,6 +712,9 @@ bool ShouldCollectDroppedFrames() {
   // would interrupt what goes on.
   constexpr size_t kLeastAllocated = 96 * 1024 * 1024;
   constexpr size_t kLeastWhenDropped = 24 * 1024 * 1024;
+  if (BlobMemory::WantsCollection()) {
+    return true;
+  }
   if (manganese_cpp_heap_allocated >
       (g_frames_dropped
            ? kLeastWhenDropped
@@ -734,6 +738,7 @@ int CollectionsOfDroppedFrames() {
 
 void DroppedFramesCollected() {
   ++g_collections;
+  BlobMemory::Collected();
   g_memory_after_collection = MemoryInUse();
 }
 

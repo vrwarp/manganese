@@ -23,6 +23,7 @@
 #include "base/memory/ref_counted.h"
 #include "base/memory/weak_ptr.h"
 #include "base/message_loop/message_pump.h"
+#include "base/run_loop.h"
 #include "base/no_destructor.h"
 #include "base/synchronization/waitable_event.h"
 #include "base/threading/sequence_local_storage_slot.h"
@@ -66,6 +67,8 @@
 #include "third_party/blink/renderer/manganese/site.h"
 #include "third_party/blink/renderer/manganese/websocket.h"
 #include "third_party/blink/renderer/platform/blob/blob_data.h"
+#include "third_party/blink/renderer/platform/blob/manganese_blob_memory.h"
+#include "third_party/blink/renderer/platform/heap/thread_state.h"
 #include "third_party/blink/renderer/platform/loader/fetch/back_forward_cache_loader_helper.h"
 #include "third_party/blink/renderer/platform/loader/fetch/resource_response.h"
 #include "third_party/blink/renderer/platform/loader/fetch/url_loader/url_loader.h"
@@ -984,6 +987,25 @@ extern "C" EMSCRIPTEN_KEEPALIVE double manganese_next_work() {
 extern "C" EMSCRIPTEN_KEEPALIVE void manganese_thread_prepared() {
   manganese::ThreadPreparation::Get().Prepared();
   manganese_js_wake();
+}
+
+// In v8/src/heap/cppgc-js/cpp-heap.cc.
+extern "C" constinit thread_local size_t manganese_cpp_heap_allocated;
+extern "C" constinit thread_local size_t manganese_cpp_heap_marked;
+
+// For WorkerThread, after each of its tasks. Nothing on the stack has to do with
+// its heap then. The main thread's is collected by way of Engine.
+void ManganeseCollectBetweenTasks() {
+  constexpr size_t kLeast = 32 * 1024 * 1024;
+  if ((manganese_cpp_heap_allocated <=
+           std::max(kLeast, manganese_cpp_heap_marked) &&
+       !manganese::BlobMemory::WantsCollection()) ||
+      base::RunLoop::IsNestedOnCurrentThread()) {
+    return;
+  }
+  blink::ThreadState::Current()->CollectAllGarbageForTesting(
+      blink::ThreadState::StackState::kNoHeapPointers);
+  manganese::BlobMemory::Collected();
 }
 
 // For DedicatedWorker: where memory cannot be shared, there are no threads.

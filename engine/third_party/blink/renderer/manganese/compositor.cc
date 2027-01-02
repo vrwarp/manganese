@@ -60,6 +60,9 @@ namespace gpu {
 class ManganeseSharedImageInterface final : public SharedImageInterface {
  public:
   ManganeseSharedImageInterface() = default;
+  // `created` hears of each image before anyone else does.
+  explicit ManganeseSharedImageInterface(manganese::ImageCreated created)
+      : created_(std::move(created)) {}
 
   // Null for an image that nothing has been drawn into.
   sk_sp<SkSurface> SurfaceOf(const gpu::Mailbox& mailbox) {
@@ -122,6 +125,10 @@ class ManganeseSharedImageInterface final : public SharedImageInterface {
     return Create(info);
   }
   void UpdateSharedImage(const gpu::SyncToken&, const gpu::Mailbox&) override {}
+  void CreateSharedImagePool(
+      const gpu::SharedImagePoolId&,
+      mojo::PendingRemote<gpu::mojom::SharedImagePoolClientInterface>) override {}
+  void DestroySharedImagePool(const gpu::SharedImagePoolId&) override {}
   void UpdateSharedImage(const gpu::SyncToken&,
                          std::unique_ptr<gfx::GpuFence>,
                          const gpu::Mailbox&) override {}
@@ -171,10 +178,15 @@ class ManganeseSharedImageInterface final : public SharedImageInterface {
 
   scoped_refptr<gpu::ClientSharedImage> Create(
       const gpu::SharedImageInfo& info) {
+    const gpu::Mailbox mailbox = gpu::Mailbox::Generate();
+    if (created_) {
+      created_.Run(mailbox, info.size, info.format);
+    }
     return base::MakeRefCounted<gpu::ClientSharedImage>(
-        gpu::Mailbox::Generate(), info, gpu::SyncToken(), holder_,
-        gfx::EMPTY_BUFFER);
+        mailbox, info, gpu::SyncToken(), holder_, gfx::EMPTY_BUFFER);
   }
+
+  const manganese::ImageCreated created_;
 
   base::Lock lock_;
   std::map<gpu::Mailbox, sk_sp<SkSurface>> surfaces_;
@@ -678,6 +690,11 @@ bool TakeCompositorFrameDrawn() {
     drawn |= sink->TakeDrawn();
   }
   return drawn;
+}
+
+scoped_refptr<gpu::SharedImageInterface> CreateSharedImages(
+    ImageCreated created) {
+  return base::MakeRefCounted<Images>(std::move(created));
 }
 
 }  // namespace manganese
