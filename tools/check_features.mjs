@@ -775,7 +775,8 @@ const checks = {
     const app = await App.open(name, { '/': `${READY}<button id=b ${BUTTON}>go</button>
       <script>
       const { brands, platform } = navigator.userAgentData;
-      console.log('T is ' + [brands.map((one) => one.brand).includes('Manganese'),
+      console.log('T is ' + [brands.map((one) => one.brand).includes('Manganese') &&
+          navigator.userAgent.includes(' Manganese/'),
           platform, navigator.platform,
           // What is not there has to look so, and not crash.
           ...['RTCPeerConnection', 'fetchLater', 'PublicKeyCredential',
