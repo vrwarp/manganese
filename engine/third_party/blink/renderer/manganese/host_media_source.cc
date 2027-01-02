@@ -54,7 +54,10 @@ EM_JS(void,
                                             HEAPU8.slice(at, at + length));
       });
 EM_JS(int, manganese_js_is_type_supported, (const char* type), {
-  return Module["host"]["isTypeSupported"](UTF8ToString(type));
+  const source = self["MediaSource"] ?? self["ManagedMediaSource"];
+  const host = Module["host"];  // Not on a web worker's thread.
+  return (host ? host["isTypeSupported"](UTF8ToString(type))
+               : source?.["isTypeSupported"](UTF8ToString(type))) ? 1 : 0;
 });
 
 // For MediaSource.isTypeSupported() and MediaCapabilities, which are in Blink:

@@ -3465,6 +3465,32 @@ index 703d8e7..91d3586 100644
        precompiled_source = "//third_party/blink/renderer/build/linux/prefix.h"
      }
    }
+diff --git a/third_party/blink/renderer/bindings/core/v8/worker_or_worklet_script_controller.cc b/third_party/blink/renderer/bindings/core/v8/worker_or_worklet_script_controller.cc
+index e4cbe33..4badeaa 100644
+--- a/third_party/blink/renderer/bindings/core/v8/worker_or_worklet_script_controller.cc
++++ b/third_party/blink/renderer/bindings/core/v8/worker_or_worklet_script_controller.cc
+@@ -54,6 +54,11 @@
+ #include "third_party/blink/renderer/platform/wtf/vector.h"
+ #include "v8/include/v8.h"
+ 
++#if defined(__EMSCRIPTEN__)
++// In renderer/manganese/missing.cc.
++void ManganeseHideWhatIsMissing(v8::Local<v8::Context>);
++#endif
++
+ namespace blink {
+ 
+ WorkerOrWorkletScriptController::WorkerOrWorkletScriptController(
+@@ -269,6 +274,9 @@ void WorkerOrWorkletScriptController::Initialize(const KURL& url_for_debugger) {
+     // call this here.
+     PrepareForEvaluation();
+   }
++#if defined(__EMSCRIPTEN__)
++  ManganeseHideWhatIsMissing(script_state_->GetContext());
++#endif
+ }
+ 
+ void WorkerOrWorkletScriptController::PrepareForEvaluation() {
 diff --git a/third_party/blink/renderer/bindings/modules/v8/BUILD.gn b/third_party/blink/renderer/bindings/modules/v8/BUILD.gn
 index df02532..e59768f 100644
 --- a/third_party/blink/renderer/bindings/modules/v8/BUILD.gn
@@ -5694,6 +5720,27 @@ index 00cbcd2..8e66e95 100644
  #endif
  
  #endif  // THIRD_PARTY_BLINK_RENDERER_CORE_PRECOMPILE_CORE_H_
+diff --git a/third_party/blink/renderer/core/scroll/scrollable_area.cc b/third_party/blink/renderer/core/scroll/scrollable_area.cc
+index d9198e7..646de63 100644
+--- a/third_party/blink/renderer/core/scroll/scrollable_area.cc
++++ b/third_party/blink/renderer/core/scroll/scrollable_area.cc
+@@ -1383,6 +1383,16 @@ void ScrollableArea::InjectScrollbarGestureScroll(
+   if (!GetLayoutBox() || !GetLayoutBox()->GetFrame())
+     return;
+ 
++#if defined(__EMSCRIPTEN__)
++  // No thread handles input apart from this one, which can scroll right here.
++  if (gesture_type == WebInputEvent::Type::kGestureScrollUpdate) {
++    const_cast<ScrollableArea*>(this)->UserScroll(
++        granularity, delta, cc::ScrollSourceType::kRelativeScroll,
++        ScrollableArea::ScrollCallback());
++  }
++  return;
++#endif
++
+   if (granularity == ui::ScrollGranularity::kScrollByPrecisePixel ||
+       granularity == ui::ScrollGranularity::kScrollByPixel) {
+     // Pixel-based deltas need to be scaled up by the input event scale factor,
 diff --git a/third_party/blink/renderer/core/timing/performance.cc b/third_party/blink/renderer/core/timing/performance.cc
 index cfc4a25..8272fa2 100644
 --- a/third_party/blink/renderer/core/timing/performance.cc
@@ -5772,6 +5819,70 @@ index a78ac28..a466840 100644
    ]
  }
  
+diff --git a/third_party/blink/renderer/modules/broadcastchannel/broadcast_channel.cc b/third_party/blink/renderer/modules/broadcastchannel/broadcast_channel.cc
+index 2df3154..8b49471 100644
+--- a/third_party/blink/renderer/modules/broadcastchannel/broadcast_channel.cc
++++ b/third_party/blink/renderer/modules/broadcastchannel/broadcast_channel.cc
+@@ -17,6 +17,8 @@
+ #include "third_party/blink/public/mojom/use_counter/metrics/web_feature.mojom-shared.h"
+ #include "third_party/blink/public/platform/platform.h"
+ #include "third_party/blink/renderer/bindings/core/v8/serialization/serialized_script_value.h"
++#include "third_party/blink/renderer/core/frame/manganese_binder_hook.h"
++#include "mojo/public/cpp/bindings/generic_pending_receiver.h"
+ #include "third_party/blink/renderer/core/event_target_names.h"
+ #include "third_party/blink/renderer/core/events/message_event.h"
+ #include "third_party/blink/renderer/core/frame/local_dom_window.h"
+@@ -150,6 +152,9 @@ void BroadcastChannel::CloseInternal() {
+     receiver_.reset();
+   if (associated_remote_.is_bound())
+     associated_remote_.reset();
++#if defined(__EMSCRIPTEN__)
++  provider_.reset();
++#endif
+   feature_handle_for_scheduler_.reset();
+ }
+ 
+@@ -318,6 +323,17 @@ BroadcastChannel::BroadcastChannel(
+     if (!frame)
+       return;
+ 
++#if defined(__EMSCRIPTEN__)
++    mojo::GenericPendingReceiver generic(
++        provider_.BindNewPipeAndPassReceiver());
++    if (BindForManganese(execution_context, generic)) {
++      provider_->ConnectToChannel(
++          name_, receiver_.BindNewEndpointAndPassRemote(receiver_task_runner),
++          remote_client_.BindNewEndpointAndPassReceiver(client_task_runner));
++      SetupDisconnectHandlers();
++      return;
++    }
++#endif
+     frame->GetRemoteNavigationAssociatedInterfaces()->GetInterface(
+         associated_remote_.BindNewEndpointAndPassReceiver(
+             execution_context->GetTaskRunner(TaskType::kInternalDefault)));
+diff --git a/third_party/blink/renderer/modules/broadcastchannel/broadcast_channel.h b/third_party/blink/renderer/modules/broadcastchannel/broadcast_channel.h
+index 5ec59dd..b33867d 100644
+--- a/third_party/blink/renderer/modules/broadcastchannel/broadcast_channel.h
++++ b/third_party/blink/renderer/modules/broadcastchannel/broadcast_channel.h
+@@ -5,6 +5,7 @@
+ #ifndef THIRD_PARTY_BLINK_RENDERER_MODULES_BROADCASTCHANNEL_BROADCAST_CHANNEL_H_
+ #define THIRD_PARTY_BLINK_RENDERER_MODULES_BROADCASTCHANNEL_BROADCAST_CHANNEL_H_
+ 
++#include "mojo/public/cpp/bindings/remote.h"
+ #include "third_party/blink/public/mojom/broadcastchannel/broadcast_channel.mojom-blink.h"
+ #include "third_party/blink/renderer/bindings/core/v8/active_script_wrappable.h"
+ #include "third_party/blink/renderer/core/dom/events/event_target.h"
+@@ -124,6 +125,10 @@ class MODULES_EXPORT BroadcastChannel final
+   // instantiated from a worker execution context, this member is not used.
+   HeapMojoAssociatedRemote<mojom::blink::BroadcastChannelProvider>
+       associated_remote_;
++#if defined(__EMSCRIPTEN__)
++  // Instead of that one. The channel's two ends last as long as this does.
++  mojo::Remote<mojom::blink::BroadcastChannelProvider> provider_;
++#endif
+ };
+ 
+ }  // namespace blink
 diff --git a/third_party/blink/renderer/modules/clipboard/clipboard_item.h b/third_party/blink/renderer/modules/clipboard/clipboard_item.h
 index d473487..fc026af 100644
 --- a/third_party/blink/renderer/modules/clipboard/clipboard_item.h
@@ -5921,6 +6032,55 @@ index 3c9a9e2..b1b02d0 100644
      Promise<FileSystemDirectoryHandle> showDirectoryPicker(
          optional DirectoryPickerOptions options = {});
  };
+diff --git a/third_party/blink/renderer/modules/locks/lock_manager.cc b/third_party/blink/renderer/modules/locks/lock_manager.cc
+index f124005..0f3caad 100644
+--- a/third_party/blink/renderer/modules/locks/lock_manager.cc
++++ b/third_party/blink/renderer/modules/locks/lock_manager.cc
+@@ -17,6 +17,8 @@
+ #include "third_party/blink/renderer/bindings/modules/v8/v8_lock_granted_callback.h"
+ #include "third_party/blink/renderer/bindings/modules/v8/v8_lock_info.h"
+ #include "third_party/blink/renderer/bindings/modules/v8/v8_lock_manager_snapshot.h"
++#include "third_party/blink/renderer/core/frame/manganese_binder_hook.h"
++#include "mojo/public/cpp/bindings/generic_pending_receiver.h"
+ #include "third_party/blink/renderer/core/dom/abort_signal.h"
+ #include "third_party/blink/renderer/core/dom/dom_exception.h"
+ #include "third_party/blink/renderer/core/execution_context/navigator_base.h"
+@@ -387,9 +389,17 @@ void LockManager::RequestImpl(const LockOptions* options,
+                               ScriptPromiseResolver<IDLAny>* resolver) {
+   ExecutionContext* context = resolver->GetExecutionContext();
+   if (!service_.is_bound()) {
++#if defined(__EMSCRIPTEN__)
++    mojo::GenericPendingReceiver generic(service_.BindNewPipeAndPassReceiver(
++        context->GetTaskRunner(TaskType::kMiscPlatformAPI)));
++    if (!BindForManganese(context, generic)) {
++      context->GetBrowserInterfaceBroker().GetInterface(std::move(generic));
++    }
++#else
+     context->GetBrowserInterfaceBroker().GetInterface(
+         service_.BindNewPipeAndPassReceiver(
+             context->GetTaskRunner(TaskType::kMiscPlatformAPI)));
++#endif
+ 
+     if (!service_.is_bound()) {
+       resolver->RejectWithDOMException(DOMExceptionCode::kAbortError, "");
+@@ -478,9 +488,17 @@ void LockManager::QueryImpl(
+     ScriptPromiseResolver<LockManagerSnapshot>* resolver) {
+   ExecutionContext* context = resolver->GetExecutionContext();
+   if (!service_.is_bound()) {
++#if defined(__EMSCRIPTEN__)
++    mojo::GenericPendingReceiver generic(service_.BindNewPipeAndPassReceiver(
++        context->GetTaskRunner(TaskType::kMiscPlatformAPI)));
++    if (!BindForManganese(context, generic)) {
++      context->GetBrowserInterfaceBroker().GetInterface(std::move(generic));
++    }
++#else
+     context->GetBrowserInterfaceBroker().GetInterface(
+         service_.BindNewPipeAndPassReceiver(
+             context->GetTaskRunner(TaskType::kMiscPlatformAPI)));
++#endif
+ 
+     if (!service_.is_bound()) {
+       resolver->RejectWithDOMException(DOMExceptionCode::kAbortError, "");
 diff --git a/third_party/blink/renderer/modules/media_capabilities/BUILD.gn b/third_party/blink/renderer/modules/media_capabilities/BUILD.gn
 index 830b332..195b276 100644
 --- a/third_party/blink/renderer/modules/media_capabilities/BUILD.gn
@@ -5934,7 +6094,7 @@ index 830b332..195b276 100644
  }
  
 diff --git a/third_party/blink/renderer/modules/media_capabilities/media_capabilities.cc b/third_party/blink/renderer/modules/media_capabilities/media_capabilities.cc
-index 1dea63e..86b2f84 100644
+index 1dea63e..5deda10 100644
 --- a/third_party/blink/renderer/modules/media_capabilities/media_capabilities.cc
 +++ b/third_party/blink/renderer/modules/media_capabilities/media_capabilities.cc
 @@ -81,6 +81,11 @@
@@ -5949,7 +6109,19 @@ index 1dea63e..86b2f84 100644
  namespace blink {
  
  namespace {
-@@ -921,6 +926,33 @@ ScriptPromise<MediaCapabilitiesDecodingInfo> MediaCapabilities::decodingInfo(
+@@ -842,6 +847,11 @@ ScriptPromise<MediaCapabilitiesDecodingInfo> MediaCapabilities::decodingInfo(
+     // undefined. See comment above Promise() in script_promise_resolver.h
+     auto promise = resolver->Promise();
+ 
++#if defined(__EMSCRIPTEN__)
++    // WebRTC is not compiled.
++    resolver->Resolve(CreateDecodingInfoWith(false));
++    return promise;
++#endif
+     if (auto* handler = webrtc_decoding_info_handler_for_test_
+                             ? webrtc_decoding_info_handler_for_test_.get()
+                             : WebrtcDecodingInfoHandler::Instance()) {
+@@ -921,6 +931,33 @@ ScriptPromise<MediaCapabilitiesDecodingInfo> MediaCapabilities::decodingInfo(
      DCHECK(valid_content_type);
    }
  
@@ -5983,6 +6155,18 @@ index 1dea63e..86b2f84 100644
    // MSE support is cheap to check (regex matching). Do it first. Also, note
    // that MSE support is not implied by EME support, so do it irrespective of
    // whether we have a KeySystem configuration.
+@@ -1079,6 +1116,11 @@ ScriptPromise<MediaCapabilitiesInfo> MediaCapabilities::encodingInfo(
+     UseCounter::Count(ExecutionContext::From(script_state),
+                       WebFeature::kMediaCapabilitiesEncodingInfoWebrtc);
+ 
++#if defined(__EMSCRIPTEN__)
++    // WebRTC is not compiled.
++    resolver->Resolve(CreateEncodingInfoWith(false));
++    return promise;
++#endif
+     if (auto* handler = webrtc_encoding_info_handler_for_test_
+                             ? webrtc_encoding_info_handler_for_test_.get()
+                             : WebrtcEncodingInfoHandler::Instance()) {
 diff --git a/third_party/blink/renderer/modules/mediasource/media_source.cc b/third_party/blink/renderer/modules/mediasource/media_source.cc
 index d87d072..ebc2756 100644
 --- a/third_party/blink/renderer/modules/mediasource/media_source.cc

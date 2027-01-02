@@ -152,6 +152,8 @@ executable("engine") {
     "site_permissions.h",
     "tab.cc",
     "tab.h",
+    "missing.cc",
+    "missing.h",
     "page_drag.cc",
     "page_drag.h",
     "timing.cc",
