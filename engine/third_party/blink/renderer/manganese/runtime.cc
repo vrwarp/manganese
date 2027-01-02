@@ -345,7 +345,10 @@ blink::scheduler::WebThreadScheduler* InitializeRuntime() {
   // Async scripts wait for the parser. Scripts run slowly here while the relay
   // is quick, so a large one could otherwise hold up, and run ahead of, the
   // rest of a page whose author only ever saw it arrive last.
-  base::FeatureList::InitInstance("DelayAsyncScriptExecution", std::string());
+  // The second looks at every link of a page, after each layout, for a browser
+  // process to guess where the user will go.
+  base::FeatureList::InitInstance("DelayAsyncScriptExecution",
+                                  "NavigationPredictor");
   SkGraphics::Init();
 
   CHECK(base::i18n::InitializeICU());
@@ -409,6 +412,9 @@ blink::scheduler::WebThreadScheduler* InitializeRuntime() {
   for (const char* feature :
        {"FedCm", "FedCmMultipleIdentityProviders", "FedCmMultipleRequests",
         "WebAuth", "WebOTP", "FontAccess",
+        // Buttons whose text and whose dialog a browser brings with it.
+        "GeolocationElement", "InstallElement", "LoginElement",
+        "UserMediaElement", "UserMediaElementLegacy",
         // Would have to go on when all of a site's pages are gone.
         "SharedWorkerExtendedLifetime"}) {
     blink::WebRuntimeFeatures::EnableFeatureFromString(feature, false);

@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <string>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -41,20 +42,25 @@ class Consumers final : public base::MemoryConsumerRegistry {
 
   // Those of this thread.
   void Release() {
-    for (base::MemoryConsumer* consumer : OfThisThread()) {
+    const auto all = OfThisThread();
+    for (base::MemoryConsumer* consumer : all) {
       // One may end another.
-      if (std::ranges::contains(OfThisThread(), consumer)) {
+      if (Has(consumer)) {
         NotifyUpdateMemoryLimit(consumer,
                                 base::MemoryLimit::CriticalPressureThreshold());
         NotifyReleaseMemory(consumer);
+        if (Has(consumer)) {
+          NotifyUpdateMemoryLimit(consumer, base::MemoryLimit::Default());
+        }
       }
-    }
-    for (base::MemoryConsumer* consumer : OfThisThread()) {
-      NotifyUpdateMemoryLimit(consumer, base::MemoryLimit::Default());
     }
   }
 
  private:
+  bool Has(base::MemoryConsumer* consumer) {
+    base::AutoLock locked(lock_);
+    return consumers_.contains(consumer);
+  }
   std::vector<base::MemoryConsumer*> OfThisThread() {
     base::AutoLock locked(lock_);
     std::vector<base::MemoryConsumer*> found;
@@ -72,16 +78,16 @@ class Consumers final : public base::MemoryConsumerRegistry {
                              base::MemoryConsumerTraits,
                              base::MemoryConsumer* consumer) override {
     base::AutoLock locked(lock_);
-    consumers_.emplace_back(consumer, base::PlatformThread::CurrentId());
+    consumers_[consumer] = base::PlatformThread::CurrentId();
   }
   void OnMemoryConsumerRemoved(uint32_t, base::MemoryConsumer* consumer) override {
     base::AutoLock locked(lock_);
-    std::erase_if(consumers_,
-                  [&](const auto& one) { return one.first == consumer; });
+    consumers_.erase(consumer);
   }
 
   base::Lock lock_;
-  std::vector<std::pair<base::MemoryConsumer*, base::PlatformThreadId>> consumers_;
+  // Each file that a page has loaded is one.
+  std::unordered_map<base::MemoryConsumer*, base::PlatformThreadId> consumers_;
 };
 
 base::TimeTicks g_tab_closed;
@@ -90,9 +96,21 @@ base::TimeTicks g_released;
 bool g_released_settled = false;  // Since memory last grew by much.
 size_t g_in_use_after = 0;
 
-size_t MemoryInUse() {
-  return static_cast<size_t>(static_cast<uint32_t>(mallinfo().uordblks)) +
-         partition_alloc::internal::g_manganese_page_pool.Taken();
+// Walks through all of malloc's memory, which takes longer the more there is. So
+// `old` says how old an answer may be, and looking takes 1% of the time at most.
+size_t MemoryInUse(base::TimeDelta old = base::TimeDelta()) {
+  static base::TimeTicks looked;
+  static base::TimeDelta took;
+  static size_t in_use = 0;
+  const base::TimeTicks now = base::TimeTicks::Now();
+  if (looked.is_null() || now - looked > std::max(old, 100 * took) ||
+      old.is_zero()) {
+    in_use = static_cast<size_t>(static_cast<uint32_t>(mallinfo().uordblks)) +
+             partition_alloc::internal::g_manganese_page_pool.Taken();
+    looked = now;
+    took = base::TimeTicks::Now() - now;
+  }
+  return in_use;
 }
 
 Consumers& GetConsumers() {
@@ -123,7 +141,7 @@ bool ShouldReleaseMemory() {
   // has to happen well before.
   constexpr size_t kLeast = 600 * 1024 * 1024;
   constexpr size_t kLeastMore = 128 * 1024 * 1024;
-  const size_t in_use = MemoryInUse();
+  const size_t in_use = MemoryInUse(base::Seconds(2));
   if (in_use > std::max(kLeast, g_in_use_after + kLeastMore)) {
     g_released_settled = false;
     return true;
@@ -142,7 +160,8 @@ bool ShouldReleaseMemory() {
 bool ShouldReleaseMemoryWhenIdle() {
   constexpr size_t kLeast = 200 * 1024 * 1024;
   constexpr size_t kLeastMore = 32 * 1024 * 1024;
-  return MemoryInUse() > std::max(kLeast, g_in_use_after + kLeastMore);
+  return MemoryInUse(base::Seconds(2)) >
+         std::max(kLeast, g_in_use_after + kLeastMore);
 }
 
 void ReleaseMemory() {

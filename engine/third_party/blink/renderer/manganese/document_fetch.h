@@ -12,7 +12,10 @@
 #include <memory>
 #include <string>
 
+#include "base/memory/ref_counted.h"
 #include "base/memory/weak_ptr.h"
+#include "base/time/time.h"
+#include "third_party/blink/renderer/manganese/arriving_body.h"
 #include "third_party/blink/renderer/manganese/cookies.h"
 #include "third_party/blink/renderer/manganese/fetch_loader.h"
 
@@ -49,6 +52,11 @@ class DocumentFetch {
   // Cancels.
   ~DocumentFetch();
 
+  // For the callback: what comes after the response that it is given, or null if
+  // that has the whole body.
+  std::unique_ptr<ArrivingBody> TakeRest() { return std::move(rest_); }
+  base::TimeTicks started() const { return started_; }
+
  private:
   explicit DocumentFetch(HostFetchCallback callback);
 
@@ -56,6 +64,9 @@ class DocumentFetch {
   void SetFrame(blink::WebLocalFrame* frame);
   void Start(const GURL& url, std::string headers, std::string body);
   void Send(const GURL& url, std::string headers, std::string body);
+  void OnHead(HostResponse head, int64_t length);
+  void OnData(std::vector<uint8_t> data);
+  void OnEnd(bool ok);
   void OnResponse(HostResponse response);
 
   RequestContext context_;
@@ -64,6 +75,13 @@ class DocumentFetch {
   // Null for a new tab. It outlives this, which goes with its navigation.
   blink::WebLocalFrame* frame_ = nullptr;
   HostResponse from_worker_;
+  // From the network. A document that is shown has its body in `rest_`, and
+  // anything else in `head_`, which then is given whole.
+  HostResponse head_;
+  std::unique_ptr<ArrivingBody> rest_;
+  using Shown = base::RefCountedData<base::WeakPtr<ArrivingBody>>;
+  scoped_refptr<Shown> shown_;
+  const base::TimeTicks started_ = base::TimeTicks::Now();
   base::WeakPtrFactory<DocumentFetch> weak_factory_{this};
 };
 

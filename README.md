@@ -115,6 +115,8 @@ Chromium.
 
 - No video calls (WebRTC), camera, microphone, passkeys or WebGPU for pages. They
   look absent to a page, which can then do without.
+- PDFs are shown over their tab by Mozilla's pdf.js, without forms that compute and
+  without a search. One inside another page is a link to a tab of its own.
 - WebGL is the browser's own, and its pictures pass through memory to be painted
   with the page, so a large canvas costs more than in the browser itself. Safari
   allows few pages at once to have it. It has not been tried there.
@@ -210,11 +212,12 @@ Chromium.
   them.
 - Files are kept as HTTP says, up to 300 MB, for each site apart, and with
   scripts what V8 compiled of them.
-- WebSockets, server-sent events and streamed `fetch` bodies work, over
-  HTTP/1.1. WebSockets have no `permessage-deflate`. A Wisp
+- WebSockets, server-sent events and streamed `fetch` bodies work, over HTTP/2
+  where a site has it, but for WebSockets, which have no
+  `permessage-deflate`. A Wisp
   client cannot slow a sender, so what a page is slow to read waits in the
-  browser's memory. Documents are still loaded whole before they are shown, and
-  request bodies are sent whole.
+  browser's memory. HTML is shown while it arrives, other documents and what a
+  service worker answers only once they are whole. Request bodies are sent whole.
 - Dragging within a page works with a mouse, and on a touch screen after a long
   press that moves. Nothing can be dragged out to another app. Dropping files,
   text and links from your computer onto a page works, but not folders,

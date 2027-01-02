@@ -885,6 +885,35 @@ const checks = {
     return app;
   },
 
+  // The same in a web worker, with a canvas of its own: only the main thread can ask
+  // for a font.
+  async workerfont(name) {
+    const app = await App.open(name, {
+      '/': `<meta charset="utf-8"><script>
+          const worker = new Worker('/worker.js');
+          worker.onmessage = ({ data }) => console.log('T ' + data);
+          </script>${READY}`,
+      '/worker.js': ['text/javascript', `(async () => {
+          const context = new OffscreenCanvas(100, 100).getContext('2d');
+          for (let i = 0; i < 60; ++i) {
+            context.clearRect(0, 0, 100, 100);
+            context.font = '60px Arial';
+            context.fillText('\u{1f600}', 5, 70);
+            const { data } = context.getImageData(0, 0, 100, 100);
+            let color = 0;
+            for (let j = 0; j < data.length; j += 4) {
+              if (data[j] - data[j + 2] > 90) ++color;
+            }
+            if (color > 500) return postMessage('drew it');
+            await new Promise((resolve) => setTimeout(resolve, 200));
+          }
+          postMessage('drew nothing');
+        })()`],
+    });
+    equal(await app.hears('drew'), 'drew it', 'emoji');
+    return app;
+  },
+
   // Files that a page makes are collected, though to Blink each is a small object.
   async blobs(name) {
     const app = await App.open(name, {
@@ -2009,6 +2038,95 @@ const checks = {
     equal(await putAway(), false, 'one that asks before it is left');
     await app.button('Back').click();
     await app.hears('ready');
+    return app;
+  },
+  // A document is shown while it arrives, and what it names is fetched meanwhile.
+  async arrives(name) {
+    let end;
+    const app = await App.open(name, {
+      '/': `${READY}<a href="/slow" style="display:block;height:60px">on</a>`,
+      '/style.css': ['text/css', 'p { height: 100px }'],
+      '/slow': (_, reply) => {
+        reply.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+        reply.write(`<title>slow</title><link rel=stylesheet href=/style.css><p>one</p>
+          <script>requestAnimationFrame(() => requestAnimationFrame(() =>
+            console.log('T part ' + document.querySelector('p').offsetHeight +
+                        ' ' + document.readyState)))</script><p>h`);
+        // A letter in two halves.
+        reply.write(Buffer.from([0xc3]));
+        end = () => reply.end(Buffer.concat([Buffer.from([0xa9]), Buffer.from(
+            '</p><script>console.log("T all " + document.querySelectorAll("p")[1]' +
+            '.textContent.codePointAt(1))</script>')]));
+      },
+      '/cut': (request, reply) => {
+        reply.writeHead(200, { 'content-type': 'text/html', 'content-length': 9999 });
+        reply.write('<script>onload=()=>console.log("T cut "+document.readyState)' +
+                    '</script>');
+        setTimeout(() => request.socket.destroy(), 300);
+      } });
+    await app.click(20, 30);
+    equal(await app.hears('part '), 'part 100 loading', 'before its end has come');
+    end();
+    equal(await app.hears('all '), 'all 233', 'a letter that came in halves');
+    await app.page.locator('#address').fill(app.url('/cut'));
+    await app.page.locator('#address').press('Enter');
+    equal(await app.hears('cut '), 'cut complete', 'one that is cut off');
+    return app;
+  },
+  // A source that names its codecs is judged by what the browser plays.
+  async sources(name) {
+    const app = await App.open(name, { '/': `<video preload=none>
+        <source src=/a type="application/dash+xml">
+        <source src=/b type='video/webm; codecs="vp9, opus"'></video>${READY}
+      <script>onload = () => setTimeout(() => {
+        const video = document.querySelector('video');
+        console.log('T source ' + video.currentSrc.slice(-2) + ' ' +
+                    video.networkState);
+      }, 500);</script>` });
+    equal(await app.hears('source '), 'source /b 1', 'the one that is taken');
+    return app;
+  },
+  // A PDF lies over its tab, and is part of its history.
+  async pdf(name) {
+    const parts = ['<</Type/Catalog/Pages 2 0 R>>',
+      '<</Type/Pages/Kids[3 0 R 3 0 R]/Count 2>>',
+      '<</Type/Page/Parent 2 0 R/MediaBox[0 0 400 300]/Contents 4 0 R' +
+          '/Resources<</Font<</F 5 0 R>>>>>>',
+      '<</Length 42>>stream\nBT /F 24 Tf 40 200 Td (Words in a PDF) Tj ET  \nendstream',
+      '<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>'];
+    const file = '%PDF-1.4\n' + parts.map((part, i) =>
+        `${i + 1} 0 obj${part}endobj\n`).join('') + 'trailer<</Root 1 0 R>>';
+    const app = await App.open(name, {
+      '/a%20file.pdf': ['application/pdf', file],
+      '/': `<title>before</title><a href="/a%20file.pdf"
+          style="display:block;height:60px">on</a>${READY}` });
+    const { page } = app;
+    await app.click(20, 30);
+    await app.until('the text of the PDF', async () =>
+        /Words in a PDF/.test(await page.locator('#pdf').innerText().catch(() => '')));
+    equal(await page.locator('#pdf .bar output').textContent(), '1 of 2', 'its pages');
+    equal(await page.title(), 'a file.pdf', 'the title');
+    await app.button('Back').click();
+    await app.hears('ready');
+    equal(await page.locator('#pdf').isHidden(), true, 'whether it is gone');
+    await app.button('Forward').click();
+    await app.until('it again', () => page.locator('#pdf .textLayer').first().isVisible());
+    await app.button('New tab').first().click();
+    equal(await page.locator('#pdf').isHidden(), true, 'over another tab');
+    return app;
+  },
+  // What pages are told of their own speed, which some wait for.
+  async told(name) {
+    const app = await App.open(name, { '/': `<h1>Words</h1>${READY}<script>
+      for (const type of ['paint', 'largest-contentful-paint', 'first-input']) {
+        new PerformanceObserver((list) => {
+          for (const { name } of list.getEntries()) console.log('T ' + type + ' ' + name);
+        }).observe({ type, buffered: true });
+      }</script>` });
+    await app.hears('paint first-contentful-paint');
+    await app.hears('largest-contentful-paint');
+    await app.click(40, 40);
+    await app.hears('first-input pointerdown');
     return app;
   },
   async letgo(name) {

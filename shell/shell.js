@@ -6,6 +6,7 @@ import { keepFastDuringInput } from './display-rate.js';
 import { gpuMemory, openDevice } from './gpu-device.js';
 import { servePage } from './gpu-remote.js';
 import { createHome } from './home.js';
+import { createPdf } from './pdf.js';
 import { keepUpdated, useNextVersion } from './updates.js';
 import { createFields } from './autofill.js';
 import { createKeyboard } from './keyboard.js';
@@ -78,6 +79,15 @@ const fields = createFields({
   fill: (values) => send('autofill', { values }),
 });
 const keyboard = createKeyboard({ keys, fields, view: $('view'), send });
+const pdf = createPdf({
+  element: $('pdf'),
+  onOpen: (url) => {
+    tabs.open();
+    navigate(url);
+  },
+  onSave: ({ name, bytes }) =>
+      save({ name, blob: new Blob([bytes], { type: 'application/pdf' }) }),
+});
 const home = createHome({
   element: $('home'),
   open(url) {
@@ -185,6 +195,7 @@ function showTab(tab) {
   momentum?.stop();
   if (tabs.front.home) home.show();
   else home.hide();
+  pdf.show(tabs.front);
   if (!tab.popup) $('address').blur();
   sleep.see(tab);
   if (ready) {
@@ -213,6 +224,7 @@ function showTab(tab) {
   showToolbar();
   // A new tab takes an address; the others their keys.
   if (tab.home && !tab.url && !tab.pending) $('address').focus();
+  else if (pdf.show(tab) && !tab.home) pdf.focus(tab);
   else keyboard.focus();
 }
 
@@ -442,6 +454,8 @@ const handlers = {
     tab.url = url;
     tab.pending = undefined;
     if (!sameDocument) {
+      pdf.close(tab);
+      pdf.show(tabs.front);
       tab.title = '';
       tab.blocked = null;
       tab.asked = 0;
@@ -461,6 +475,13 @@ const handlers = {
     if (tab === tabs.active) showToolbar();
     tabs.changed();
     setTimeout(() => keepTab(tab), 2000);
+  },
+  // Comes after `committed`, which ends the one before.
+  pdf({ tab: id, name, bytes }) {
+    const tab = tabOf({ tab: id });
+    if (!tab) return;
+    pdf.open(tab, { name, bytes });
+    if (pdf.show(tabs.front) && tab === tabs.active && !tab.home) pdf.focus(tab);
   },
   history(data) {
     const tab = tabOf(data);
@@ -488,7 +509,9 @@ const handlers = {
   },
   tabClosed({ tab }) {
     const closed = tabs.byId(tab);
-    if (closed) tabs.remove(closed);
+    if (!closed) return;
+    pdf.close(closed);
+    tabs.remove(closed);
   },
   // window.focus(), or a link or window.open() that named the tab.
   tabFocus({ tab }) {

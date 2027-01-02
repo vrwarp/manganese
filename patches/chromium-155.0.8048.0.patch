@@ -5760,7 +5760,7 @@ index cdea5a6..ff0865f 100644
   private:
    Member<Document> document_;
 diff --git a/third_party/blink/renderer/core/html/media/html_media_element.cc b/third_party/blink/renderer/core/html/media/html_media_element.cc
-index 550e100..049a8ed 100644
+index 550e100..07d7fd6 100644
 --- a/third_party/blink/renderer/core/html/media/html_media_element.cc
 +++ b/third_party/blink/renderer/core/html/media/html_media_element.cc
 @@ -143,6 +143,10 @@
@@ -5774,7 +5774,24 @@ index 550e100..049a8ed 100644
  namespace blink {
  
  using WeakMediaElementSet = GCedHeapHashSet<WeakMember<HTMLMediaElement>>;
-@@ -398,9 +402,15 @@ MIMETypeRegistry::SupportsType HTMLMediaElement::GetSupportsType(
+@@ -314,9 +318,16 @@ bool CanLoadURL(const KURL& url, const String& content_type_str) {
+   // knows it cannot render.
+   if (content_mime_type != "application/octet-stream" ||
+       content_type_codecs.empty()) {
++#if defined(__EMSCRIPTEN__)
++    // The host's browser decodes, so it says what it can.
++    return manganese_can_play_type(content_mime_type.Utf8().c_str(),
++                                   content_type_codecs.Utf8().c_str()) !=
++           MIMETypeRegistry::kNotSupported;
++#else
+     return MIMETypeRegistry::SupportsMediaMIMEType(content_mime_type,
+                                                    content_type_codecs) !=
+            MIMETypeRegistry::kNotSupported;
++#endif
+   }
+ 
+   return false;
+@@ -398,9 +409,15 @@ MIMETypeRegistry::SupportsType HTMLMediaElement::GetSupportsType(
    // |contentType| could be handled using ParsedContentType, but there are
    // still a lot of sites using codec strings that don't work with the
    // stricter parsing rules.
@@ -6930,6 +6947,64 @@ index 0264792..73aa26c 100644
  
        HeapMojoRemote<network::mojom::blink::RestrictedCookieManager> backend(
            execution_context);
+diff --git a/third_party/blink/renderer/modules/credentialmanagement/credential_manager_proxy.cc b/third_party/blink/renderer/modules/credentialmanagement/credential_manager_proxy.cc
+index ff17c4a..1668d83 100644
+--- a/third_party/blink/renderer/modules/credentialmanagement/credential_manager_proxy.cc
++++ b/third_party/blink/renderer/modules/credentialmanagement/credential_manager_proxy.cc
+@@ -10,8 +10,36 @@
+ #include "third_party/blink/renderer/platform/bindings/script_state.h"
+ #include "third_party/blink/renderer/platform/runtime_enabled_features.h"
+ 
++#if defined(__EMSCRIPTEN__)
++#include "mojo/public/cpp/bindings/self_owned_receiver.h"
++#endif
++
+ namespace blink {
+ 
++#if defined(__EMSCRIPTEN__)
++namespace {
++
++// There is no store of passwords to ask. Pages are told that the user has none
++// for them, and not that something failed.
++class NoCredentials final : public mojom::blink::CredentialManager {
++ public:
++  void Store(mojom::blink::CredentialInfoPtr, StoreCallback done) override {
++    std::move(done).Run();
++  }
++  void PreventSilentAccess(PreventSilentAccessCallback done) override {
++    std::move(done).Run();
++  }
++  void Get(mojom::blink::CredentialMediationRequirement,
++           bool,
++           const Vector<KURL>&,
++           GetCallback done) override {
++    std::move(done).Run(mojom::blink::CredentialManagerError::SUCCESS, nullptr);
++  }
++};
++
++}  // namespace
++#endif
++
+ CredentialManagerProxy::CredentialManagerProxy(LocalDOMWindow& window)
+     : Supplement<LocalDOMWindow>(window),
+       authenticator_(window.GetExecutionContext()),
+@@ -27,9 +55,16 @@ mojom::blink::CredentialManager* CredentialManagerProxy::CredentialManager() {
+   if (!credential_manager_.is_bound()) {
+     LocalFrame* frame = GetSupplementable()->GetFrame();
+     DCHECK(frame);
++#if defined(__EMSCRIPTEN__)
++    mojo::MakeSelfOwnedReceiver(
++        std::make_unique<NoCredentials>(),
++        credential_manager_.BindNewPipeAndPassReceiver(
++            frame->GetTaskRunner(TaskType::kUserInteraction)));
++#else
+     frame->GetBrowserInterfaceBroker().GetInterface(
+         credential_manager_.BindNewPipeAndPassReceiver(
+             frame->GetTaskRunner(TaskType::kUserInteraction)));
++#endif
+   }
+   return credential_manager_.get();
+ }
 diff --git a/third_party/blink/renderer/modules/encryptedmedia/navigator_request_media_key_system_access.cc b/third_party/blink/renderer/modules/encryptedmedia/navigator_request_media_key_system_access.cc
 index 1e8d7ec..743ead8 100644
 --- a/third_party/blink/renderer/modules/encryptedmedia/navigator_request_media_key_system_access.cc
@@ -14136,6 +14211,25 @@ index 4f3f3f5..8664ec7 100644
    // Fuchsia uses OSExchangeDataProviderNonBacked since a platform-specific
    // implementation is not planned. See crbug.com/42050646 for context.
    return std::make_unique<OSExchangeDataProviderNonBacked>();
+diff --git a/ui/base/resource/resource_bundle.cc b/ui/base/resource/resource_bundle.cc
+index d1ee681..ac243f1 100644
+--- a/ui/base/resource/resource_bundle.cc
++++ b/ui/base/resource/resource_bundle.cc
+@@ -1297,6 +1297,14 @@ std::u16string ResourceBundle::GetLocalizedStringImpl(int resource_id) const {
+     // Fall back on the main data pack (shouldn't be any strings here except
+     // in unittests).
+     data = GetRawDataResource(resource_id);
++#if defined(__EMSCRIPTEN__)
++    // Of something new in Blink that was not seen to need one. Not worth ending
++    // everything for.
++    if (data->empty()) {
++      LOG(ERROR) << "Unable to find resource: " << resource_id;
++      return std::u16string();
++    }
++#endif
+     CHECK(!data->empty())
+         << "Unable to find resource: " << resource_id
+         << ". If this happens in a browser test running on Windows, it may "
 diff --git a/ui/events/keycodes/dom/keycode_converter.cc b/ui/events/keycodes/dom/keycode_converter.cc
 index c69dd14..e7baa15 100644
 --- a/ui/events/keycodes/dom/keycode_converter.cc

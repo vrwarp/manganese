@@ -30,7 +30,9 @@ navigation), `browser_interfaces.cc` (what a browser process would answer),
 each on a thread of its own), `service_workers.cc`, `shared_workers.cc`,
 `webgl.cc` (pages' WebGL, handed to the browser's; `webgl_calls.h` is made by
 `tools/webgl_calls.py`). The connection to sites is `shell/http.js`, `http2.js` and
-`tls/` (TLS, HTTP/2 and Brotli, built by `tools/build_tls.sh`). In `shell/`: `shell.js` (the
+`tls/` (TLS, HTTP/2 and Brotli, built by `tools/build_tls.sh`), in a Worker of its own:
+`network-worker.js`, which `network.js` speaks to. PDFs are shown by the page, over the
+tab (`pdf.js`). In `shell/`: `shell.js` (the
 page), `engine-worker.js` (the Worker), `calls.js` (how the Worker calls the
 engine, which every such call goes through).
 
@@ -40,7 +42,7 @@ engine, which every such call goes through).
 
     mkdir -p dist/fonts
     cp docs/dist/{manganese.mjs,tls.mjs,tls.wasm,roots.pem} dist/
-    cp -r docs/dist/devtools dist/
+    cp -r docs/dist/{devtools,pdfjs} dist/
     gzip -dc docs/dist/manganese.wasm.gz > dist/manganese.wasm
     for f in docs/dist/fonts/*.ttf.gz; do
       gzip -dc "$f" > "dist/fonts/$(basename "$f" .gz)"; done
@@ -64,6 +66,7 @@ one, ask for it to be allowed.
     tools/setup.sh /path/to/work        # downloads, unpacks and patches Chromium
     tools/build.sh /path/to/work -j4    # as many jobs as cores
     tools/fetch_fonts.sh
+    tools/fetch_pdfjs.sh
     tools/devtools/build.sh /path/to/work/src/third_party/devtools-frontend/src \
       dist/devtools
 

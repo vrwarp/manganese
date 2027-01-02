@@ -42,5 +42,6 @@ done
 
 cp "$DIST/fonts/OFL.txt" "$OUT/dist/fonts/"
 cp -r "$DIST/devtools" "$OUT/dist/"  # From tools/devtools/build.sh.
+cp -r "$DIST/pdfjs" "$OUT/dist/"     # From tools/fetch_pdfjs.sh.
 cp "$REPO/LICENSE" "$REPO/THIRD_PARTY_LICENSE.chromium" "$OUT/"
 du -sh "$OUT"

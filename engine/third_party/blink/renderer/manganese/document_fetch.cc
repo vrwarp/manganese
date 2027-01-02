@@ -24,6 +24,7 @@
 #include "base/strings/string_util.h"
 #include "services/network/public/cpp/resource_request.h"
 #include "services/network/public/cpp/resource_request_body.h"
+#include "third_party/blink/renderer/manganese/fetch_loader.h"
 #include "third_party/blink/renderer/manganese/service_workers.h"
 #include "third_party/blink/renderer/manganese/frame_policy.h"
 #include "third_party/blink/renderer/platform/loader/fetch/resource_request.h"
@@ -245,10 +246,73 @@ void DocumentFetch::Start(const GURL& url,
 void DocumentFetch::Send(const GURL& url,
                          std::string headers,
                          std::string body) {
-  fetch_id_ = StartHostFetch(
-      url, context_.method, headers, body,
-      base::BindOnce(&DocumentFetch::OnResponse, weak_factory_.GetWeakPtr()),
-      context_);
+  HostFetchStream stream;
+  stream.head =
+      base::BindOnce(&DocumentFetch::OnHead, weak_factory_.GetWeakPtr());
+  // What comes after the page has taken over goes to it, and this is gone.
+  shown_ = base::MakeRefCounted<Shown>();
+  stream.data = base::BindRepeating(
+      [](base::WeakPtr<DocumentFetch> self, scoped_refptr<Shown> shown,
+         std::vector<uint8_t> data) {
+        if (self) {
+          self->OnData(std::move(data));
+        } else if (shown->data) {
+          shown->data->Add(std::move(data));
+        }
+      },
+      weak_factory_.GetWeakPtr(), shown_);
+  stream.end = base::BindOnce(
+      [](base::WeakPtr<DocumentFetch> self, scoped_refptr<Shown> shown, bool ok) {
+        if (self) {
+          self->OnEnd(ok);
+        } else if (shown->data) {
+          shown->data->End();
+        }
+      },
+      weak_factory_.GetWeakPtr(), shown_);
+  fetch_id_ = StartStreamingHostFetch(url, context_.method, headers, body,
+                                      std::move(stream), context_);
+}
+
+void DocumentFetch::OnHead(HostResponse head, int64_t length) {
+  if (!head.ok) {
+    OnResponse(std::move(head));
+    return;
+  }
+  head_ = std::move(head);
+  const blink::WebURLResponse response = ToWebURLResponse(head_);
+  // A file to be saved is wanted whole, as is a picture.
+  if (response.MimeType() == "text/html" &&
+      response.HttpHeaderField("Content-Disposition").IsNull()) {
+    rest_ = std::make_unique<ArrivingBody>();
+    rest_->SetFetch(fetch_id_);
+    shown_->data = rest_->GetWeakPtr();
+  }
+}
+
+void DocumentFetch::OnData(std::vector<uint8_t> data) {
+  if (!rest_) {
+    HostFetchConsumed(fetch_id_, data.size());
+    head_.body.insert(head_.body.end(), data.begin(), data.end());
+    return;
+  }
+  // The page that is there stays until there is something to put in its place.
+  rest_->Add(std::move(data));
+  OnResponse(std::move(head_));
+}
+
+void DocumentFetch::OnEnd(bool ok) {
+  if (rest_) {
+    rest_->End();
+    if (!ok && rest_->empty()) {
+      rest_.reset();
+      head_.ok = false;
+    }
+    OnResponse(std::move(head_));
+    return;
+  }
+  head_.ok = ok;
+  OnResponse(std::move(head_));
 }
 
 void DocumentFetch::OnResponse(HostResponse response) {
