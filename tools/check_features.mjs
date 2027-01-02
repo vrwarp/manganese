@@ -1126,6 +1126,63 @@ const checks = {
     equal(app.said.filter((one) => /stranger/.test(one)), [], 'strangers');
     return app;
   },
+  // Responses that a site keeps, for its pages and workers, over a restart.
+  async caches(name) {
+    const app = await App.open(name, {
+      '/data': ['text/plain', 'kept'],
+      '/image': ['image/png', Buffer.from([137, 80, 78, 71, 0, 255])],
+      '/stranger': `<script>caches.keys().then((all) =>
+          console.log('T a stranger sees ' + all.length))</script>`,
+      '/': `${READY}<iframe id=f></iframe><script>
+      const test = async () => {
+        const said = [];
+        if (await caches.has('one')) {
+          const cache = await caches.open('one');
+          return 'again ' + [await caches.keys(),
+            await (await cache.match('/data')).text(),
+            (await (await caches.match('/image')).arrayBuffer()).byteLength];
+        }
+        const cache = await caches.open('one');
+        await cache.addAll(['/data', '/image']);
+        const reply = await cache.match('/data');
+        said.push(await reply.text(), reply.status, reply.headers.get('content-type'));
+        await cache.put('/made?a=1', new Response('made', {
+            status: 201, headers: { 'x-mine': 'yes', vary: 'x-who' } }));
+        said.push((await cache.keys()).length);
+        said.push(await cache.match('/made') === undefined);
+        const loose = await cache.match('/made', { ignoreSearch: true });
+        said.push(loose.status + loose.headers.get('x-mine'));
+        said.push(await cache.match(new Request('/made?a=1',
+            { headers: { 'x-who': 'me' } })) === undefined);
+        await cache.put('/made?a=1', new Response('newer'));
+        said.push(await (await caches.match('/made?a=1')).text());
+        said.push(await cache.delete('/made?a=1'), await cache.delete('/made?a=1'));
+        await caches.open('two');
+        said.push((await caches.keys()).join('+'), await caches.delete('two'),
+                  await caches.delete('two'));
+        try {
+          const w = new Worker(URL.createObjectURL(new Blob([\`(async () =>
+              (await (await caches.match(name + '/data')).text()))()
+              .then(postMessage, (e) => postMessage(String(e)))\`])),
+              { name: location.origin });
+          said.push(await new Promise((done) => { w.onmessage =
+              ({ data }) => done(data); }));
+        } catch ({ name }) { said.push(name); }
+        f.src = location.href.replace('127.0.0.1', 'localhost') + 'stranger';
+        return said.join();
+      };
+      onload = () => test().then((text) => console.log('T caches ' + text),
+          (error) => console.log('T caches failed ' + error));</script>`,
+    });
+    const first = await app.hears('caches ');
+    equal(first, 'caches kept,200,text/plain,3,true,201yes,true,newer,true,false,' +
+        'one+two,true,false,' +
+        (options['no-threads'] ? 'NotSupportedError' : 'kept'), 'caches');
+    await app.hears('a stranger sees 0');
+    await app.page.reload();  // Another engine.
+    await app.hears('caches again one,kept,6', 40000);
+    return app;
+  },
   // The compositor draws the next picture without having heard from the page.
   async animated(name) {
     const gif = Buffer.from('GIF89a', 'latin1');

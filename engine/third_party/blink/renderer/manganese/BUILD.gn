@@ -79,6 +79,8 @@ executable("engine") {
     "body_pipe.h",
     "browser_interfaces.cc",
     "browser_interfaces.h",
+    "cache_storage.cc",
+    "cache_storage.h",
     "compositor.cc",
     "compositor.h",
     "compositor_input.cc",

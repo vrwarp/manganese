@@ -343,8 +343,6 @@ class FrameClientImpl final : public FrameClient {
   std::unique_ptr<blink::URLLoader> CreateURLLoaderForTesting() override {
     return std::make_unique<FetchLoader>();
   }
-  // There is no Cache Storage, and reading `caches` would throw, which stops
-  // scripts that only ask whether it is there (YouTube's).
   // The host plays all sound, on the output that it is set to. Left to itself
   // Blink asks an audio process, and waits for ever.
   std::optional<media::OutputDeviceStatus>
@@ -358,14 +356,6 @@ class FrameClientImpl final : public FrameClient {
   void DidCreateScriptContext(v8::Local<v8::Context> context,
                               int32_t world_id) override {
     HideWhatIsMissing(context);
-  }
-  void DidClearWindowObject() override {
-    v8::Isolate* isolate = v8::Isolate::GetCurrent();
-    v8::HandleScope handles(isolate);
-    v8::Local<v8::Context> context = frame_->MainWorldScriptContext();
-    v8::Context::Scope scope(context);
-    std::ignore = context->Global()->Delete(
-        context, v8::String::NewFromUtf8Literal(isolate, "caches"));
   }
   void DidAddMessageToConsole(const blink::WebConsoleMessage& message,
                               const blink::WebString& source_name,

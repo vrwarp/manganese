@@ -54,8 +54,6 @@ constexpr const char* kInterfaces[] = {
 constexpr const char* kNotInWorkers[] = {
     "MediaSource",      "MediaSourceHandle", "SourceBuffer",
     "SourceBufferList",
-    // Nobody keeps what these are given.
-    "caches",           "Cache",             "CacheStorage",
 };
 
 // Nobody answers these.

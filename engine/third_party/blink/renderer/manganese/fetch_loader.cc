@@ -4,6 +4,7 @@
 
 #include "mojo/public/cpp/system/data_pipe.h"
 #include "base/strings/strcat.h"
+#include "net/http/http_status_code.h"
 #include "net/base/schemeful_site.h"
 #include "services/network/public/cpp/is_potentially_trustworthy.h"
 #include "services/network/public/cpp/request_destination.h"
@@ -361,6 +362,12 @@ void ReadRequestBody(scoped_refptr<network::ResourceRequestBody> body,
 blink::WebURLResponse ToWebURLResponse(const HostResponse& host) {
   blink::WebURLResponse response(blink::WebURL(blink::KURL(host.url)));
   response.SetHttpStatusCode(host.status);
+  // The host does not pass on what the server called it.
+  const std::optional<net::HttpStatusCode> known =
+      net::TryToGetHttpStatusCode(host.status);
+  response.SetHttpStatusText(blink::WebString::FromUtf8(
+      known ? net::GetHttpReasonPhrase(*known) : ""));
+  response.SetAlpnNegotiatedProtocol(blink::WebString::FromUtf8("http/1.1"));
   std::string mime_type;
   std::string charset;
   bool had_charset = false;

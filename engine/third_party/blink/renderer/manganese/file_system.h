@@ -5,6 +5,10 @@
 #ifndef THIRD_PARTY_BLINK_RENDERER_MANGANESE_FILE_SYSTEM_H_
 #define THIRD_PARTY_BLINK_RENDERER_MANGANESE_FILE_SYSTEM_H_
 
+#include <vector>
+#include <string>
+#include <stdint.h>
+#include "base/containers/span.h"
 #include "third_party/blink/renderer/manganese/interface_binder.h"
 #include "mojo/public/cpp/bindings/generic_pending_receiver.h"
 #include "base/functional/callback.h"
@@ -33,6 +37,15 @@ bool BindFileSystem(blink::ExecutionContext* context,
 // navigator.storage.persisted() and persist(), by the host's.
 // The same for what `context` starts, a worker, later.
 InterfaceBinder FileSystemBinderFor(blink::ExecutionContext* context);
+
+// For what else is kept for a site, in a `partition` that no page's files are in:
+// reads, writes or removes `file`. The answer never comes before this returns.
+void HostFile(const std::string& origin,
+              const std::string& partition,
+              const char* op,
+              const std::string& file,
+              base::span<const uint8_t> data,
+              base::OnceCallback<void(bool ok, std::vector<uint8_t>)> callback);
 
 void QueryStoragePersistence(base::OnceCallback<void(bool)> callback);
 

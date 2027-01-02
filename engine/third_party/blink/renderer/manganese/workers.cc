@@ -28,6 +28,7 @@
 #include "mojo/public/cpp/bindings/generic_pending_receiver.h"
 #include "mojo/public/cpp/bindings/self_owned_receiver.h"
 #include "mojo/public/cpp/system/data_pipe_drainer.h"
+#include "net/http/http_status_code.h"
 #include "net/base/net_errors.h"
 #include "net/cookies/site_for_cookies.h"
 #include "services/network/public/cpp/cross_origin_embedder_policy.h"
@@ -54,6 +55,7 @@
 #include "third_party/blink/renderer/core/workers/dedicated_worker.h"
 #include "third_party/blink/renderer/manganese/blob_store.h"
 #include "third_party/blink/renderer/manganese/browser_interfaces.h"
+#include "third_party/blink/renderer/manganese/cache_storage.h"
 #include "third_party/blink/renderer/manganese/fetch_loader.h"
 #include "third_party/blink/renderer/manganese/indexed_db.h"
 #include "third_party/blink/renderer/manganese/interface_binder.h"
@@ -232,6 +234,12 @@ blink::WebURLResponse FromHead(const Head& head) {
   blink::WebURLResponse response{blink::WebURL(blink::KURL(
       blink::String::FromUtf8(head.url)))};
   response.SetHttpStatusCode(head.status);
+  // The host does not pass on what the server called it.
+  const std::optional<net::HttpStatusCode> known =
+      net::TryToGetHttpStatusCode(head.status);
+  response.SetHttpStatusText(blink::WebString::FromUtf8(
+      known ? net::GetHttpReasonPhrase(*known) : ""));
+  response.SetAlpnNegotiatedProtocol(blink::WebString::FromUtf8("http/1.1"));
   for (const auto& [name, value] : head.headers) {
     response.AddHttpHeaderField(blink::WebString::FromUtf8(name),
                                 blink::WebString::FromUtf8(value));
@@ -730,6 +738,7 @@ scoped_refptr<Access> AccessFor(blink::ExecutionContext* context) {
   binders.push_back(WebSocketBinderFor(context));
   binders.push_back(WorkerBinderFor(context));
   binders.push_back(SharingBinderFor(context));
+  binders.push_back(CacheStorageBinderFor(context));
   return base::MakeRefCounted<Access>(std::move(binders));
 }
 

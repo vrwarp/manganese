@@ -1253,6 +1253,26 @@ bool BindInScope(const std::optional<Scope>& scope,
 
 }  // namespace
 
+void HostFile(
+    const std::string& origin,
+    const std::string& partition,
+    const char* op,
+    const std::string& file,
+    base::span<const uint8_t> data,
+    base::OnceCallback<void(bool ok, std::vector<uint8_t>)> callback) {
+  Scope scope;
+  scope.origin = origin;
+  scope.partition = partition;
+  Call(scope, op, {file}, base::DictValue(), data,
+       base::BindOnce(
+           [](base::OnceCallback<void(bool, std::vector<uint8_t>)> callback,
+              Reply reply) {
+             std::move(callback).Run(reply.status == Status::kOk,
+                                     std::move(reply.data));
+           },
+           std::move(callback)));
+}
+
 // The scope is the engine's own knowledge of the document: nothing the page says
 // can change whose files it sees.
 bool BindFileSystem(blink::ExecutionContext* context,
