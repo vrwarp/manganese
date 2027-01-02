@@ -41,6 +41,7 @@
 #include "mojo/public/cpp/bindings/binder_map.h"
 #include "skia/ext/font_utils.h"
 #include "skia/ext/legacy_display_globals.h"
+#include "third_party/blink/public/platform/web_graphics_context_3d_provider.h"
 #include "third_party/blink/public/platform/platform.h"
 #include "third_party/blink/public/platform/web_runtime_features.h"
 #include "third_party/blink/public/web/blink.h"
@@ -51,6 +52,7 @@
 #include "third_party/blink/renderer/manganese/browser_interfaces.h"
 #include "third_party/blink/renderer/manganese/compositor_thread.h"
 #include "third_party/blink/renderer/manganese/engine_crypto.h"
+#include "third_party/blink/renderer/manganese/webgl.h"
 #include "third_party/blink/renderer/manganese/workers.h"
 #include "third_party/blink/public/platform/web_dedicated_worker_host_factory_client.h"
 #include "third_party/skia/include/core/SkGraphics.h"
@@ -187,6 +189,14 @@ bool g_user_agent_changed = false;
 
 class EnginePlatform final : public blink::Platform {
  public:
+  std::unique_ptr<blink::WebGraphicsContext3DProvider>
+  CreateWebGLGraphicsContextProvider(bool,
+                                     bool,
+                                     WebGLContextType type,
+                                     const blink::WebURL&,
+                                     WebGLContextInfo* info) override {
+    return CreateWebGlProvider(type, info);
+  }
   bool HasDataResource(int resource_id) const override {
     return ui::ResourceBundle::GetSharedInstance().HasDataResource(resource_id);
   }
@@ -339,6 +349,8 @@ blink::scheduler::WebThreadScheduler* InitializeRuntime() {
   ui::ResourceBundle& resources = ui::ResourceBundle::GetSharedInstance();
   resources.AddDataPackFromBuffer(StringsPak(),
                                   ui::GetSupportedResourceScaleFactors()[0]);
+  // TurboFan compiles for long, on this thread, what then runs in the simulator:
+  // it gains nothing. See "JavaScript engine design.md" for when it might.
   resources.AddDataPackFromBuffer(DataPak(), ui::kScaleFactorNone);
   l10n_util::GetApplicationLocale(std::string());
 
@@ -349,8 +361,6 @@ blink::scheduler::WebThreadScheduler* InitializeRuntime() {
   // One thread: no background work to hand a collection or a compile to.
   // Marking that begins in one task cannot finish in another whose stack
   // cannot be scanned; see Heap::CollectGarbage.
-  // TurboFan compiles for long, on this thread, what then runs in the simulator:
-  // it gains nothing. See "JavaScript engine design.md" for when it might.
   v8::V8::SetFlagsFromString(
       "--single-threaded --no-incremental-marking --no-idle-gc-on-context-"
       "disposal --no-memory-reducer --stack-size=900 --no-turbofan");

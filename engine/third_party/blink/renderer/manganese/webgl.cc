@@ -9,12 +9,14 @@
 #include <emscripten/html5_webgl.h>
 #include <stdlib.h>
 
+#include <algorithm>
 #include <map>
 #include <string>
 #include <utility>
 
 #include "base/functional/callback.h"
 #include "base/memory/scoped_refptr.h"
+#include "base/timer/timer.h"
 #include "gpu/GLES2/gl2extchromium.h"
 #include "gpu/command_buffer/client/client_shared_image.h"
 #include "gpu/command_buffer/client/context_support.h"
@@ -69,6 +71,9 @@ EM_JS(void, manganese_js_delete_webgl, (int handle), {
   context.GLctx.getExtension("WEBGL_lose_context")?.loseContext();
   GL.deleteContext(handle);
 });
+EM_JS(int, manganese_js_most_webgl, (), {
+  return "chrome" in globalThis || /Chrome|Firefox/.test(navigator.userAgent) ? 16 : 4;
+});
 EM_JS(int, manganese_js_webgl_lost, (int handle), {
   return GL.contexts[handle]?.GLctx.isContextLost() === false ? 0 : 1;
 });
@@ -112,8 +117,6 @@ constexpr const char* kLeftOut[] = {
     "EXT_disjoint_timer_query", "EXT_disjoint_timer_query_webgl2",
     "KHR_parallel_shader_compile", "OVR_multiview2", "WEBGL_lose_context",
     "WEBGL_debug_shaders"};
-
-class SharedImages;
 
 class WebGl final : public WebGlCalls {
  public:
@@ -167,19 +170,9 @@ class WebGl final : public WebGlCalls {
   }
   void GetIntegerv(GLenum name, GLint* values) override {
     Use();
-    switch (name) {
-      case GL_MAX_SAMPLES_ANGLE:
-        // Without a second framebuffer to resolve into there is none.
-        if (version_ == 1) {
-          *values = 0;
-          return;
-        }
-        break;
-      case GL_MAX_VERTEX_UNIFORM_COMPONENTS:
-      case GL_MAX_FRAGMENT_UNIFORM_COMPONENTS:
-        break;
-      default:
-        break;
+    if (name == GL_MAX_SAMPLES_ANGLE && version_ == 1) {
+      *values = 0;  // It cannot resolve one framebuffer into another.
+      return;
     }
     emscripten_glGetIntegerv(name, values);
   }
@@ -202,40 +195,56 @@ class WebGl final : public WebGlCalls {
     emscripten_glRenderbufferStorage(target, format, width, height);
   }
 
+  // Chromium's fences are queries of kinds that only it has. Here each has a real
+  // fence.
+  void BeginQueryEXT(GLenum target, GLuint id) override {
+    if (target != GL_READBACK_SHADOW_COPIES_UPDATED_CHROMIUM) {
+      WebGlCalls::BeginQueryEXT(target, id);
+      return;
+    }
+    Use();
+    fences_[id] = emscripten_glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+  }
+  void EndQueryEXT(GLenum target) override {
+    if (target != GL_READBACK_SHADOW_COPIES_UPDATED_CHROMIUM) {
+      WebGlCalls::EndQueryEXT(target);
+    }
+  }
+  void GetQueryObjectuivEXT(GLuint id, GLenum name, GLuint* value) override {
+    const auto fence = fences_.find(id);
+    if (fence == fences_.end()) {
+      WebGlCalls::GetQueryObjectuivEXT(id, name, value);
+      return;
+    }
+    Use();
+    GLint status = GL_SIGNALED;
+    emscripten_glGetSynciv(fence->second, GL_SYNC_STATUS, 1, nullptr, &status);
+    *value = status == GL_SIGNALED;
+  }
+  void DeleteQueriesEXT(GLsizei count, const GLuint* ids) override {
+    WebGlCalls::DeleteQueriesEXT(count, ids);
+    for (GLsizei i = 0; i < count; ++i) {
+      if (const auto fence = fences_.find(ids[i]); fence != fences_.end()) {
+        emscripten_glDeleteSync(fence->second);
+        fences_.erase(fence);
+      }
+    }
+  }
+
   // What a page draws into. In Chromium other processes have it too; here it is a
   // texture as any other.
   GLuint CreateAndTexStorage2DSharedImageCHROMIUM(const GLbyte* name) override;
   void BeginSharedImageAccessDirectCHROMIUM(GLuint, GLenum) override {}
   void EndSharedImageAccessDirectCHROMIUM(GLuint) override {}
 
-  // For reading only.
-  void* MapBufferRange(GLenum target,
-                       GLintptr offset,
-                       GLsizeiptr size,
-                       GLbitfield access) override {
-    if (!(access & GL_MAP_READ_BIT) || mapped_) {
-      return nullptr;
-    }
+  void GetBufferSubDataCHROMIUM(GLenum target,
+                                GLintptr offset,
+                                GLsizeiptr size,
+                                void* data) override {
     Use();
-    mapped_ = malloc(static_cast<size_t>(size));
     manganese_js_webgl_read_buffer(handle_, static_cast<int>(target),
-                                   static_cast<int>(offset), mapped_,
+                                   static_cast<int>(offset), data,
                                    static_cast<int>(size));
-    return mapped_;
-  }
-  GLboolean UnmapBuffer(GLenum) override {
-    free(std::exchange(mapped_, nullptr));
-    return GL_TRUE;
-  }
-  void* GetBufferSubDataCHROMIUM(GLenum target,
-                                 GLintptr offset,
-                                 GLsizeiptr size) {
-    return MapBufferRange(target, offset, size, GL_MAP_READ_BIT);
-  }
-  void FreeSharedMemory(void* memory) override {
-    if (memory == mapped_) {
-      free(std::exchange(mapped_, nullptr));
-    }
   }
 
  protected:
@@ -251,7 +260,7 @@ class WebGl final : public WebGlCalls {
   const int version_;
   const scoped_refptr<gpu::SharedImageInterface> images_;
   std::string extensions_;
-  void* mapped_ = nullptr;
+  std::map<GLuint, GLsync> fences_;
 };
 
 // By the names of the images, which is all that the call above is told.
@@ -336,9 +345,10 @@ class Provider final : public blink::WebGraphicsContext3DProvider {
     preferences_.anti_aliasing_mode =
         version == 2 ? blink::kAntialiasingModeMSAAExplicitResolve
                      : blink::kAntialiasingModeNone;
-    // As many as Safari allows in a Worker.
-    preferences_.max_active_webgl_contexts = 4;
-    preferences_.max_active_webgl_contexts_on_worker = 4;
+    // Safari allows four in a Worker, and takes the oldest away for the next.
+    const auto most = static_cast<uint32_t>(manganese_js_most_webgl());
+    preferences_.max_active_webgl_contexts = most;
+    preferences_.max_active_webgl_contexts_on_worker = most;
   }
 
   // blink::WebGraphicsContext3DProvider:
@@ -347,6 +357,10 @@ class Provider final : public blink::WebGraphicsContext3DProvider {
     if (!gl_) {
       if (const int handle = manganese_js_create_webgl(version_)) {
         gl_ = std::make_unique<WebGl>(handle, version_, images_);
+        // The host says so between two tasks, when it may be too early to tell
+        // the page: an iPad takes it from pages that are not seen.
+        watch_.Start(FROM_HERE, base::Seconds(1),
+                     base::BindRepeating(&Provider::Watch, base::Unretained(this)));
       }
     }
     return !!gl_;
@@ -366,7 +380,9 @@ class Provider final : public blink::WebGraphicsContext3DProvider {
   const blink::WebglPreferences& GetWebglPreferences() const override {
     return preferences_;
   }
-  void SetLostContextCallback(base::RepeatingClosure) override {}
+  void SetLostContextCallback(base::RepeatingClosure lost) override {
+    lost_ = std::move(lost);
+  }
   void SetErrorMessageCallback(
       base::RepeatingCallback<void(const char*, int32_t)>) override {}
   cc::ImageDecodeCache* ImageDecodeCache(SkColorType) override {
@@ -380,9 +396,20 @@ class Provider final : public blink::WebGraphicsContext3DProvider {
   }
 
  private:
+  void Watch() {
+    if (gl_->IsLost()) {
+      watch_.Stop();
+      if (lost_) {
+        lost_.Run();  // May delete this.
+      }
+    }
+  }
+
   const int version_;
   const scoped_refptr<gpu::SharedImageInterface> images_;
   std::unique_ptr<WebGl> gl_;
+  base::RepeatingClosure lost_;
+  base::RepeatingTimer watch_;
   Support support_;
   gpu::Capabilities capabilities_;
   gpu::GpuFeatureInfo features_;

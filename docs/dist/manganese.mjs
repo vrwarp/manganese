@@ -6920,7 +6920,7 @@ var UTF8ToString_cache = {};
    */ var UTF8ToString = (ptr, maxBytesToRead, ignoreNul) => {
   // Only cache full string reads (when maxBytesToRead is omitted).
   // We use `== null` here since its shorter than `=== undefined`
-  var useCache = maxBytesToRead == null && ptr >= 1024 && ptr < 21590176;
+  var useCache = maxBytesToRead == null && ptr >= 1024 && ptr < 21658352;
   if (useCache) {
     var rtn = UTF8ToString_cache[ptr];
     if (rtn != null) {
@@ -9299,11 +9299,1403 @@ var getHeapMax = () => // Stay one Wasm page short of 4GB: while e.g. Chrome is 
 
 var _emscripten_get_heap_max = () => getHeapMax();
 
-var _emscripten_has_asyncify = () => 0;
+const GL_INVALID_OPERATION = 1282;
 
-var _emscripten_num_logical_cores = () => ENVIRONMENT_IS_NODE ? require("node:os").cpus().length : navigator["hardwareConcurrency"];
+var getEmscriptenSupportedExtensions = ctx => {
+  // Restrict the list of advertised extensions to those that we actually
+  // support.
+  var supportedExtensions = [ // WebGL 1 extensions
+  "ANGLE_instanced_arrays", "EXT_blend_minmax", "EXT_disjoint_timer_query", "EXT_frag_depth", "EXT_shader_texture_lod", "EXT_sRGB", "OES_element_index_uint", "OES_fbo_render_mipmap", "OES_standard_derivatives", "OES_texture_float", "OES_texture_half_float", "OES_texture_half_float_linear", "OES_vertex_array_object", "WEBGL_color_buffer_float", "WEBGL_depth_texture", "WEBGL_draw_buffers", // WebGL 2 extensions
+  "EXT_color_buffer_float", "EXT_conservative_depth", "EXT_disjoint_timer_query_webgl2", "EXT_render_snorm", "EXT_texture_norm16", "NV_shader_noperspective_interpolation", "OES_sample_variables", "OES_shader_multisample_interpolation", "WEBGL_clip_cull_distance", "WEBGL_draw_instanced_base_vertex_base_instance", "WEBGL_multi_draw_instanced_base_vertex_base_instance", "WEBGL_render_shared_exponent", "WEBGL_stencil_texturing", // WebGL 1 and WebGL 2 extensions
+  "EXT_clip_control", "EXT_color_buffer_half_float", "EXT_depth_clamp", "EXT_float_blend", "EXT_polygon_offset_clamp", "EXT_texture_compression_bptc", "EXT_texture_compression_rgtc", "EXT_texture_filter_anisotropic", "EXT_texture_mirror_clamp_to_edge", "KHR_parallel_shader_compile", "OES_texture_float_linear", "WEBGL_blend_func_extended", "WEBGL_compressed_texture_astc", "WEBGL_compressed_texture_etc", "WEBGL_compressed_texture_etc1", "WEBGL_compressed_texture_pvrtc", "WEBGL_compressed_texture_s3tc", "WEBGL_compressed_texture_s3tc_srgb", "WEBGL_debug_renderer_info", "WEBGL_debug_shaders", "WEBGL_lose_context", "WEBGL_multi_draw", "WEBGL_polygon_mode" ];
+  // .getSupportedExtensions() can return null if context is lost, so coerce to empty array.
+  return ctx.getSupportedExtensions()?.filter(ext => supportedExtensions.includes(ext)) ?? [];
+};
 
-var UNWIND_CACHE = {};
+var webgl_enable_ANGLE_instanced_arrays = ctx => {
+  // Extension available in WebGL 1 from Firefox 26 and Google Chrome 30 onwards. Core feature in WebGL 2.
+  var ext = ctx.getExtension("ANGLE_instanced_arrays");
+  // Because this extension is a core function in WebGL 2, assign the extension entry points in place of
+  // where the core functions will reside in WebGL 2. This way the calling code can call these without
+  // having to dynamically branch depending if running against WebGL 1 or WebGL 2.
+  if (ext) {
+    ctx["vertexAttribDivisor"] = (index, divisor) => ext["vertexAttribDivisorANGLE"](index, divisor);
+    ctx["drawArraysInstanced"] = (mode, first, count, primcount) => ext["drawArraysInstancedANGLE"](mode, first, count, primcount);
+    ctx["drawElementsInstanced"] = (mode, count, type, indices, primcount) => ext["drawElementsInstancedANGLE"](mode, count, type, indices, primcount);
+    return 1;
+  }
+};
+
+var webgl_enable_EXT_clip_control = ctx => !!(ctx.extClipControl = ctx.getExtension("EXT_clip_control"));
+
+var webgl_enable_EXT_polygon_offset_clamp = ctx => !!(ctx.extPolygonOffsetClamp = ctx.getExtension("EXT_polygon_offset_clamp"));
+
+var webgl_enable_OES_vertex_array_object = ctx => {
+  // Extension available in WebGL 1 from Firefox 25 and WebKit 536.28/desktop Safari 6.0.3 onwards. Core feature in WebGL 2.
+  var ext = ctx.getExtension("OES_vertex_array_object");
+  if (ext) {
+    ctx["createVertexArray"] = () => ext["createVertexArrayOES"]();
+    ctx["deleteVertexArray"] = vao => ext["deleteVertexArrayOES"](vao);
+    ctx["bindVertexArray"] = vao => ext["bindVertexArrayOES"](vao);
+    ctx["isVertexArray"] = vao => ext["isVertexArrayOES"](vao);
+    return 1;
+  }
+};
+
+var webgl_enable_WEBGL_draw_buffers = ctx => {
+  // Extension available in WebGL 1 from Firefox 28 onwards. Core feature in WebGL 2.
+  var ext = ctx.getExtension("WEBGL_draw_buffers");
+  if (ext) {
+    ctx["drawBuffers"] = (n, bufs) => ext["drawBuffersWEBGL"](n, bufs);
+    return 1;
+  }
+};
+
+var webgl_enable_WEBGL_draw_instanced_base_vertex_base_instance = ctx => // Closure is expected to be allowed to minify the '.dibvbi' property, so not accessing it quoted.
+!!(ctx.dibvbi = ctx.getExtension("WEBGL_draw_instanced_base_vertex_base_instance"));
+
+var webgl_enable_WEBGL_multi_draw = ctx => // Closure is expected to be allowed to minify the '.multiDrawWebgl' property, so not accessing it quoted.
+!!(ctx.multiDrawWebgl = ctx.getExtension("WEBGL_multi_draw"));
+
+var webgl_enable_WEBGL_multi_draw_instanced_base_vertex_base_instance = ctx => !!(ctx.mdibvbi = ctx.getExtension("WEBGL_multi_draw_instanced_base_vertex_base_instance"));
+
+var webgl_enable_WEBGL_polygon_mode = ctx => !!(ctx.webglPolygonMode = ctx.getExtension("WEBGL_polygon_mode"));
+
+var GL = {
+  counter: 1,
+  buffers: [],
+  programs: [],
+  framebuffers: [],
+  renderbuffers: [],
+  textures: [],
+  shaders: [],
+  vaos: [],
+  contexts: {},
+  offscreenCanvases: {},
+  queries: [],
+  samplers: [],
+  transformFeedbacks: [],
+  syncs: [],
+  stringCache: {},
+  stringiCache: {},
+  unpackAlignment: 4,
+  unpackRowLength: 0,
+  packRowLength: 0,
+  recordError: errorCode => {
+    if (!GL.lastError) {
+      GL.lastError = errorCode;
+    }
+  },
+  getNewId: table => {
+    var ret = GL.counter++;
+    for (var i = table.length; i < ret; i++) {
+      table[i] = null;
+    }
+    return ret;
+  },
+  genObject: (n, buffers, createFunction, objectTable) => {
+    for (var i = 0; i < n; i++) {
+      var buffer = GLctx[createFunction]();
+      var id = buffer && GL.getNewId(objectTable);
+      if (buffer) {
+        buffer.name = id;
+        objectTable[id] = buffer;
+      } else {
+        GL.recordError(GL_INVALID_OPERATION);
+      }
+      (growMemViews(), HEAP32)[(((buffers) + (i * 4)) >> 2)] = id;
+    }
+  },
+  getSource: (shader, count, string, length) => {
+    var source = "";
+    for (var i = 0; i < count; ++i) {
+      var len = length ? (growMemViews(), HEAPU32)[(((length) + (i * 4)) >> 2)] : undefined;
+      source += UTF8ToString((growMemViews(), HEAPU32)[(((string) + (i * 4)) >> 2)], len);
+    }
+    return source;
+  },
+  createContext: (/** @type {HTMLCanvasElement} */ canvas, webGLContextAttributes) => {
+    // BUG: Workaround Safari WebGL issue: After successfully acquiring WebGL
+    // context on a canvas, calling .getContext() will always return that
+    // context independent of which 'webgl' or 'webgl2'
+    // context version was passed. See:
+    //   https://webkit.org/b/222758
+    // and:
+    //   https://github.com/emscripten-core/emscripten/issues/13295.
+    // TODO: Once the bug is fixed and shipped in Safari, adjust the Safari
+    // version field in above check.
+    if (!canvas.getContextSafariWebGL2Fixed) {
+      canvas.getContextSafariWebGL2Fixed = canvas.getContext;
+      /** @type {function(this:HTMLCanvasElement, string, (Object|null)=): (RenderingContext|null)} */ function fixedGetContext(ver, attrs) {
+        var gl = canvas.getContextSafariWebGL2Fixed(ver, attrs);
+        return ((ver == "webgl") == (gl instanceof WebGLRenderingContext)) ? gl : null;
+      }
+      canvas.getContext = fixedGetContext;
+    }
+    var ctx = (webGLContextAttributes.majorVersion > 1) ? canvas.getContext("webgl2", webGLContextAttributes) : canvas.getContext("webgl", webGLContextAttributes);
+    if (!ctx) return 0;
+    var handle = GL.registerContext(ctx, webGLContextAttributes);
+    return handle;
+  },
+  registerContext: (ctx, webGLContextAttributes) => {
+    // with pthreads a context is a location in memory with some synchronized
+    // data between threads
+    var handle = _malloc(8);
+    (growMemViews(), HEAPU32)[(((handle) + (4)) >> 2)] = _pthread_self();
+    // the thread pointer of the thread that owns the control of the context
+    var context = {
+      handle,
+      attributes: webGLContextAttributes,
+      version: webGLContextAttributes.majorVersion,
+      GLctx: ctx
+    };
+    // Store the created context object so that we can access the context
+    // given a canvas without having to pass the parameters again.
+    if (ctx.canvas) ctx.canvas.GLctxObject = context;
+    GL.contexts[handle] = context;
+    if (typeof webGLContextAttributes.enableExtensionsByDefault === "undefined" || webGLContextAttributes.enableExtensionsByDefault) {
+      GL.initExtensions(context);
+    }
+    return handle;
+  },
+  makeContextCurrent: contextHandle => {
+    // Active Emscripten GL layer context object.
+    GL.currentContext = GL.contexts[contextHandle];
+    // Active WebGL context object.
+    Module["ctx"] = GLctx = GL.currentContext?.GLctx;
+    return !(contextHandle && !GLctx);
+  },
+  getContext: contextHandle => GL.contexts[contextHandle],
+  deleteContext: contextHandle => {
+    if (GL.currentContext === GL.contexts[contextHandle]) {
+      GL.currentContext = null;
+    }
+    if (typeof JSEvents === "object") {
+      // Release all JS event handlers on the DOM element that the GL context is
+      // associated with since the context is now deleted.
+      JSEvents.removeAllHandlersOnTarget(GL.contexts[contextHandle].GLctx.canvas);
+    }
+    // Make sure the canvas object no longer refers to the context object so
+    // there are no GC surprises.
+    if (GL.contexts[contextHandle]?.GLctx.canvas) {
+      GL.contexts[contextHandle].GLctx.canvas.GLctxObject = undefined;
+    }
+    _free(GL.contexts[contextHandle].handle);
+    GL.contexts[contextHandle] = null;
+  },
+  initExtensions: context => {
+    // If this function is called without a specific context object, init the
+    // extensions of the currently active context.
+    context ||= GL.currentContext;
+    if (context.initExtensionsDone) return;
+    context.initExtensionsDone = true;
+    var gl = context.GLctx;
+    // Detect the presence of a few extensions manually, since the GL interop
+    // layer itself will need to know if they exist.
+    // Extensions that are available in both WebGL 1 and WebGL 2
+    webgl_enable_WEBGL_multi_draw(gl);
+    webgl_enable_EXT_polygon_offset_clamp(gl);
+    webgl_enable_EXT_clip_control(gl);
+    webgl_enable_WEBGL_polygon_mode(gl);
+    // Extensions that are only available in WebGL 1 (the calls will be no-ops
+    // if called on a WebGL 2 context active)
+    webgl_enable_ANGLE_instanced_arrays(gl);
+    webgl_enable_OES_vertex_array_object(gl);
+    webgl_enable_WEBGL_draw_buffers(gl);
+    // Extensions that are available from WebGL >= 2 (no-op if called on a WebGL 1 context active)
+    webgl_enable_WEBGL_draw_instanced_base_vertex_base_instance(gl);
+    webgl_enable_WEBGL_multi_draw_instanced_base_vertex_base_instance(gl);
+    // On WebGL 2, EXT_disjoint_timer_query is replaced with an alternative
+    // that's based on core APIs, and exposes only the queryCounterEXT()
+    // entrypoint.
+    if (context.version >= 2) {
+      gl.disjointTimerQueryExt = gl.getExtension("EXT_disjoint_timer_query_webgl2");
+    }
+    // However, Firefox exposes the WebGL 1 version on WebGL 2 as well and
+    // thus we look for the WebGL 1 version again if the WebGL 2 version
+    // isn't present. https://bugzil.la/1328882
+    if (context.version < 2 || !gl.disjointTimerQueryExt) {
+      gl.disjointTimerQueryExt = gl.getExtension("EXT_disjoint_timer_query");
+    }
+    for (var ext of getEmscriptenSupportedExtensions(gl)) {
+      // WEBGL_lose_context, WEBGL_debug_renderer_info and WEBGL_debug_shaders
+      // are not enabled by default.
+      if (!ext.includes("lose_context") && !ext.includes("debug")) {
+        // Call .getExtension() to enable that extension permanently.
+        gl.getExtension(ext);
+      }
+    }
+  }
+};
+
+var GLctx;
+
+var _emscripten_glActiveTexture = x0 => GLctx.activeTexture(x0);
+
+var _emscripten_glAttachShader = (program, shader) => {
+  GLctx.attachShader(GL.programs[program], GL.shaders[shader]);
+};
+
+var _emscripten_glBeginQuery = (target, id) => {
+  GLctx.beginQuery(target, GL.queries[id]);
+};
+
+var _emscripten_glBeginTransformFeedback = x0 => GLctx.beginTransformFeedback(x0);
+
+var _emscripten_glBindAttribLocation = (program, index, name) => {
+  GLctx.bindAttribLocation(GL.programs[program], index, UTF8ToString(name));
+};
+
+const GL_PIXEL_PACK_BUFFER = 35051;
+
+const GL_PIXEL_UNPACK_BUFFER = 35052;
+
+var _emscripten_glBindBuffer = (target, buffer) => {
+  if (target == GL_PIXEL_PACK_BUFFER) {
+    // In WebGL 2 glReadPixels entry point, we need to use a different WebGL 2
+    // API function call when a buffer is bound to
+    // GL_PIXEL_PACK_BUFFER_BINDING point, so must keep track whether that
+    // binding point is non-null to know what is the proper API function to
+    // call.
+    GLctx.currentPixelPackBufferBinding = buffer;
+  } else if (target == GL_PIXEL_UNPACK_BUFFER) {
+    // In WebGL 2 gl(Compressed)Tex(Sub)Image[23]D entry points, we need to
+    // use a different WebGL 2 API function call when a buffer is bound to
+    // GL_PIXEL_UNPACK_BUFFER_BINDING point, so must keep track whether that
+    // binding point is non-null to know what is the proper API function to
+    // call.
+    GLctx.currentPixelUnpackBufferBinding = buffer;
+  }
+  GLctx.bindBuffer(target, GL.buffers[buffer]);
+};
+
+var _emscripten_glBindBufferBase = (target, index, buffer) => {
+  GLctx.bindBufferBase(target, index, GL.buffers[buffer]);
+};
+
+var _emscripten_glBindBufferRange = (target, index, buffer, offset, ptrsize) => {
+  GLctx.bindBufferRange(target, index, GL.buffers[buffer], offset, ptrsize);
+};
+
+var _emscripten_glBindFramebuffer = (target, framebuffer) => {
+  GLctx.bindFramebuffer(target, GL.framebuffers[framebuffer]);
+};
+
+var _emscripten_glBindRenderbuffer = (target, renderbuffer) => {
+  GLctx.bindRenderbuffer(target, GL.renderbuffers[renderbuffer]);
+};
+
+var _emscripten_glBindSampler = (unit, sampler) => {
+  GLctx.bindSampler(unit, GL.samplers[sampler]);
+};
+
+var _emscripten_glBindTexture = (target, texture) => {
+  GLctx.bindTexture(target, GL.textures[texture]);
+};
+
+var _emscripten_glBindTransformFeedback = (target, id) => {
+  GLctx.bindTransformFeedback(target, GL.transformFeedbacks[id]);
+};
+
+var _emscripten_glBindVertexArray = vao => {
+  GLctx.bindVertexArray(GL.vaos[vao]);
+};
+
+var _emscripten_glBlendColor = (x0, x1, x2, x3) => GLctx.blendColor(x0, x1, x2, x3);
+
+var _emscripten_glBlendEquation = x0 => GLctx.blendEquation(x0);
+
+var _emscripten_glBlendEquationSeparate = (x0, x1) => GLctx.blendEquationSeparate(x0, x1);
+
+var _emscripten_glBlendFunc = (x0, x1) => GLctx.blendFunc(x0, x1);
+
+var _emscripten_glBlendFuncSeparate = (x0, x1, x2, x3) => GLctx.blendFuncSeparate(x0, x1, x2, x3);
+
+var _emscripten_glBlitFramebuffer = (x0, x1, x2, x3, x4, x5, x6, x7, x8, x9) => GLctx.blitFramebuffer(x0, x1, x2, x3, x4, x5, x6, x7, x8, x9);
+
+var _emscripten_glBufferData = (target, size, data, usage) => {
+  if (GL.currentContext.version >= 2) {
+    // If size is zero, WebGL would interpret uploading the whole input
+    // arraybuffer (starting from given offset), which would not make sense in
+    // WebAssembly, so avoid uploading if size is zero. However we must still
+    // call bufferData to establish a backing storage of zero bytes.
+    if (data && size) {
+      GLctx.bufferData(target, (growMemViews(), HEAPU8), usage, data, size);
+    } else {
+      GLctx.bufferData(target, size, usage);
+    }
+    return;
+  }
+  // N.b. here first form specifies a heap subarray, second form an integer
+  // size, so the ?: code here is polymorphic. It is advised to avoid
+  // randomly mixing both uses in calling code, to avoid any potential JS
+  // engine JIT issues.
+  GLctx.bufferData(target, data ? (growMemViews(), HEAPU8).subarray(data, data + size) : size, usage);
+};
+
+var webglBufferSubData = (target, offset, size, data, src = (growMemViews(), HEAPU8)) => {
+  if (GL.currentContext.version >= 2) {
+    size && GLctx.bufferSubData(target, offset, src, data, size);
+    return;
+  }
+  GLctx.bufferSubData(target, offset, src.subarray(data, data + size));
+};
+
+var _emscripten_glBufferSubData = (target, offset, size, data) => webglBufferSubData(target, offset, size, data);
+
+var _emscripten_glCheckFramebufferStatus = x0 => GLctx.checkFramebufferStatus(x0);
+
+var _emscripten_glClear = x0 => GLctx.clear(x0);
+
+var _emscripten_glClearBufferfi = (x0, x1, x2, x3) => GLctx.clearBufferfi(x0, x1, x2, x3);
+
+/** @type {!Float32Array} */ var HEAPF32;
+
+var _emscripten_glClearBufferfv = (buffer, drawbuffer, value) => {
+  GLctx.clearBufferfv(buffer, drawbuffer, (growMemViews(), HEAPF32), ((value) >> 2));
+};
+
+var _emscripten_glClearBufferiv = (buffer, drawbuffer, value) => {
+  GLctx.clearBufferiv(buffer, drawbuffer, (growMemViews(), HEAP32), ((value) >> 2));
+};
+
+var _emscripten_glClearBufferuiv = (buffer, drawbuffer, value) => {
+  GLctx.clearBufferuiv(buffer, drawbuffer, (growMemViews(), HEAPU32), ((value) >> 2));
+};
+
+var _emscripten_glClearColor = (x0, x1, x2, x3) => GLctx.clearColor(x0, x1, x2, x3);
+
+var _emscripten_glClearDepthf = x0 => GLctx.clearDepth(x0);
+
+var _emscripten_glClearStencil = x0 => GLctx.clearStencil(x0);
+
+var _emscripten_glClientWaitSync = (sync, flags, timeout) => {
+  // WebGL2 vs GLES3 differences: in GLES3, the timeout parameter is a uint64, where 0xFFFFFFFFFFFFFFFFULL means GL_TIMEOUT_IGNORED.
+  // In JS, there's no 64-bit value types, so instead timeout is taken to be signed, and GL_TIMEOUT_IGNORED is given value -1.
+  // Inherently the value accepted in the timeout is lossy, and can't take in arbitrary u64 bit pattern (but most likely doesn't matter)
+  // See https://registry.khronos.org/webgl/specs/latest/2.0/#5.15
+  timeout = Number(timeout);
+  return GLctx.clientWaitSync(GL.syncs[sync], flags, timeout);
+};
+
+var _emscripten_glColorMask = (red, green, blue, alpha) => {
+  GLctx.colorMask(!!red, !!green, !!blue, !!alpha);
+};
+
+var _emscripten_glCompileShader = shader => {
+  GLctx.compileShader(GL.shaders[shader]);
+};
+
+var _emscripten_glCompressedTexImage2D = (target, level, internalFormat, width, height, border, imageSize, data) => {
+  // `data` may be null here, which means "allocate uninitialized space but
+  // don't upload" in GLES parlance, but `compressedTexImage2D` requires the
+  // final data parameter, so we simply pass a heap view starting at zero
+  // effectively uploading whatever happens to be near address zero.  See
+  // https://github.com/emscripten-core/emscripten/issues/19300.
+  if (GL.currentContext.version >= 2) {
+    if (GLctx.currentPixelUnpackBufferBinding || !imageSize) {
+      GLctx.compressedTexImage2D(target, level, internalFormat, width, height, border, imageSize, data);
+      return;
+    }
+    GLctx.compressedTexImage2D(target, level, internalFormat, width, height, border, (growMemViews(), 
+    HEAPU8), data, imageSize);
+    return;
+  }
+  GLctx.compressedTexImage2D(target, level, internalFormat, width, height, border, (growMemViews(), 
+  HEAPU8).subarray(data, data + imageSize));
+};
+
+var _emscripten_glCompressedTexImage3D = (target, level, internalFormat, width, height, depth, border, imageSize, data) => {
+  if (GLctx.currentPixelUnpackBufferBinding) {
+    GLctx.compressedTexImage3D(target, level, internalFormat, width, height, depth, border, imageSize, data);
+  } else {
+    GLctx.compressedTexImage3D(target, level, internalFormat, width, height, depth, border, (growMemViews(), 
+    HEAPU8), data, imageSize);
+  }
+};
+
+var _emscripten_glCompressedTexSubImage2D = (target, level, xoffset, yoffset, width, height, format, imageSize, data) => {
+  if (GL.currentContext.version >= 2) {
+    if (GLctx.currentPixelUnpackBufferBinding || !imageSize) {
+      GLctx.compressedTexSubImage2D(target, level, xoffset, yoffset, width, height, format, imageSize, data);
+      return;
+    }
+    GLctx.compressedTexSubImage2D(target, level, xoffset, yoffset, width, height, format, (growMemViews(), 
+    HEAPU8), data, imageSize);
+    return;
+  }
+  GLctx.compressedTexSubImage2D(target, level, xoffset, yoffset, width, height, format, (growMemViews(), 
+  HEAPU8).subarray(data, data + imageSize));
+};
+
+var _emscripten_glCompressedTexSubImage3D = (target, level, xoffset, yoffset, zoffset, width, height, depth, format, imageSize, data) => {
+  if (GLctx.currentPixelUnpackBufferBinding) {
+    GLctx.compressedTexSubImage3D(target, level, xoffset, yoffset, zoffset, width, height, depth, format, imageSize, data);
+  } else {
+    GLctx.compressedTexSubImage3D(target, level, xoffset, yoffset, zoffset, width, height, depth, format, (growMemViews(), 
+    HEAPU8), data, imageSize);
+  }
+};
+
+var _emscripten_glCopyBufferSubData = (x0, x1, x2, x3, x4) => GLctx.copyBufferSubData(x0, x1, x2, x3, x4);
+
+var _emscripten_glCopyTexImage2D = (x0, x1, x2, x3, x4, x5, x6, x7) => GLctx.copyTexImage2D(x0, x1, x2, x3, x4, x5, x6, x7);
+
+var _emscripten_glCopyTexSubImage2D = (x0, x1, x2, x3, x4, x5, x6, x7) => GLctx.copyTexSubImage2D(x0, x1, x2, x3, x4, x5, x6, x7);
+
+var _emscripten_glCopyTexSubImage3D = (x0, x1, x2, x3, x4, x5, x6, x7, x8) => GLctx.copyTexSubImage3D(x0, x1, x2, x3, x4, x5, x6, x7, x8);
+
+var _emscripten_glCreateProgram = () => {
+  var id = GL.getNewId(GL.programs);
+  var program = GLctx.createProgram();
+  // Store additional information needed for each shader program:
+  program.name = id;
+  // Lazy cache results of
+  // glGetProgramiv(GL_ACTIVE_UNIFORM_MAX_LENGTH/GL_ACTIVE_ATTRIBUTE_MAX_LENGTH/GL_ACTIVE_UNIFORM_BLOCK_MAX_NAME_LENGTH)
+  program.maxUniformLength = program.maxAttributeLength = program.maxUniformBlockNameLength = 0;
+  program.uniformIdCounter = 1;
+  GL.programs[id] = program;
+  return id;
+};
+
+var _emscripten_glCreateShader = shaderType => {
+  var id = GL.getNewId(GL.shaders);
+  GL.shaders[id] = GLctx.createShader(shaderType);
+  return id;
+};
+
+var _emscripten_glCullFace = x0 => GLctx.cullFace(x0);
+
+var _emscripten_glDeleteBuffers = (n, buffers) => {
+  for (var i = 0; i < n; i++) {
+    var id = (growMemViews(), HEAP32)[(((buffers) + (i * 4)) >> 2)];
+    var buffer = GL.buffers[id];
+    // From spec: "glDeleteBuffers silently ignores 0's and names that do not
+    // correspond to existing buffer objects."
+    if (!buffer) continue;
+    GLctx.deleteBuffer(buffer);
+    buffer.name = 0;
+    GL.buffers[id] = null;
+    if (id == GLctx.currentPixelPackBufferBinding) GLctx.currentPixelPackBufferBinding = 0;
+    if (id == GLctx.currentPixelUnpackBufferBinding) GLctx.currentPixelUnpackBufferBinding = 0;
+  }
+};
+
+var _emscripten_glDeleteFramebuffers = (n, framebuffers) => {
+  for (var i = 0; i < n; ++i) {
+    var id = (growMemViews(), HEAP32)[(((framebuffers) + (i * 4)) >> 2)];
+    var framebuffer = GL.framebuffers[id];
+    if (!framebuffer) continue;
+    // GL spec: "glDeleteFramebuffers silently ignores 0s and names that do not correspond to existing framebuffer objects".
+    GLctx.deleteFramebuffer(framebuffer);
+    framebuffer.name = 0;
+    GL.framebuffers[id] = null;
+  }
+};
+
+const GL_INVALID_VALUE = 1281;
+
+var _emscripten_glDeleteProgram = id => {
+  if (!id) return;
+  var program = GL.programs[id];
+  if (!program) {
+    // glDeleteProgram actually signals an error when deleting a nonexisting
+    // object, unlike some other GL delete functions.
+    GL.recordError(GL_INVALID_VALUE);
+    return;
+  }
+  GLctx.deleteProgram(program);
+  program.name = 0;
+  GL.programs[id] = null;
+};
+
+var _emscripten_glDeleteQueries = (n, ids) => {
+  for (var i = 0; i < n; i++) {
+    var id = (growMemViews(), HEAP32)[(((ids) + (i * 4)) >> 2)];
+    var query = GL.queries[id];
+    if (!query) continue;
+    // GL spec: "unused names in ids are ignored, as is the name zero."
+    GLctx.deleteQuery(query);
+    GL.queries[id] = null;
+  }
+};
+
+var _emscripten_glDeleteRenderbuffers = (n, renderbuffers) => {
+  for (var i = 0; i < n; i++) {
+    var id = (growMemViews(), HEAP32)[(((renderbuffers) + (i * 4)) >> 2)];
+    var renderbuffer = GL.renderbuffers[id];
+    if (!renderbuffer) continue;
+    // GL spec: "glDeleteRenderbuffers silently ignores 0s and names that do not correspond to existing renderbuffer objects".
+    GLctx.deleteRenderbuffer(renderbuffer);
+    renderbuffer.name = 0;
+    GL.renderbuffers[id] = null;
+  }
+};
+
+var _emscripten_glDeleteSamplers = (n, samplers) => {
+  for (var i = 0; i < n; i++) {
+    var id = (growMemViews(), HEAP32)[(((samplers) + (i * 4)) >> 2)];
+    var sampler = GL.samplers[id];
+    if (!sampler) continue;
+    GLctx.deleteSampler(sampler);
+    sampler.name = 0;
+    GL.samplers[id] = null;
+  }
+};
+
+var _emscripten_glDeleteShader = id => {
+  if (!id) return;
+  var shader = GL.shaders[id];
+  if (!shader) {
+    // glDeleteShader actually signals an error when deleting a nonexisting
+    // object, unlike some other GL delete functions.
+    GL.recordError(GL_INVALID_VALUE);
+    return;
+  }
+  GLctx.deleteShader(shader);
+  GL.shaders[id] = null;
+};
+
+var _emscripten_glDeleteSync = id => {
+  if (!id) return;
+  var sync = GL.syncs[id];
+  if (!sync) {
+    // glDeleteSync signals an error when deleting a nonexisting object, unlike some other GL delete functions.
+    GL.recordError(GL_INVALID_VALUE);
+    return;
+  }
+  GLctx.deleteSync(sync);
+  sync.name = 0;
+  GL.syncs[id] = null;
+};
+
+var _emscripten_glDeleteTextures = (n, textures) => {
+  for (var i = 0; i < n; i++) {
+    var id = (growMemViews(), HEAP32)[(((textures) + (i * 4)) >> 2)];
+    var texture = GL.textures[id];
+    // GL spec: "glDeleteTextures silently ignores 0s and names that do not
+    // correspond to existing textures".
+    if (!texture) continue;
+    GLctx.deleteTexture(texture);
+    texture.name = 0;
+    GL.textures[id] = null;
+  }
+};
+
+var _emscripten_glDeleteTransformFeedbacks = (n, ids) => {
+  for (var i = 0; i < n; i++) {
+    var id = (growMemViews(), HEAP32)[(((ids) + (i * 4)) >> 2)];
+    var transformFeedback = GL.transformFeedbacks[id];
+    if (!transformFeedback) continue;
+    // GL spec: "unused names in ids are ignored, as is the name zero."
+    GLctx.deleteTransformFeedback(transformFeedback);
+    transformFeedback.name = 0;
+    GL.transformFeedbacks[id] = null;
+  }
+};
+
+var _emscripten_glDeleteVertexArrays = (n, vaos) => {
+  for (var i = 0; i < n; i++) {
+    var id = (growMemViews(), HEAP32)[(((vaos) + (i * 4)) >> 2)];
+    GLctx.deleteVertexArray(GL.vaos[id]);
+    GL.vaos[id] = null;
+  }
+};
+
+var _emscripten_glDepthFunc = x0 => GLctx.depthFunc(x0);
+
+var _emscripten_glDepthMask = flag => {
+  GLctx.depthMask(!!flag);
+};
+
+var _emscripten_glDepthRangef = (x0, x1) => GLctx.depthRange(x0, x1);
+
+var _emscripten_glDetachShader = (program, shader) => {
+  GLctx.detachShader(GL.programs[program], GL.shaders[shader]);
+};
+
+var _emscripten_glDisable = x0 => GLctx.disable(x0);
+
+var _emscripten_glDisableVertexAttribArray = index => {
+  GLctx.disableVertexAttribArray(index);
+};
+
+var _emscripten_glDrawArrays = (mode, first, count) => {
+  GLctx.drawArrays(mode, first, count);
+};
+
+var _emscripten_glDrawArraysInstanced = (mode, first, count, primcount) => {
+  GLctx.drawArraysInstanced(mode, first, count, primcount);
+};
+
+var tempFixedLengthArray = [];
+
+var _emscripten_glDrawBuffers = (n, bufs) => {
+  var bufArray = tempFixedLengthArray[n];
+  for (var i = 0; i < n; i++) {
+    bufArray[i] = (growMemViews(), HEAP32)[(((bufs) + (i * 4)) >> 2)];
+  }
+  GLctx.drawBuffers(bufArray);
+};
+
+var _emscripten_glDrawElements = (mode, count, type, indices) => {
+  GLctx.drawElements(mode, count, type, indices);
+};
+
+var _emscripten_glDrawElementsInstanced = (mode, count, type, indices, primcount) => {
+  GLctx.drawElementsInstanced(mode, count, type, indices, primcount);
+};
+
+var _emscripten_glDrawRangeElements = (mode, start, end, count, type, indices) => {
+  // TODO: This should be a trivial pass-through function registered at the bottom of this page as
+  // glFuncs[6][1] += ' drawRangeElements';
+  // but due to https://bugzil.la/1202427,
+  // we work around by ignoring the range.
+  _glDrawElements(mode, count, type, indices);
+};
+
+var _emscripten_glEnable = x0 => GLctx.enable(x0);
+
+var _emscripten_glEnableVertexAttribArray = index => {
+  GLctx.enableVertexAttribArray(index);
+};
+
+var _emscripten_glEndQuery = x0 => GLctx.endQuery(x0);
+
+var _emscripten_glEndTransformFeedback = () => GLctx.endTransformFeedback();
+
+var _emscripten_glFenceSync = (condition, flags) => {
+  var sync = GLctx.fenceSync(condition, flags);
+  if (sync) {
+    var id = GL.getNewId(GL.syncs);
+    sync.name = id;
+    GL.syncs[id] = sync;
+    return id;
+  }
+  return 0;
+};
+
+var _emscripten_glFinish = () => GLctx.finish();
+
+var _emscripten_glFlush = () => GLctx.flush();
+
+var _emscripten_glFramebufferRenderbuffer = (target, attachment, renderbuffertarget, renderbuffer) => {
+  GLctx.framebufferRenderbuffer(target, attachment, renderbuffertarget, GL.renderbuffers[renderbuffer]);
+};
+
+var _emscripten_glFramebufferTexture2D = (target, attachment, textarget, texture, level) => {
+  GLctx.framebufferTexture2D(target, attachment, textarget, GL.textures[texture], level);
+};
+
+var _emscripten_glFramebufferTextureLayer = (target, attachment, texture, level, layer) => {
+  GLctx.framebufferTextureLayer(target, attachment, GL.textures[texture], level, layer);
+};
+
+var _emscripten_glFrontFace = x0 => GLctx.frontFace(x0);
+
+var _emscripten_glGenBuffers = (n, buffers) => {
+  GL.genObject(n, buffers, "createBuffer", GL.buffers);
+};
+
+var _emscripten_glGenFramebuffers = (n, ids) => {
+  GL.genObject(n, ids, "createFramebuffer", GL.framebuffers);
+};
+
+var _emscripten_glGenQueries = (n, ids) => {
+  GL.genObject(n, ids, "createQuery", GL.queries);
+};
+
+var _emscripten_glGenRenderbuffers = (n, renderbuffers) => {
+  GL.genObject(n, renderbuffers, "createRenderbuffer", GL.renderbuffers);
+};
+
+var _emscripten_glGenSamplers = (n, samplers) => {
+  GL.genObject(n, samplers, "createSampler", GL.samplers);
+};
+
+var _emscripten_glGenTextures = (n, textures) => {
+  GL.genObject(n, textures, "createTexture", GL.textures);
+};
+
+var _emscripten_glGenTransformFeedbacks = (n, ids) => {
+  GL.genObject(n, ids, "createTransformFeedback", GL.transformFeedbacks);
+};
+
+var _emscripten_glGenVertexArrays = (n, arrays) => {
+  GL.genObject(n, arrays, "createVertexArray", GL.vaos);
+};
+
+var _emscripten_glGenerateMipmap = x0 => GLctx.generateMipmap(x0);
+
+var __glGetActiveAttribOrUniform = (funcName, program, index, bufSize, length, size, type, name) => {
+  program = GL.programs[program];
+  var info = GLctx[funcName](program, index);
+  if (info) {
+    // If an error occurs, nothing will be written to length, size and type and name.
+    var numBytesWrittenExclNull = name && stringToUTF8(info.name, name, bufSize);
+    if (length) (growMemViews(), HEAP32)[((length) >> 2)] = numBytesWrittenExclNull;
+    if (size) (growMemViews(), HEAP32)[((size) >> 2)] = info.size;
+    if (type) (growMemViews(), HEAP32)[((type) >> 2)] = info.type;
+  }
+};
+
+var _emscripten_glGetActiveAttrib = (program, index, bufSize, length, size, type, name) => __glGetActiveAttribOrUniform("getActiveAttrib", program, index, bufSize, length, size, type, name);
+
+var _emscripten_glGetActiveUniform = (program, index, bufSize, length, size, type, name) => __glGetActiveAttribOrUniform("getActiveUniform", program, index, bufSize, length, size, type, name);
+
+var _emscripten_glGetActiveUniformBlockName = (program, uniformBlockIndex, bufSize, length, uniformBlockName) => {
+  program = GL.programs[program];
+  var result = GLctx.getActiveUniformBlockName(program, uniformBlockIndex);
+  if (!result) return;
+  // If an error occurs, nothing will be written to uniformBlockName or length.
+  if (uniformBlockName && bufSize > 0) {
+    var numBytesWrittenExclNull = stringToUTF8(result, uniformBlockName, bufSize);
+    if (length) (growMemViews(), HEAP32)[((length) >> 2)] = numBytesWrittenExclNull;
+  } else {
+    if (length) (growMemViews(), HEAP32)[((length) >> 2)] = 0;
+  }
+};
+
+const GL_UNIFORM_BLOCK_ACTIVE_UNIFORM_INDICES = 35395;
+
+const GL_UNIFORM_BLOCK_NAME_LENGTH = 35393;
+
+var _emscripten_glGetActiveUniformBlockiv = (program, uniformBlockIndex, pname, params) => {
+  if (!params) {
+    // GLES2 specification does not specify how to behave if params is a null pointer. Since calling this function does not make sense
+    // if params == null, issue a GL error to notify user about it.
+    GL.recordError(GL_INVALID_VALUE);
+    return;
+  }
+  program = GL.programs[program];
+  if (pname == GL_UNIFORM_BLOCK_NAME_LENGTH) {
+    var name = GLctx.getActiveUniformBlockName(program, uniformBlockIndex);
+    (growMemViews(), HEAP32)[((params) >> 2)] = name.length + 1;
+    return;
+  }
+  var result = GLctx.getActiveUniformBlockParameter(program, uniformBlockIndex, pname);
+  if (result === null) return;
+  // If an error occurs, nothing should be written to params.
+  if (pname == GL_UNIFORM_BLOCK_ACTIVE_UNIFORM_INDICES) {
+    for (var i = 0; i < result.length; i++) {
+      (growMemViews(), HEAP32)[(((params) + (i * 4)) >> 2)] = result[i];
+    }
+  } else {
+    (growMemViews(), HEAP32)[((params) >> 2)] = result;
+  }
+};
+
+var _emscripten_glGetActiveUniformsiv = (program, uniformCount, uniformIndices, pname, params) => {
+  if (!params) {
+    // GLES2 specification does not specify how to behave if params is a null pointer. Since calling this function does not make sense
+    // if params == null, issue a GL error to notify user about it.
+    GL.recordError(GL_INVALID_VALUE);
+    return;
+  }
+  if (uniformCount > 0 && uniformIndices == 0) {
+    GL.recordError(GL_INVALID_VALUE);
+    return;
+  }
+  program = GL.programs[program];
+  var ids = [];
+  for (var i = 0; i < uniformCount; i++) {
+    ids.push((growMemViews(), HEAP32)[(((uniformIndices) + (i * 4)) >> 2)]);
+  }
+  var result = GLctx.getActiveUniforms(program, ids, pname);
+  if (!result) return;
+  // GL spec: If an error is generated, nothing is written out to params.
+  var len = result.length;
+  for (var i = 0; i < len; i++) {
+    (growMemViews(), HEAP32)[(((params) + (i * 4)) >> 2)] = result[i];
+  }
+};
+
+var _emscripten_glGetAttachedShaders = (program, maxCount, count, shaders) => {
+  var result = GLctx.getAttachedShaders(GL.programs[program]);
+  var len = result.length;
+  if (len > maxCount) {
+    len = maxCount;
+  }
+  (growMemViews(), HEAP32)[((count) >> 2)] = len;
+  for (var i = 0; i < len; ++i) {
+    var id = GL.shaders.indexOf(result[i]);
+    (growMemViews(), HEAP32)[(((shaders) + (i * 4)) >> 2)] = id;
+  }
+};
+
+var _emscripten_glGetAttribLocation = (program, name) => GLctx.getAttribLocation(GL.programs[program], UTF8ToString(name));
+
+const EM_FUNC_SIG_PARAM_B = 4;
+
+const EM_FUNC_SIG_PARAM_F = 2;
+
+const EM_FUNC_SIG_PARAM_I = 0;
+
+const EM_FUNC_SIG_PARAM_J = 1;
+
+const GL_ARRAY_BUFFER_BINDING = 34964;
+
+const GL_COMPRESSED_TEXTURE_FORMATS = 34467;
+
+const GL_COPY_READ_BUFFER_BINDING = 36662;
+
+const GL_COPY_WRITE_BUFFER_BINDING = 36663;
+
+const GL_CURRENT_PROGRAM = 35725;
+
+const GL_ELEMENT_ARRAY_BUFFER_BINDING = 34965;
+
+const GL_FRAMEBUFFER_BINDING = 36006;
+
+const GL_INVALID_ENUM = 1280;
+
+const GL_MAJOR_VERSION = 33307;
+
+const GL_MINOR_VERSION = 33308;
+
+const GL_NUM_COMPRESSED_TEXTURE_FORMATS = 34466;
+
+const GL_NUM_EXTENSIONS = 33309;
+
+const GL_NUM_PROGRAM_BINARY_FORMATS = 34814;
+
+const GL_NUM_SHADER_BINARY_FORMATS = 36345;
+
+const GL_PIXEL_PACK_BUFFER_BINDING = 35053;
+
+const GL_PIXEL_UNPACK_BUFFER_BINDING = 35055;
+
+const GL_READ_FRAMEBUFFER_BINDING = 36010;
+
+const GL_RENDERBUFFER_BINDING = 36007;
+
+const GL_SAMPLER_BINDING = 35097;
+
+const GL_SHADER_BINARY_FORMATS = 36344;
+
+const GL_SHADER_COMPILER = 36346;
+
+const GL_TEXTURE_BINDING_2D = 32873;
+
+const GL_TEXTURE_BINDING_2D_ARRAY = 35869;
+
+const GL_TEXTURE_BINDING_3D = 32874;
+
+const GL_TEXTURE_BINDING_CUBE_MAP = 34068;
+
+const GL_TRANSFORM_FEEDBACK_BINDING = 36389;
+
+const GL_TRANSFORM_FEEDBACK_BUFFER_BINDING = 35983;
+
+const GL_UNIFORM_BUFFER_BINDING = 35368;
+
+const GL_VERTEX_ARRAY_BINDING = 34229;
+
+var webglGetExtensions = () => {
+  var exts = getEmscriptenSupportedExtensions(GLctx);
+  exts = exts.concat(exts.map(e => "GL_" + e));
+  return exts;
+};
+
+var writeI53ToI64 = (ptr, num) => {
+  (growMemViews(), HEAPU32)[((ptr) >> 2)] = num;
+  var lower = (growMemViews(), HEAPU32)[((ptr) >> 2)];
+  (growMemViews(), HEAPU32)[(((ptr) + (4)) >> 2)] = (num - lower) / 4294967296;
+};
+
+var emscriptenWebGLGet = (name_, p, type) => {
+  // Guard against user passing a null pointer.
+  // Note that GLES2 spec does not say anything about how passing a null
+  // pointer should be treated.  Testing on desktop core GL 3, the application
+  // crashes on glGetIntegerv to a null pointer, but better to report an error
+  // instead of doing anything random.
+  if (!p) {
+    GL.recordError(GL_INVALID_VALUE);
+    return;
+  }
+  var ret = undefined;
+  switch (name_) {
+   // Handle a few trivial GLES values
+    case GL_SHADER_COMPILER:
+    ret = 1;
+    break;
+
+   case GL_SHADER_BINARY_FORMATS:
+    if (type != EM_FUNC_SIG_PARAM_I && type != EM_FUNC_SIG_PARAM_J) {
+      GL.recordError(GL_INVALID_ENUM);
+    }
+    // Do not write anything to the out pointer, since no binary formats are
+    // supported.
+    return;
+
+   case GL_NUM_PROGRAM_BINARY_FORMATS:
+   case GL_NUM_SHADER_BINARY_FORMATS:
+    ret = 0;
+    break;
+
+   case GL_NUM_COMPRESSED_TEXTURE_FORMATS:
+    // WebGL doesn't have GL_NUM_COMPRESSED_TEXTURE_FORMATS (it's obsolete
+    // since GL_COMPRESSED_TEXTURE_FORMATS returns a JS array that can be
+    // queried for length), so implement it ourselves to allow C++ GLES2
+    // code to get the length.
+    var formats = GLctx.getParameter(GL_COMPRESSED_TEXTURE_FORMATS);
+    ret = formats ? formats.length : 0;
+    break;
+
+   case GL_NUM_EXTENSIONS:
+    if (GL.currentContext.version < 2) {
+      // Calling GLES3/WebGL2 function with a GLES2/WebGL1 context
+      GL.recordError(GL_INVALID_OPERATION);
+      return;
+    }
+    ret = webglGetExtensions().length;
+    break;
+
+   case GL_MAJOR_VERSION:
+   case GL_MINOR_VERSION:
+    if (GL.currentContext.version < 2) {
+      GL.recordError(GL_INVALID_ENUM);
+      return;
+    }
+    ret = name_ == GL_MAJOR_VERSION ? 3 : 0;
+    // return version 3.0
+    break;
+  }
+  if (ret === undefined) {
+    var result = GLctx.getParameter(name_);
+    switch (typeof result) {
+     case "number":
+      ret = result;
+      break;
+
+     case "boolean":
+      ret = result ? 1 : 0;
+      break;
+
+     case "string":
+      GL.recordError(GL_INVALID_ENUM);
+      return;
+
+     case "object":
+      if (result === null) {
+        // null is a valid result for some (e.g., which buffer is bound -
+        // perhaps nothing is bound), but otherwise can mean an invalid
+        // name_, which we need to report as an error
+        switch (name_) {
+         case GL_ARRAY_BUFFER_BINDING:
+         case GL_CURRENT_PROGRAM:
+         case GL_ELEMENT_ARRAY_BUFFER_BINDING:
+         case GL_FRAMEBUFFER_BINDING:
+         // or GL_DRAW_FRAMEBUFFER_BINDING
+          case GL_RENDERBUFFER_BINDING:
+         case GL_TEXTURE_BINDING_2D:
+         case GL_VERTEX_ARRAY_BINDING:
+         // or WebGL 1 extension OES_vertex_array_object GL_VERTEX_ARRAY_BINDING_OES
+          case GL_COPY_READ_BUFFER_BINDING:
+         // or GL_COPY_READ_BUFFER
+          case GL_COPY_WRITE_BUFFER_BINDING:
+         // or GL_COPY_WRITE_BUFFER
+          case GL_PIXEL_PACK_BUFFER_BINDING:
+         case GL_PIXEL_UNPACK_BUFFER_BINDING:
+         case GL_READ_FRAMEBUFFER_BINDING:
+         case GL_SAMPLER_BINDING:
+         case GL_TEXTURE_BINDING_2D_ARRAY:
+         case GL_TEXTURE_BINDING_3D:
+         case GL_TRANSFORM_FEEDBACK_BINDING:
+         case GL_TRANSFORM_FEEDBACK_BUFFER_BINDING:
+         case GL_UNIFORM_BUFFER_BINDING:
+         case GL_TEXTURE_BINDING_CUBE_MAP:
+          {
+            ret = 0;
+            break;
+          }
+
+         default:
+          {
+            GL.recordError(GL_INVALID_ENUM);
+            return;
+          }
+        }
+      } else if (result instanceof Float32Array || result instanceof Uint32Array || result instanceof Int32Array || result instanceof Array) {
+        for (var i = 0; i < result.length; ++i) {
+          switch (type) {
+           case EM_FUNC_SIG_PARAM_I:
+            (growMemViews(), HEAP32)[(((p) + (i * 4)) >> 2)] = result[i];
+            break;
+
+           case EM_FUNC_SIG_PARAM_F:
+            (growMemViews(), HEAPF32)[(((p) + (i * 4)) >> 2)] = result[i];
+            break;
+
+           case EM_FUNC_SIG_PARAM_B:
+            (growMemViews(), HEAP8)[(p) + (i)] = result[i] ? 1 : 0;
+            break;
+          }
+        }
+        return;
+      } else {
+        try {
+          ret = result.name | 0;
+        } catch (e) {
+          GL.recordError(GL_INVALID_ENUM);
+          err(`GL_INVALID_ENUM in glGet${type}v: Unknown object returned from WebGL getParameter(${name_})! (error: ${e})`);
+          return;
+        }
+      }
+      break;
+
+     default:
+      GL.recordError(GL_INVALID_ENUM);
+      err(`GL_INVALID_ENUM in glGet${type}v: Native code calling glGet${type}v(${name_}) and it returns ${result} of type ${typeof (result)}!`);
+      return;
+    }
+  }
+  switch (type) {
+   case EM_FUNC_SIG_PARAM_J:
+    writeI53ToI64(p, ret);
+    break;
+
+   case EM_FUNC_SIG_PARAM_I:
+    (growMemViews(), HEAP32)[((p) >> 2)] = ret;
+    break;
+
+   case EM_FUNC_SIG_PARAM_F:
+    (growMemViews(), HEAPF32)[((p) >> 2)] = ret;
+    break;
+
+   case EM_FUNC_SIG_PARAM_B:
+    (growMemViews(), HEAP8)[p] = ret ? 1 : 0;
+    break;
+  }
+};
+
+var _emscripten_glGetBooleanv = (name_, p) => emscriptenWebGLGet(name_, p, EM_FUNC_SIG_PARAM_B);
+
+var _emscripten_glGetBufferParameteri64v = (target, value, data) => {
+  if (!data) {
+    // GLES2 specification does not specify how to behave if data is a null pointer. Since calling this function does not make sense
+    // if data == null, issue a GL error to notify user about it.
+    GL.recordError(GL_INVALID_VALUE);
+    return;
+  }
+  writeI53ToI64(data, GLctx.getBufferParameter(target, value));
+};
+
+var _emscripten_glGetBufferParameteriv = (target, value, data) => {
+  if (!data) {
+    // GLES2 specification does not specify how to behave if data is a null
+    // pointer. Since calling this function does not make sense if data ==
+    // null, issue a GL error to notify user about it.
+    GL.recordError(GL_INVALID_VALUE);
+    return;
+  }
+  (growMemViews(), HEAP32)[((data) >> 2)] = GLctx.getBufferParameter(target, value);
+};
+
+const GL_NO_ERROR = 0;
+
+var _emscripten_glGetError = () => {
+  var error = GLctx.getError() || GL.lastError;
+  GL.lastError = GL_NO_ERROR;
+  return error;
+};
+
+var _emscripten_glGetFloatv = (name_, p) => emscriptenWebGLGet(name_, p, EM_FUNC_SIG_PARAM_F);
+
+var _emscripten_glGetFragDataLocation = (program, name) => GLctx.getFragDataLocation(GL.programs[program], UTF8ToString(name));
+
+var _emscripten_glGetFramebufferAttachmentParameteriv = (target, attachment, pname, params) => {
+  var result = GLctx.getFramebufferAttachmentParameter(target, attachment, pname);
+  if (result instanceof WebGLRenderbuffer || result instanceof WebGLTexture) {
+    result = result.name | 0;
+  }
+  (growMemViews(), HEAP32)[((params) >> 2)] = result;
+};
+
+var emscriptenWebGLGetIndexed = (target, index, data, type) => {
+  if (!data) {
+    // GLES2 specification does not specify how to behave if data is a null pointer. Since calling this function does not make sense
+    // if data == null, issue a GL error to notify user about it.
+    GL.recordError(GL_INVALID_VALUE);
+    return;
+  }
+  var result = GLctx.getIndexedParameter(target, index);
+  var ret;
+  switch (typeof result) {
+   case "boolean":
+    ret = result ? 1 : 0;
+    break;
+
+   case "number":
+    ret = result;
+    break;
+
+   case "object":
+    if (result === null) {
+      switch (target) {
+       case GL_TRANSFORM_FEEDBACK_BUFFER_BINDING:
+       case GL_UNIFORM_BUFFER_BINDING:
+        ret = 0;
+        break;
+
+       default:
+        {
+          GL.recordError(GL_INVALID_ENUM);
+          return;
+        }
+      }
+    } else if (result instanceof WebGLBuffer) {
+      ret = result.name | 0;
+    } else {
+      GL.recordError(GL_INVALID_ENUM);
+      return;
+    }
+    break;
+
+   default:
+    GL.recordError(GL_INVALID_ENUM);
+    return;
+  }
+  switch (type) {
+   case EM_FUNC_SIG_PARAM_J:
+    writeI53ToI64(data, ret);
+    break;
+
+   case EM_FUNC_SIG_PARAM_I:
+    (growMemViews(), HEAP32)[((data) >> 2)] = ret;
+    break;
+
+   case EM_FUNC_SIG_PARAM_F:
+    (growMemViews(), HEAPF32)[((data) >> 2)] = ret;
+    break;
+
+   case EM_FUNC_SIG_PARAM_B:
+    (growMemViews(), HEAP8)[data] = ret ? 1 : 0;
+    break;
+
+   default:
+    abort("internal emscriptenWebGLGetIndexed() error, bad type: " + type);
+  }
+};
+
+var _emscripten_glGetInteger64i_v = (target, index, data) => emscriptenWebGLGetIndexed(target, index, data, EM_FUNC_SIG_PARAM_J);
+
+var _emscripten_glGetInteger64v = (name_, p) => {
+  emscriptenWebGLGet(name_, p, EM_FUNC_SIG_PARAM_J);
+};
+
+var _emscripten_glGetIntegeri_v = (target, index, data) => emscriptenWebGLGetIndexed(target, index, data, EM_FUNC_SIG_PARAM_I);
+
+var _emscripten_glGetIntegerv = (name_, p) => emscriptenWebGLGet(name_, p, EM_FUNC_SIG_PARAM_I);
+
+var _emscripten_glGetInternalformativ = (target, internalformat, pname, bufSize, params) => {
+  if (bufSize < 0) {
+    GL.recordError(GL_INVALID_VALUE);
+    return;
+  }
+  if (!params) {
+    // GLES3 specification does not specify how to behave if values is a null pointer. Since calling this function does not make sense
+    // if values == null, issue a GL error to notify user about it.
+    GL.recordError(GL_INVALID_VALUE);
+    return;
+  }
+  var ret = GLctx.getInternalformatParameter(target, internalformat, pname);
+  if (ret === null) return;
+  for (var i = 0; i < ret.length && i < bufSize; ++i) {
+    (growMemViews(), HEAP32)[(((params) + (i * 4)) >> 2)] = ret[i];
+  }
+};
+
+var _emscripten_glGetProgramInfoLog = (program, maxLength, length, infoLog) => {
+  var log = GLctx.getProgramInfoLog(GL.programs[program]);
+  if (log === null) log = "(unknown error)";
+  var numBytesWrittenExclNull = (maxLength > 0 && infoLog) ? stringToUTF8(log, infoLog, maxLength) : 0;
+  if (length) (growMemViews(), HEAP32)[((length) >> 2)] = numBytesWrittenExclNull;
+};
+
+const GL_ACTIVE_ATTRIBUTES = 35721;
+
+const GL_ACTIVE_ATTRIBUTE_MAX_LENGTH = 35722;
+
+const GL_ACTIVE_UNIFORMS = 35718;
+
+const GL_ACTIVE_UNIFORM_BLOCKS = 35382;
+
+const GL_ACTIVE_UNIFORM_BLOCK_MAX_NAME_LENGTH = 35381;
+
+const GL_ACTIVE_UNIFORM_MAX_LENGTH = 35719;
+
+const GL_INFO_LOG_LENGTH = 35716;
+
+var _emscripten_glGetProgramiv = (program, pname, p) => {
+  if (!p) {
+    // GLES2 specification does not specify how to behave if p is a null
+    // pointer. Since calling this function does not make sense if p == null,
+    // issue a GL error to notify user about it.
+    GL.recordError(GL_INVALID_VALUE);
+    return;
+  }
+  if (program >= GL.counter) {
+    GL.recordError(GL_INVALID_VALUE);
+    return;
+  }
+  program = GL.programs[program];
+  if (pname == GL_INFO_LOG_LENGTH) {
+    var log = GLctx.getProgramInfoLog(program);
+    if (log === null) log = "(unknown error)";
+    (growMemViews(), HEAP32)[((p) >> 2)] = log.length + 1;
+  } else if (pname == GL_ACTIVE_UNIFORM_MAX_LENGTH) {
+    if (!program.maxUniformLength) {
+      var numActiveUniforms = GLctx.getProgramParameter(program, GL_ACTIVE_UNIFORMS);
+      for (var i = 0; i < numActiveUniforms; ++i) {
+        program.maxUniformLength = Math.max(program.maxUniformLength, GLctx.getActiveUniform(program, i).name.length + 1);
+      }
+    }
+    (growMemViews(), HEAP32)[((p) >> 2)] = program.maxUniformLength;
+  } else if (pname == GL_ACTIVE_ATTRIBUTE_MAX_LENGTH) {
+    if (!program.maxAttributeLength) {
+      var numActiveAttributes = GLctx.getProgramParameter(program, GL_ACTIVE_ATTRIBUTES);
+      for (var i = 0; i < numActiveAttributes; ++i) {
+        program.maxAttributeLength = Math.max(program.maxAttributeLength, GLctx.getActiveAttrib(program, i).name.length + 1);
+      }
+    }
+    (growMemViews(), HEAP32)[((p) >> 2)] = program.maxAttributeLength;
+  } else if (pname == GL_ACTIVE_UNIFORM_BLOCK_MAX_NAME_LENGTH) {
+    if (!program.maxUniformBlockNameLength) {
+      var numActiveUniformBlocks = GLctx.getProgramParameter(program, GL_ACTIVE_UNIFORM_BLOCKS);
+      for (var i = 0; i < numActiveUniformBlocks; ++i) {
+        program.maxUniformBlockNameLength = Math.max(program.maxUniformBlockNameLength, GLctx.getActiveUniformBlockName(program, i).length + 1);
+      }
+    }
+    (growMemViews(), HEAP32)[((p) >> 2)] = program.maxUniformBlockNameLength;
+  } else {
+    (growMemViews(), HEAP32)[((p) >> 2)] = GLctx.getProgramParameter(program, pname);
+  }
+};
+
+var _emscripten_glGetQueryObjectuiv = (id, pname, params) => {
+  if (!params) {
+    // GLES2 specification does not specify how to behave if params is a null pointer. Since calling this function does not make sense
+    // if p == null, issue a GL error to notify user about it.
+    GL.recordError(GL_INVALID_VALUE);
+    return;
+  }
+  var query = GL.queries[id];
+  var param = GLctx.getQueryParameter(query, pname);
+  var ret;
+  if (typeof param === "boolean") {
+    ret = param ? 1 : 0;
+  } else {
+    ret = param;
+  }
+  (growMemViews(), HEAP32)[((params) >> 2)] = ret;
+};
+
+var _emscripten_glGetQueryiv = (target, pname, params) => {
+  if (!params) {
+    // GLES2 specification does not specify how to behave if params is a null pointer. Since calling this function does not make sense
+    // if p == null, issue a GL error to notify user about it.
+    GL.recordError(GL_INVALID_VALUE);
+    return;
+  }
+  (growMemViews(), HEAP32)[((params) >> 2)] = GLctx.getQuery(target, pname);
+};
+
+var _emscripten_glGetRenderbufferParameteriv = (target, pname, params) => {
+  if (!params) {
+    // GLES2 specification does not specify how to behave if params is a null pointer. Since calling this function does not make sense
+    // if params == null, issue a GL error to notify user about it.
+    GL.recordError(GL_INVALID_VALUE);
+    return;
+  }
+  (growMemViews(), HEAP32)[((params) >> 2)] = GLctx.getRenderbufferParameter(target, pname);
+};
+
+var _emscripten_glGetSamplerParameterfv = (sampler, pname, params) => {
+  if (!params) {
+    // GLES3 specification does not specify how to behave if params is a null pointer. Since calling this function does not make sense
+    // if p == null, issue a GL error to notify user about it.
+    GL.recordError(GL_INVALID_VALUE);
+    return;
+  }
+  (growMemViews(), HEAPF32)[((params) >> 2)] = GLctx.getSamplerParameter(GL.samplers[sampler], pname);
+};
+
+var _emscripten_glGetSamplerParameteriv = (sampler, pname, params) => {
+  if (!params) {
+    // GLES3 specification does not specify how to behave if params is a null pointer. Since calling this function does not make sense
+    // if p == null, issue a GL error to notify user about it.
+    GL.recordError(GL_INVALID_VALUE);
+    return;
+  }
+  (growMemViews(), HEAP32)[((params) >> 2)] = GLctx.getSamplerParameter(GL.samplers[sampler], pname);
+};
+
+var _emscripten_glGetShaderInfoLog = (shader, maxLength, length, infoLog) => {
+  var log = GLctx.getShaderInfoLog(GL.shaders[shader]);
+  if (log === null) log = "(unknown error)";
+  var numBytesWrittenExclNull = (maxLength > 0 && infoLog) ? stringToUTF8(log, infoLog, maxLength) : 0;
+  if (length) (growMemViews(), HEAP32)[((length) >> 2)] = numBytesWrittenExclNull;
+};
+
+var _emscripten_glGetShaderPrecisionFormat = (shaderType, precisionType, range, precision) => {
+  var result = GLctx.getShaderPrecisionFormat(shaderType, precisionType);
+  (growMemViews(), HEAP32)[((range) >> 2)] = result.rangeMin;
+  (growMemViews(), HEAP32)[(((range) + (4)) >> 2)] = result.rangeMax;
+  (growMemViews(), HEAP32)[((precision) >> 2)] = result.precision;
+};
+
+var _emscripten_glGetShaderSource = (shader, bufSize, length, source) => {
+  var result = GLctx.getShaderSource(GL.shaders[shader]);
+  if (!result) return;
+  // If an error occurs, nothing will be written to length or source.
+  var numBytesWrittenExclNull = (bufSize > 0 && source) ? stringToUTF8(result, source, bufSize) : 0;
+  if (length) (growMemViews(), HEAP32)[((length) >> 2)] = numBytesWrittenExclNull;
+};
+
+const GL_SHADER_SOURCE_LENGTH = 35720;
+
+var _emscripten_glGetShaderiv = (shader, pname, p) => {
+  if (!p) {
+    // GLES2 specification does not specify how to behave if p is a null
+    // pointer. Since calling this function does not make sense if p == null,
+    // issue a GL error to notify user about it.
+    GL.recordError(GL_INVALID_VALUE);
+    return;
+  }
+  if (pname == GL_INFO_LOG_LENGTH) {
+    var log = GLctx.getShaderInfoLog(GL.shaders[shader]);
+    if (log === null) log = "(unknown error)";
+    // The GLES2 specification says that if the shader has an empty info log,
+    // a value of 0 is returned. Otherwise the log has a null char appended.
+    // (An empty string is falsey, so we can just check that instead of
+    // looking at log.length.)
+    var logLength = log ? log.length + 1 : 0;
+    (growMemViews(), HEAP32)[((p) >> 2)] = logLength;
+  } else if (pname == GL_SHADER_SOURCE_LENGTH) {
+    var source = GLctx.getShaderSource(GL.shaders[shader]);
+    // source may be a null, or the empty string, both of which are falsey
+    // values that we report a 0 length for.
+    var sourceLength = source ? source.length + 1 : 0;
+    (growMemViews(), HEAP32)[((p) >> 2)] = sourceLength;
+  } else {
+    (growMemViews(), HEAP32)[((p) >> 2)] = GLctx.getShaderParameter(GL.shaders[shader], pname);
+  }
+};
+
+const GL_EXTENSIONS = 7939;
+
+const GL_RENDERER = 7937;
+
+const GL_SHADING_LANGUAGE_VERSION = 35724;
+
+const GL_UNMASKED_RENDERER_WEBGL = 37446;
+
+const GL_UNMASKED_VENDOR_WEBGL = 37445;
+
+const GL_VENDOR = 7936;
+
+const GL_VERSION = 7938;
 
 var stringToNewUTF8 = str => {
   var size = lengthBytesUTF8(str) + 1;
@@ -9311,6 +10703,1181 @@ var stringToNewUTF8 = str => {
   if (ret) stringToUTF8(str, ret, size);
   return ret;
 };
+
+var _emscripten_glGetString = name_ => {
+  var ret = GL.stringCache[name_];
+  if (!ret) {
+    switch (name_) {
+     case GL_EXTENSIONS:
+      ret = stringToNewUTF8(webglGetExtensions().join(" "));
+      break;
+
+     case GL_VENDOR:
+     case GL_RENDERER:
+     case GL_UNMASKED_VENDOR_WEBGL:
+     case GL_UNMASKED_RENDERER_WEBGL:
+      var s = GLctx.getParameter(name_);
+      if (!s) {
+        GL.recordError(GL_INVALID_ENUM);
+      }
+      ret = s ? stringToNewUTF8(s) : 0;
+      break;
+
+     case GL_VERSION:
+      var webGLVersion = GLctx.getParameter(GL_VERSION);
+      // return GLES version string corresponding to the version of the WebGL context
+      var glVersion = `OpenGL ES 2.0 (${webGLVersion})`;
+      if (GL.currentContext.version >= 2) glVersion = `OpenGL ES 3.0 (${webGLVersion})`;
+      ret = stringToNewUTF8(glVersion);
+      break;
+
+     case GL_SHADING_LANGUAGE_VERSION:
+      var glslVersion = GLctx.getParameter(GL_SHADING_LANGUAGE_VERSION);
+      // extract the version number 'N.M' from the string 'WebGL GLSL ES N.M ...'
+      var ver_re = /^WebGL GLSL ES ([0-9]\.[0-9][0-9]?)(?:$| .*)/;
+      var ver_num = glslVersion.match(ver_re);
+      if (ver_num !== null) {
+        if (ver_num[1].length == 3) ver_num[1] = ver_num[1] + "0";
+        // ensure minor version has 2 digits
+        glslVersion = `OpenGL ES GLSL ES ${ver_num[1]} (${glslVersion})`;
+      }
+      ret = stringToNewUTF8(glslVersion);
+      break;
+
+     default:
+      GL.recordError(GL_INVALID_ENUM);
+    }
+    GL.stringCache[name_] = ret;
+  }
+  return ret;
+};
+
+var _emscripten_glGetStringi = (name, index) => {
+  if (GL.currentContext.version < 2) {
+    GL.recordError(GL_INVALID_OPERATION);
+    // Calling GLES3/WebGL2 function with a GLES2/WebGL1 context
+    return 0;
+  }
+  var stringiCache = GL.stringiCache[name];
+  if (stringiCache) {
+    if (index < 0 || index >= stringiCache.length) {
+      GL.recordError(GL_INVALID_VALUE);
+      return 0;
+    }
+    return stringiCache[index];
+  }
+  switch (name) {
+   case GL_EXTENSIONS:
+    var exts = webglGetExtensions().map(stringToNewUTF8);
+    stringiCache = GL.stringiCache[name] = exts;
+    if (index < 0 || index >= stringiCache.length) {
+      GL.recordError(GL_INVALID_VALUE);
+      return 0;
+    }
+    return stringiCache[index];
+
+   default:
+    GL.recordError(GL_INVALID_ENUM);
+    return 0;
+  }
+};
+
+var _emscripten_glGetSynciv = (sync, pname, bufSize, length, values) => {
+  if (bufSize < 0) {
+    // GLES3 specification does not specify how to behave if bufSize < 0, however in the spec wording for glGetInternalformativ, it does say that GL_INVALID_VALUE should be raised,
+    // so raise GL_INVALID_VALUE here as well.
+    GL.recordError(GL_INVALID_VALUE);
+    return;
+  }
+  if (!values) {
+    // GLES3 specification does not specify how to behave if values is a null pointer. Since calling this function does not make sense
+    // if values == null, issue a GL error to notify user about it.
+    GL.recordError(GL_INVALID_VALUE);
+    return;
+  }
+  var ret = GLctx.getSyncParameter(GL.syncs[sync], pname);
+  if (ret !== null) {
+    (growMemViews(), HEAP32)[((values) >> 2)] = ret;
+    if (length) (growMemViews(), HEAP32)[((length) >> 2)] = 1;
+  }
+};
+
+var _emscripten_glGetTexParameterfv = (target, pname, params) => {
+  if (!params) {
+    // GLES2 specification does not specify how to behave if params is a null
+    // pointer. Since calling this function does not make sense if p == null,
+    // issue a GL error to notify user about it.
+    GL.recordError(GL_INVALID_VALUE);
+    return;
+  }
+  (growMemViews(), HEAPF32)[((params) >> 2)] = GLctx.getTexParameter(target, pname);
+};
+
+var _emscripten_glGetTexParameteriv = (target, pname, params) => {
+  if (!params) {
+    // GLES2 specification does not specify how to behave if params is a null
+    // pointer. Since calling this function does not make sense if p == null,
+    // issue a GL error to notify user about it.
+    GL.recordError(GL_INVALID_VALUE);
+    return;
+  }
+  (growMemViews(), HEAP32)[((params) >> 2)] = GLctx.getTexParameter(target, pname);
+};
+
+var _emscripten_glGetTransformFeedbackVarying = (program, index, bufSize, length, size, type, name) => {
+  program = GL.programs[program];
+  var info = GLctx.getTransformFeedbackVarying(program, index);
+  if (!info) return;
+  // If an error occurred, the return parameters length, size, type and name will be unmodified.
+  if (name && bufSize > 0) {
+    var numBytesWrittenExclNull = stringToUTF8(info.name, name, bufSize);
+    if (length) (growMemViews(), HEAP32)[((length) >> 2)] = numBytesWrittenExclNull;
+  } else {
+    if (length) (growMemViews(), HEAP32)[((length) >> 2)] = 0;
+  }
+  if (size) (growMemViews(), HEAP32)[((size) >> 2)] = info.size;
+  if (type) (growMemViews(), HEAP32)[((type) >> 2)] = info.type;
+};
+
+var _emscripten_glGetUniformBlockIndex = (program, uniformBlockName) => GLctx.getUniformBlockIndex(GL.programs[program], UTF8ToString(uniformBlockName));
+
+var _emscripten_glGetUniformIndices = (program, uniformCount, uniformNames, uniformIndices) => {
+  if (!uniformIndices) {
+    // GLES2 specification does not specify how to behave if uniformIndices is a null pointer. Since calling this function does not make sense
+    // if uniformIndices == null, issue a GL error to notify user about it.
+    GL.recordError(GL_INVALID_VALUE);
+    return;
+  }
+  if (uniformCount > 0 && (uniformNames == 0 || uniformIndices == 0)) {
+    GL.recordError(GL_INVALID_VALUE);
+    return;
+  }
+  program = GL.programs[program];
+  var names = [];
+  for (var i = 0; i < uniformCount; i++) names.push(UTF8ToString((growMemViews(), 
+  HEAPU32)[(((uniformNames) + (i * 4)) >> 2)]));
+  var result = GLctx.getUniformIndices(program, names);
+  if (!result) return;
+  // GL spec: If an error is generated, nothing is written out to uniformIndices.
+  var len = result.length;
+  for (var i = 0; i < len; i++) {
+    (growMemViews(), HEAP32)[(((uniformIndices) + (i * 4)) >> 2)] = result[i];
+  }
+};
+
+/** @suppress {checkTypes} */ var jstoi_q = str => parseInt(str);
+
+/** @noinline */ var webglGetLeftBracePos = name => name.slice(-1) == "]" && name.lastIndexOf("[");
+
+var webglPrepareUniformLocationsBeforeFirstUse = program => {
+  var uniformLocsById = program.uniformLocsById, // Maps GLuint -> WebGLUniformLocation
+  uniformSizeAndIdsByName = program.uniformSizeAndIdsByName, // Maps name -> [uniform array length, GLuint]
+  i, j;
+  // On the first time invocation of glGetUniformLocation on this shader program:
+  // initialize cache data structures and discover which uniforms are arrays.
+  if (!uniformLocsById) {
+    // maps GLint integer locations to WebGLUniformLocations
+    program.uniformLocsById = uniformLocsById = {};
+    // maps integer locations back to uniform name strings, so that we can lazily fetch uniform array locations
+    program.uniformArrayNamesById = {};
+    var numActiveUniforms = GLctx.getProgramParameter(program, GL_ACTIVE_UNIFORMS);
+    for (i = 0; i < numActiveUniforms; ++i) {
+      var u = GLctx.getActiveUniform(program, i);
+      var nm = u.name;
+      var sz = u.size;
+      var lb = webglGetLeftBracePos(nm);
+      var arrayName = lb > 0 ? nm.slice(0, lb) : nm;
+      // Assign a new location.
+      var id = program.uniformIdCounter;
+      program.uniformIdCounter += sz;
+      // Eagerly get the location of the uniformArray[0] base element.
+      // The remaining indices >0 will be left for lazy evaluation to
+      // improve performance. Those may never be needed to fetch, if the
+      // application fills arrays always in full starting from the first
+      // element of the array.
+      uniformSizeAndIdsByName[arrayName] = [ sz, id ];
+      // Store placeholder integers in place that highlight that these
+      // >0 index locations are array indices pending population.
+      for (j = 0; j < sz; ++j) {
+        uniformLocsById[id] = j;
+        program.uniformArrayNamesById[id++] = arrayName;
+      }
+    }
+  }
+};
+
+var _emscripten_glGetUniformLocation = (program, name) => {
+  name = UTF8ToString(name);
+  if (program = GL.programs[program]) {
+    webglPrepareUniformLocationsBeforeFirstUse(program);
+    var uniformLocsById = program.uniformLocsById;
+    // Maps GLuint -> WebGLUniformLocation
+    var arrayIndex = 0;
+    var uniformBaseName = name;
+    // Invariant: when populating integer IDs for uniform locations, we must
+    // maintain the precondition that arrays reside in contiguous addresses,
+    // i.e. for a 'vec4 colors[10];', colors[4] must be at location
+    // colors[0]+4.  However, user might call glGetUniformLocation(program,
+    // "colors") for an array, so we cannot discover based on the user input
+    // arguments whether the uniform we are dealing with is an array. The only
+    // way to discover which uniforms are arrays is to enumerate over all the
+    // active uniforms in the program.
+    var leftBrace = webglGetLeftBracePos(name);
+    // If user passed an array accessor "[index]", parse the array index off the accessor.
+    if (leftBrace > 0) {
+      arrayIndex = jstoi_q(name.slice(leftBrace + 1)) >>> 0;
+      // "index]", coerce parseInt(']') with >>>0 to treat "foo[]" as "foo[0]" and foo[-1] as unsigned out-of-bounds.
+      uniformBaseName = name.slice(0, leftBrace);
+    }
+    // Have we cached the location of this uniform before?
+    // A pair [array length, GLint of the uniform location]
+    var sizeAndId = program.uniformSizeAndIdsByName[uniformBaseName];
+    // If a uniform with this name exists, and if its index is within the
+    // array limits (if it's even an array), query the WebGLlocation, or
+    // return an existing cached location.
+    if (sizeAndId && arrayIndex < sizeAndId[0]) {
+      arrayIndex += sizeAndId[1];
+      // Add the base location of the uniform to the array index offset.
+      if ((uniformLocsById[arrayIndex] = uniformLocsById[arrayIndex] || GLctx.getUniformLocation(program, name))) {
+        return arrayIndex;
+      }
+    }
+  } else {
+    // N.b. we are currently unable to distinguish between GL program IDs that
+    // never existed vs GL program IDs that have been deleted, so report
+    // GL_INVALID_VALUE in both cases.
+    GL.recordError(GL_INVALID_VALUE);
+  }
+  return -1;
+};
+
+var webglGetProgramUniformLocation = (program, location) => {
+  if (program) {
+    var webglLoc = program.uniformLocsById[location];
+    // program.uniformLocsById[location] stores either an integer, or a
+    // WebGLUniformLocation.
+    // If an integer, we have not yet bound the location, so do it now. The
+    // integer value specifies the array index we should bind to.
+    if (typeof webglLoc === "number") {
+      program.uniformLocsById[location] = webglLoc = GLctx.getUniformLocation(program, program.uniformArrayNamesById[location] + (webglLoc > 0 ? `[${webglLoc}]` : ""));
+    }
+    // Else an already cached WebGLUniformLocation, return it.
+    // In GLES, calling glUniform*() with a location that is neither -1 nor a
+    // valid uniform location of the program generates GL_INVALID_OPERATION.
+    // WebGL API would silently ignore null/undefined locations (those would
+    // be the same scenario as -1 in native GLES), so we must manually raise
+    // the error here. 
+    // However, we cannot enable this when -sGL_EXPLICIT_UNIFORM_LOCATION is used,
+    // since explicit locations of a uniform that the linker deemed inactive must
+    // be silently ignored, and the locations taken up by inactive uniforms are
+    // currently not being tracked.
+    if (!webglLoc && location != -1) GL.recordError(GL_INVALID_OPERATION);
+    return webglLoc;
+  } else {
+    GL.recordError(GL_INVALID_OPERATION);
+  }
+};
+
+/** @suppress{checkTypes} */ var emscriptenWebGLGetUniform = (program, location, params, type) => {
+  if (!params) {
+    // GLES2 specification does not specify how to behave if params is a null
+    // pointer. Since calling this function does not make sense if params ==
+    // null, issue a GL error to notify user about it.
+    GL.recordError(GL_INVALID_VALUE);
+    return;
+  }
+  program = GL.programs[program];
+  webglPrepareUniformLocationsBeforeFirstUse(program);
+  var data = GLctx.getUniform(program, webglGetProgramUniformLocation(program, location));
+  if (typeof data === "number" || typeof data === "boolean") {
+    switch (type) {
+     case EM_FUNC_SIG_PARAM_I:
+      (growMemViews(), HEAP32)[((params) >> 2)] = data;
+      break;
+
+     case EM_FUNC_SIG_PARAM_F:
+      (growMemViews(), HEAPF32)[((params) >> 2)] = data;
+      break;
+    }
+  } else {
+    for (var i = 0; i < data.length; i++) {
+      switch (type) {
+       case EM_FUNC_SIG_PARAM_I:
+        (growMemViews(), HEAP32)[(((params) + (i * 4)) >> 2)] = data[i];
+        break;
+
+       case EM_FUNC_SIG_PARAM_F:
+        (growMemViews(), HEAPF32)[(((params) + (i * 4)) >> 2)] = data[i];
+        break;
+      }
+    }
+  }
+};
+
+var _emscripten_glGetUniformfv = (program, location, params) => {
+  emscriptenWebGLGetUniform(program, location, params, EM_FUNC_SIG_PARAM_F);
+};
+
+var _emscripten_glGetUniformiv = (program, location, params) => {
+  emscriptenWebGLGetUniform(program, location, params, EM_FUNC_SIG_PARAM_I);
+};
+
+var _emscripten_glGetUniformuiv = (program, location, params) => emscriptenWebGLGetUniform(program, location, params, EM_FUNC_SIG_PARAM_I);
+
+const EM_FUNC_SIG_PARAM_F2I = 5;
+
+const GL_VERTEX_ATTRIB_ARRAY_BUFFER_BINDING = 34975;
+
+/** @suppress{checkTypes} */ var emscriptenWebGLGetVertexAttrib = (index, pname, params, type) => {
+  if (!params) {
+    // GLES2 specification does not specify how to behave if params is a null
+    // pointer. Since calling this function does not make sense if params ==
+    // null, issue a GL error to notify user about it.
+    GL.recordError(GL_INVALID_VALUE);
+    return;
+  }
+  var data = GLctx.getVertexAttrib(index, pname);
+  if (pname == GL_VERTEX_ATTRIB_ARRAY_BUFFER_BINDING) {
+    (growMemViews(), HEAP32)[((params) >> 2)] = data && data["name"];
+  } else if (typeof data === "number" || typeof data === "boolean") {
+    switch (type) {
+     case EM_FUNC_SIG_PARAM_I:
+      (growMemViews(), HEAP32)[((params) >> 2)] = data;
+      break;
+
+     case EM_FUNC_SIG_PARAM_F:
+      (growMemViews(), HEAPF32)[((params) >> 2)] = data;
+      break;
+
+     case EM_FUNC_SIG_PARAM_F2I:
+      (growMemViews(), HEAP32)[((params) >> 2)] = Math.fround(data);
+      break;
+    }
+  } else {
+    for (var i = 0; i < data.length; i++) {
+      switch (type) {
+       case EM_FUNC_SIG_PARAM_I:
+        (growMemViews(), HEAP32)[(((params) + (i * 4)) >> 2)] = data[i];
+        break;
+
+       case EM_FUNC_SIG_PARAM_F:
+        (growMemViews(), HEAPF32)[(((params) + (i * 4)) >> 2)] = data[i];
+        break;
+
+       case EM_FUNC_SIG_PARAM_F2I:
+        (growMemViews(), HEAP32)[(((params) + (i * 4)) >> 2)] = Math.fround(data[i]);
+        break;
+      }
+    }
+  }
+};
+
+var _emscripten_glGetVertexAttribIiv = (index, pname, params) => {
+  // N.B. This function may only be called if the vertex attribute was specified using the function glVertexAttribI4iv(),
+  // otherwise the results are undefined. (GLES3 spec 6.1.12)
+  emscriptenWebGLGetVertexAttrib(index, pname, params, EM_FUNC_SIG_PARAM_I);
+};
+
+var _emscripten_glGetVertexAttribPointerv = (index, pname, pointer) => {
+  if (!pointer) {
+    // GLES2 specification does not specify how to behave if pointer is a null
+    // pointer. Since calling this function does not make sense if pointer ==
+    // null, issue a GL error to notify user about it.
+    GL.recordError(GL_INVALID_VALUE);
+    return;
+  }
+  (growMemViews(), HEAP32)[((pointer) >> 2)] = GLctx.getVertexAttribOffset(index, pname);
+};
+
+var _emscripten_glGetVertexAttribfv = (index, pname, params) => {
+  // N.B. This function may only be called if the vertex attribute was
+  // specified using the function glVertexAttrib*f(), otherwise the results
+  // are undefined. (GLES3 spec 6.1.12)
+  emscriptenWebGLGetVertexAttrib(index, pname, params, EM_FUNC_SIG_PARAM_F);
+};
+
+var _emscripten_glGetVertexAttribiv = (index, pname, params) => {
+  // N.B. This function may only be called if the vertex attribute was
+  // specified using the function glVertexAttrib*f(), otherwise the results
+  // are undefined. (GLES3 spec 6.1.12)
+  emscriptenWebGLGetVertexAttrib(index, pname, params, EM_FUNC_SIG_PARAM_F2I);
+};
+
+var _emscripten_glHint = (x0, x1) => GLctx.hint(x0, x1);
+
+var _emscripten_glInvalidateFramebuffer = (target, numAttachments, attachments) => {
+  var list = tempFixedLengthArray[numAttachments];
+  for (var i = 0; i < numAttachments; i++) {
+    list[i] = (growMemViews(), HEAP32)[(((attachments) + (i * 4)) >> 2)];
+  }
+  GLctx.invalidateFramebuffer(target, list);
+};
+
+var _emscripten_glInvalidateSubFramebuffer = (target, numAttachments, attachments, x, y, width, height) => {
+  var list = tempFixedLengthArray[numAttachments];
+  for (var i = 0; i < numAttachments; i++) {
+    list[i] = (growMemViews(), HEAP32)[(((attachments) + (i * 4)) >> 2)];
+  }
+  GLctx.invalidateSubFramebuffer(target, list, x, y, width, height);
+};
+
+var _emscripten_glIsBuffer = buffer => {
+  var b = GL.buffers[buffer];
+  if (!b) return 0;
+  return GLctx.isBuffer(b);
+};
+
+var _emscripten_glIsEnabled = x0 => GLctx.isEnabled(x0);
+
+var _emscripten_glIsFramebuffer = framebuffer => {
+  var fb = GL.framebuffers[framebuffer];
+  if (!fb) return 0;
+  return GLctx.isFramebuffer(fb);
+};
+
+var _emscripten_glIsProgram = program => {
+  program = GL.programs[program];
+  if (!program) return 0;
+  return GLctx.isProgram(program);
+};
+
+var _emscripten_glIsQuery = id => {
+  var query = GL.queries[id];
+  if (!query) return 0;
+  return GLctx.isQuery(query);
+};
+
+var _emscripten_glIsRenderbuffer = renderbuffer => {
+  var rb = GL.renderbuffers[renderbuffer];
+  if (!rb) return 0;
+  return GLctx.isRenderbuffer(rb);
+};
+
+var _emscripten_glIsSampler = id => {
+  var sampler = GL.samplers[id];
+  if (!sampler) return 0;
+  return GLctx.isSampler(sampler);
+};
+
+var _emscripten_glIsShader = shader => {
+  var s = GL.shaders[shader];
+  if (!s) return 0;
+  return GLctx.isShader(s);
+};
+
+var _emscripten_glIsSync = sync => GLctx.isSync(GL.syncs[sync]);
+
+var _emscripten_glIsTexture = id => {
+  var texture = GL.textures[id];
+  if (!texture) return 0;
+  return GLctx.isTexture(texture);
+};
+
+var _emscripten_glIsTransformFeedback = id => GLctx.isTransformFeedback(GL.transformFeedbacks[id]);
+
+var _emscripten_glIsVertexArray = array => {
+  var vao = GL.vaos[array];
+  if (!vao) return 0;
+  return GLctx.isVertexArray(vao);
+};
+
+var _emscripten_glLineWidth = x0 => GLctx.lineWidth(x0);
+
+var _emscripten_glLinkProgram = program => {
+  program = GL.programs[program];
+  GLctx.linkProgram(program);
+  // Invalidate earlier computed uniform->ID mappings, those have now become stale
+  program.uniformLocsById = 0;
+  // Mark as null-like so that glGetUniformLocation() knows to populate this again.
+  program.uniformSizeAndIdsByName = {};
+};
+
+var _emscripten_glPauseTransformFeedback = () => GLctx.pauseTransformFeedback();
+
+const GL_PACK_ROW_LENGTH = 3330;
+
+const GL_UNPACK_ALIGNMENT = 3317;
+
+const GL_UNPACK_ROW_LENGTH = 3314;
+
+var _emscripten_glPixelStorei = (pname, param) => {
+  if (pname == GL_UNPACK_ALIGNMENT) {
+    GL.unpackAlignment = param;
+  } else if (pname == GL_UNPACK_ROW_LENGTH) {
+    GL.unpackRowLength = param;
+  } else if (pname == GL_PACK_ROW_LENGTH) {
+    GL.packRowLength = param;
+  }
+  GLctx.pixelStorei(pname, param);
+};
+
+var _emscripten_glPolygonOffset = (x0, x1) => GLctx.polygonOffset(x0, x1);
+
+var _emscripten_glReadBuffer = x0 => GLctx.readBuffer(x0);
+
+const GL_DEPTH_COMPONENT = 6402;
+
+var colorChannelsInGlTextureFormat = format => {
+  // Micro-optimizations for size: map format to size by subtracting smallest
+  // enum value (0x1902) from all values first.  Also omit the most common
+  // size value (1) from the list, which is assumed by formats not on the
+  // list.
+  var colorChannels = {
+    // [GL_DEPTH_COMPONENT - GL_DEPTH_COMPONENT]: 1,
+    // [GL_ALPHA - GL_DEPTH_COMPONENT]: 1,
+    5: 3,
+    6: 4,
+    // [GL_LUMINANCE - GL_DEPTH_COMPONENT]: 1,
+    8: 2,
+    29502: 3,
+    29504: 4,
+    // [GL_RED - GL_DEPTH_COMPONENT]: 1,
+    26917: 2,
+    26918: 2,
+    // [GL_RED_INTEGER - GL_DEPTH_COMPONENT]: 1,
+    29846: 3,
+    29847: 4
+  };
+  return colorChannels[format - GL_DEPTH_COMPONENT] || 1;
+};
+
+var computeUnpackAlignedImageSize = (width, height, sizePerPixel) => {
+  function roundedToNextMultipleOf(x, y) {
+    return (x + y - 1) & -y;
+  }
+  var plainRowSize = (GL.unpackRowLength || width) * sizePerPixel;
+  var alignedRowSize = roundedToNextMultipleOf(plainRowSize, GL.unpackAlignment);
+  return height * alignedRowSize;
+};
+
+const GL_BYTE = 5120;
+
+const GL_FLOAT = 5126;
+
+const GL_INT = 5124;
+
+const GL_SHORT = 5122;
+
+const GL_UNSIGNED_BYTE = 5121;
+
+const GL_UNSIGNED_INT = 5125;
+
+const GL_UNSIGNED_INT_10F_11F_11F_REV = 35899;
+
+const GL_UNSIGNED_INT_24_8 = 34042;
+
+const GL_UNSIGNED_INT_2_10_10_10_REV = 33640;
+
+const GL_UNSIGNED_INT_5_9_9_9_REV = 35902;
+
+var heapObjectForWebGLType = type => {
+  // Micro-optimization for size: Subtract lowest GL enum number (0x1400/* GL_BYTE */) from type to compare
+  // smaller values for the heap, for shorter generated code size.
+  // Also the type HEAPU16 is not tested for explicitly, but any unrecognized type will return out HEAPU16.
+  // (since most types are HEAPU16)
+  type -= GL_BYTE;
+  if (type == GL_BYTE - GL_BYTE) return growMemViews(), HEAP8;
+  if (type == GL_UNSIGNED_BYTE - GL_BYTE) return growMemViews(), HEAPU8;
+  if (type == GL_SHORT - GL_BYTE) return growMemViews(), HEAP16;
+  if (type == GL_INT - GL_BYTE) return growMemViews(), HEAP32;
+  if (type == GL_FLOAT - GL_BYTE) return growMemViews(), HEAPF32;
+  if (type == GL_UNSIGNED_INT - GL_BYTE || type == GL_UNSIGNED_INT_24_8 - GL_BYTE || type == GL_UNSIGNED_INT_2_10_10_10_REV - GL_BYTE || type == GL_UNSIGNED_INT_10F_11F_11F_REV - GL_BYTE || type == GL_UNSIGNED_INT_5_9_9_9_REV - GL_BYTE) return growMemViews(), 
+  HEAPU32;
+  return growMemViews(), HEAPU16;
+};
+
+var toTypedArrayIndex = (pointer, heap) => pointer >>> (31 - Math.clz32(heap.BYTES_PER_ELEMENT));
+
+var emscriptenWebGLGetTexPixelData = (type, format, width, height, pixels) => {
+  var heap = heapObjectForWebGLType(type);
+  var sizePerPixel = colorChannelsInGlTextureFormat(format) * heap.BYTES_PER_ELEMENT;
+  var bytes = computeUnpackAlignedImageSize(width, height, sizePerPixel);
+  return heap.subarray(toTypedArrayIndex(pixels, heap), toTypedArrayIndex(pixels + bytes, heap));
+};
+
+var _emscripten_glReadPixels = (x, y, width, height, format, type, pixels) => {
+  if (GL.currentContext.version >= 2) {
+    if (GLctx.currentPixelPackBufferBinding) {
+      GLctx.readPixels(x, y, width, height, format, type, pixels);
+      return;
+    }
+    var heap = heapObjectForWebGLType(type);
+    var target = toTypedArrayIndex(pixels, heap);
+    GLctx.readPixels(x, y, width, height, format, type, heap, target);
+    return;
+  }
+  var stride = Math.max(width, GL.packRowLength);
+  var pixelData = emscriptenWebGLGetTexPixelData(type, format, stride, height, pixels);
+  if (!pixelData) {
+    GL.recordError(GL_INVALID_ENUM);
+    return;
+  }
+  GLctx.readPixels(x, y, width, height, format, type, pixelData);
+};
+
+var _emscripten_glReleaseShaderCompiler = () => {};
+
+var _emscripten_glRenderbufferStorage = (x0, x1, x2, x3) => GLctx.renderbufferStorage(x0, x1, x2, x3);
+
+var _emscripten_glRenderbufferStorageMultisample = (x0, x1, x2, x3, x4) => GLctx.renderbufferStorageMultisample(x0, x1, x2, x3, x4);
+
+var _emscripten_glResumeTransformFeedback = () => GLctx.resumeTransformFeedback();
+
+var _emscripten_glSampleCoverage = (value, invert) => {
+  GLctx.sampleCoverage(value, !!invert);
+};
+
+var _emscripten_glSamplerParameterf = (sampler, pname, param) => {
+  GLctx.samplerParameterf(GL.samplers[sampler], pname, param);
+};
+
+var _emscripten_glSamplerParameterfv = (sampler, pname, params) => {
+  var param = (growMemViews(), HEAPF32)[((params) >> 2)];
+  GLctx.samplerParameterf(GL.samplers[sampler], pname, param);
+};
+
+var _emscripten_glSamplerParameteri = (sampler, pname, param) => {
+  GLctx.samplerParameteri(GL.samplers[sampler], pname, param);
+};
+
+var _emscripten_glSamplerParameteriv = (sampler, pname, params) => {
+  var param = (growMemViews(), HEAP32)[((params) >> 2)];
+  GLctx.samplerParameteri(GL.samplers[sampler], pname, param);
+};
+
+var _emscripten_glScissor = (x0, x1, x2, x3) => GLctx.scissor(x0, x1, x2, x3);
+
+var _emscripten_glShaderBinary = (count, shaders, binaryformat, binary, length) => {
+  GL.recordError(GL_INVALID_ENUM);
+};
+
+var _emscripten_glShaderSource = (shader, count, string, length) => {
+  var source = GL.getSource(shader, count, string, length);
+  GLctx.shaderSource(GL.shaders[shader], source);
+};
+
+var _emscripten_glStencilFunc = (x0, x1, x2) => GLctx.stencilFunc(x0, x1, x2);
+
+var _emscripten_glStencilFuncSeparate = (x0, x1, x2, x3) => GLctx.stencilFuncSeparate(x0, x1, x2, x3);
+
+var _emscripten_glStencilMask = x0 => GLctx.stencilMask(x0);
+
+var _emscripten_glStencilMaskSeparate = (x0, x1) => GLctx.stencilMaskSeparate(x0, x1);
+
+var _emscripten_glStencilOp = (x0, x1, x2) => GLctx.stencilOp(x0, x1, x2);
+
+var _emscripten_glStencilOpSeparate = (x0, x1, x2, x3) => GLctx.stencilOpSeparate(x0, x1, x2, x3);
+
+var _emscripten_glTexImage2D = (target, level, internalFormat, width, height, border, format, type, pixels) => {
+  if (GL.currentContext.version >= 2) {
+    if (GLctx.currentPixelUnpackBufferBinding) {
+      GLctx.texImage2D(target, level, internalFormat, width, height, border, format, type, pixels);
+      return;
+    }
+    if (pixels) {
+      var heap = heapObjectForWebGLType(type);
+      var index = toTypedArrayIndex(pixels, heap);
+      GLctx.texImage2D(target, level, internalFormat, width, height, border, format, type, heap, index);
+      return;
+    }
+  }
+  var pixelData = pixels ? emscriptenWebGLGetTexPixelData(type, format, width, height, pixels) : null;
+  GLctx.texImage2D(target, level, internalFormat, width, height, border, format, type, pixelData);
+};
+
+var _emscripten_glTexImage3D = (target, level, internalFormat, width, height, depth, border, format, type, pixels) => {
+  if (GLctx.currentPixelUnpackBufferBinding) {
+    GLctx.texImage3D(target, level, internalFormat, width, height, depth, border, format, type, pixels);
+  } else if (pixels) {
+    var heap = heapObjectForWebGLType(type);
+    GLctx.texImage3D(target, level, internalFormat, width, height, depth, border, format, type, heap, toTypedArrayIndex(pixels, heap));
+  } else {
+    GLctx.texImage3D(target, level, internalFormat, width, height, depth, border, format, type, null);
+  }
+};
+
+var _emscripten_glTexParameterf = (x0, x1, x2) => GLctx.texParameterf(x0, x1, x2);
+
+var _emscripten_glTexParameterfv = (target, pname, params) => {
+  var param = (growMemViews(), HEAPF32)[((params) >> 2)];
+  GLctx.texParameterf(target, pname, param);
+};
+
+var _emscripten_glTexParameteri = (x0, x1, x2) => GLctx.texParameteri(x0, x1, x2);
+
+var _emscripten_glTexParameteriv = (target, pname, params) => {
+  var param = (growMemViews(), HEAP32)[((params) >> 2)];
+  GLctx.texParameteri(target, pname, param);
+};
+
+var _emscripten_glTexStorage2D = (x0, x1, x2, x3, x4) => GLctx.texStorage2D(x0, x1, x2, x3, x4);
+
+var _emscripten_glTexStorage3D = (x0, x1, x2, x3, x4, x5) => GLctx.texStorage3D(x0, x1, x2, x3, x4, x5);
+
+var _emscripten_glTexSubImage2D = (target, level, xoffset, yoffset, width, height, format, type, pixels) => {
+  if (GL.currentContext.version >= 2) {
+    if (GLctx.currentPixelUnpackBufferBinding) {
+      GLctx.texSubImage2D(target, level, xoffset, yoffset, width, height, format, type, pixels);
+      return;
+    }
+    if (pixels) {
+      var heap = heapObjectForWebGLType(type);
+      GLctx.texSubImage2D(target, level, xoffset, yoffset, width, height, format, type, heap, toTypedArrayIndex(pixels, heap));
+      return;
+    }
+  }
+  var pixelData = pixels ? emscriptenWebGLGetTexPixelData(type, format, width, height, pixels) : null;
+  GLctx.texSubImage2D(target, level, xoffset, yoffset, width, height, format, type, pixelData);
+};
+
+var _emscripten_glTexSubImage3D = (target, level, xoffset, yoffset, zoffset, width, height, depth, format, type, pixels) => {
+  if (GLctx.currentPixelUnpackBufferBinding) {
+    GLctx.texSubImage3D(target, level, xoffset, yoffset, zoffset, width, height, depth, format, type, pixels);
+  } else if (pixels) {
+    var heap = heapObjectForWebGLType(type);
+    GLctx.texSubImage3D(target, level, xoffset, yoffset, zoffset, width, height, depth, format, type, heap, toTypedArrayIndex(pixels, heap));
+  } else {
+    GLctx.texSubImage3D(target, level, xoffset, yoffset, zoffset, width, height, depth, format, type, null);
+  }
+};
+
+var _emscripten_glTransformFeedbackVaryings = (program, count, varyings, bufferMode) => {
+  program = GL.programs[program];
+  var vars = [];
+  for (var i = 0; i < count; i++) vars.push(UTF8ToString((growMemViews(), HEAPU32)[(((varyings) + (i * 4)) >> 2)]));
+  GLctx.transformFeedbackVaryings(program, vars, bufferMode);
+};
+
+var webglGetUniformLocation = location => webglGetProgramUniformLocation(GLctx.currentProgram, location);
+
+var _emscripten_glUniform1f = (location, v0) => {
+  GLctx.uniform1f(webglGetUniformLocation(location), v0);
+};
+
+const GL_POOL_TEMP_BUFFERS_SIZE = 288;
+
+var miniTempWebGLFloatBuffers = [];
+
+var _emscripten_glUniform1fv = (location, count, value) => {
+  if (GL.currentContext.version >= 2) {
+    count && GLctx.uniform1fv(webglGetUniformLocation(location), (growMemViews(), HEAPF32), ((value) >> 2), count);
+    return;
+  }
+  if (count <= GL_POOL_TEMP_BUFFERS_SIZE) {
+    // avoid allocation when uploading few enough uniforms
+    var view = miniTempWebGLFloatBuffers[count];
+    for (var i = 0; i < count; ++i) {
+      view[i] = (growMemViews(), HEAPF32)[(((value) + (4 * i)) >> 2)];
+    }
+  } else {
+    var view = (growMemViews(), HEAPF32).subarray(((value) >> 2), ((value + count * 4) >> 2));
+  }
+  GLctx.uniform1fv(webglGetUniformLocation(location), view);
+};
+
+var _emscripten_glUniform1i = (location, v0) => {
+  GLctx.uniform1i(webglGetUniformLocation(location), v0);
+};
+
+var miniTempWebGLIntBuffers = [];
+
+var _emscripten_glUniform1iv = (location, count, value) => {
+  if (GL.currentContext.version >= 2) {
+    count && GLctx.uniform1iv(webglGetUniformLocation(location), (growMemViews(), HEAP32), ((value) >> 2), count);
+    return;
+  }
+  if (count <= GL_POOL_TEMP_BUFFERS_SIZE) {
+    // avoid allocation when uploading few enough uniforms
+    var view = miniTempWebGLIntBuffers[count];
+    for (var i = 0; i < count; ++i) {
+      view[i] = (growMemViews(), HEAP32)[(((value) + (4 * i)) >> 2)];
+    }
+  } else {
+    var view = (growMemViews(), HEAP32).subarray(((value) >> 2), ((value + count * 4) >> 2));
+  }
+  GLctx.uniform1iv(webglGetUniformLocation(location), view);
+};
+
+var _emscripten_glUniform1ui = (location, v0) => {
+  GLctx.uniform1ui(webglGetUniformLocation(location), v0);
+};
+
+var _emscripten_glUniform1uiv = (location, count, value) => {
+  count && GLctx.uniform1uiv(webglGetUniformLocation(location), (growMemViews(), HEAPU32), ((value) >> 2), count);
+};
+
+var _emscripten_glUniform2f = (location, v0, v1) => {
+  GLctx.uniform2f(webglGetUniformLocation(location), v0, v1);
+};
+
+var _emscripten_glUniform2fv = (location, count, value) => {
+  if (GL.currentContext.version >= 2) {
+    count && GLctx.uniform2fv(webglGetUniformLocation(location), (growMemViews(), HEAPF32), ((value) >> 2), count * 2);
+    return;
+  }
+  if (count <= GL_POOL_TEMP_BUFFERS_SIZE / 2) {
+    // avoid allocation when uploading few enough uniforms
+    count *= 2;
+    var view = miniTempWebGLFloatBuffers[count];
+    for (var i = 0; i < count; i += 2) {
+      view[i] = (growMemViews(), HEAPF32)[(((value) + (4 * i)) >> 2)];
+      view[i + 1] = (growMemViews(), HEAPF32)[(((value) + (4 * i + 4)) >> 2)];
+    }
+  } else {
+    var view = (growMemViews(), HEAPF32).subarray(((value) >> 2), ((value + count * 8) >> 2));
+  }
+  GLctx.uniform2fv(webglGetUniformLocation(location), view);
+};
+
+var _emscripten_glUniform2i = (location, v0, v1) => {
+  GLctx.uniform2i(webglGetUniformLocation(location), v0, v1);
+};
+
+var _emscripten_glUniform2iv = (location, count, value) => {
+  if (GL.currentContext.version >= 2) {
+    count && GLctx.uniform2iv(webglGetUniformLocation(location), (growMemViews(), HEAP32), ((value) >> 2), count * 2);
+    return;
+  }
+  if (count <= GL_POOL_TEMP_BUFFERS_SIZE / 2) {
+    // avoid allocation when uploading few enough uniforms
+    count *= 2;
+    var view = miniTempWebGLIntBuffers[count];
+    for (var i = 0; i < count; i += 2) {
+      view[i] = (growMemViews(), HEAP32)[(((value) + (4 * i)) >> 2)];
+      view[i + 1] = (growMemViews(), HEAP32)[(((value) + (4 * i + 4)) >> 2)];
+    }
+  } else {
+    var view = (growMemViews(), HEAP32).subarray(((value) >> 2), ((value + count * 8) >> 2));
+  }
+  GLctx.uniform2iv(webglGetUniformLocation(location), view);
+};
+
+var _emscripten_glUniform2ui = (location, v0, v1) => {
+  GLctx.uniform2ui(webglGetUniformLocation(location), v0, v1);
+};
+
+var _emscripten_glUniform2uiv = (location, count, value) => {
+  count && GLctx.uniform2uiv(webglGetUniformLocation(location), (growMemViews(), HEAPU32), ((value) >> 2), count * 2);
+};
+
+var _emscripten_glUniform3f = (location, v0, v1, v2) => {
+  GLctx.uniform3f(webglGetUniformLocation(location), v0, v1, v2);
+};
+
+var _emscripten_glUniform3fv = (location, count, value) => {
+  if (GL.currentContext.version >= 2) {
+    count && GLctx.uniform3fv(webglGetUniformLocation(location), (growMemViews(), HEAPF32), ((value) >> 2), count * 3);
+    return;
+  }
+  if (count <= GL_POOL_TEMP_BUFFERS_SIZE / 3) {
+    // avoid allocation when uploading few enough uniforms
+    count *= 3;
+    var view = miniTempWebGLFloatBuffers[count];
+    for (var i = 0; i < count; i += 3) {
+      view[i] = (growMemViews(), HEAPF32)[(((value) + (4 * i)) >> 2)];
+      view[i + 1] = (growMemViews(), HEAPF32)[(((value) + (4 * i + 4)) >> 2)];
+      view[i + 2] = (growMemViews(), HEAPF32)[(((value) + (4 * i + 8)) >> 2)];
+    }
+  } else {
+    var view = (growMemViews(), HEAPF32).subarray(((value) >> 2), ((value + count * 12) >> 2));
+  }
+  GLctx.uniform3fv(webglGetUniformLocation(location), view);
+};
+
+var _emscripten_glUniform3i = (location, v0, v1, v2) => {
+  GLctx.uniform3i(webglGetUniformLocation(location), v0, v1, v2);
+};
+
+var _emscripten_glUniform3iv = (location, count, value) => {
+  if (GL.currentContext.version >= 2) {
+    count && GLctx.uniform3iv(webglGetUniformLocation(location), (growMemViews(), HEAP32), ((value) >> 2), count * 3);
+    return;
+  }
+  if (count <= GL_POOL_TEMP_BUFFERS_SIZE / 3) {
+    // avoid allocation when uploading few enough uniforms
+    count *= 3;
+    var view = miniTempWebGLIntBuffers[count];
+    for (var i = 0; i < count; i += 3) {
+      view[i] = (growMemViews(), HEAP32)[(((value) + (4 * i)) >> 2)];
+      view[i + 1] = (growMemViews(), HEAP32)[(((value) + (4 * i + 4)) >> 2)];
+      view[i + 2] = (growMemViews(), HEAP32)[(((value) + (4 * i + 8)) >> 2)];
+    }
+  } else {
+    var view = (growMemViews(), HEAP32).subarray(((value) >> 2), ((value + count * 12) >> 2));
+  }
+  GLctx.uniform3iv(webglGetUniformLocation(location), view);
+};
+
+var _emscripten_glUniform3ui = (location, v0, v1, v2) => {
+  GLctx.uniform3ui(webglGetUniformLocation(location), v0, v1, v2);
+};
+
+var _emscripten_glUniform3uiv = (location, count, value) => {
+  count && GLctx.uniform3uiv(webglGetUniformLocation(location), (growMemViews(), HEAPU32), ((value) >> 2), count * 3);
+};
+
+var _emscripten_glUniform4f = (location, v0, v1, v2, v3) => {
+  GLctx.uniform4f(webglGetUniformLocation(location), v0, v1, v2, v3);
+};
+
+var _emscripten_glUniform4fv = (location, count, value) => {
+  if (GL.currentContext.version >= 2) {
+    count && GLctx.uniform4fv(webglGetUniformLocation(location), (growMemViews(), HEAPF32), ((value) >> 2), count * 4);
+    return;
+  }
+  if (count <= GL_POOL_TEMP_BUFFERS_SIZE / 4) {
+    // avoid allocation when uploading few enough uniforms
+    var view = miniTempWebGLFloatBuffers[4 * count];
+    // hoist the heap out of the loop for size and for pthreads+growth.
+    var heap = (growMemViews(), HEAPF32);
+    value = ((value) >> 2);
+    count *= 4;
+    for (var i = 0; i < count; i += 4) {
+      var dst = value + i;
+      view[i] = heap[dst];
+      view[i + 1] = heap[dst + 1];
+      view[i + 2] = heap[dst + 2];
+      view[i + 3] = heap[dst + 3];
+    }
+  } else {
+    var view = (growMemViews(), HEAPF32).subarray(((value) >> 2), ((value + count * 16) >> 2));
+  }
+  GLctx.uniform4fv(webglGetUniformLocation(location), view);
+};
+
+var _emscripten_glUniform4i = (location, v0, v1, v2, v3) => {
+  GLctx.uniform4i(webglGetUniformLocation(location), v0, v1, v2, v3);
+};
+
+var _emscripten_glUniform4iv = (location, count, value) => {
+  if (GL.currentContext.version >= 2) {
+    count && GLctx.uniform4iv(webglGetUniformLocation(location), (growMemViews(), HEAP32), ((value) >> 2), count * 4);
+    return;
+  }
+  if (count <= GL_POOL_TEMP_BUFFERS_SIZE / 4) {
+    // avoid allocation when uploading few enough uniforms
+    count *= 4;
+    var view = miniTempWebGLIntBuffers[count];
+    for (var i = 0; i < count; i += 4) {
+      view[i] = (growMemViews(), HEAP32)[(((value) + (4 * i)) >> 2)];
+      view[i + 1] = (growMemViews(), HEAP32)[(((value) + (4 * i + 4)) >> 2)];
+      view[i + 2] = (growMemViews(), HEAP32)[(((value) + (4 * i + 8)) >> 2)];
+      view[i + 3] = (growMemViews(), HEAP32)[(((value) + (4 * i + 12)) >> 2)];
+    }
+  } else {
+    var view = (growMemViews(), HEAP32).subarray(((value) >> 2), ((value + count * 16) >> 2));
+  }
+  GLctx.uniform4iv(webglGetUniformLocation(location), view);
+};
+
+var _emscripten_glUniform4ui = (location, v0, v1, v2, v3) => {
+  GLctx.uniform4ui(webglGetUniformLocation(location), v0, v1, v2, v3);
+};
+
+var _emscripten_glUniform4uiv = (location, count, value) => {
+  count && GLctx.uniform4uiv(webglGetUniformLocation(location), (growMemViews(), HEAPU32), ((value) >> 2), count * 4);
+};
+
+var _emscripten_glUniformBlockBinding = (program, uniformBlockIndex, uniformBlockBinding) => {
+  program = GL.programs[program];
+  GLctx.uniformBlockBinding(program, uniformBlockIndex, uniformBlockBinding);
+};
+
+var _emscripten_glUniformMatrix2fv = (location, count, transpose, value) => {
+  if (GL.currentContext.version >= 2) {
+    count && GLctx.uniformMatrix2fv(webglGetUniformLocation(location), !!transpose, (growMemViews(), 
+    HEAPF32), ((value) >> 2), count * 4);
+    return;
+  }
+  if (count <= GL_POOL_TEMP_BUFFERS_SIZE / 4) {
+    // avoid allocation when uploading few enough uniforms
+    count *= 4;
+    var view = miniTempWebGLFloatBuffers[count];
+    for (var i = 0; i < count; i += 4) {
+      view[i] = (growMemViews(), HEAPF32)[(((value) + (4 * i)) >> 2)];
+      view[i + 1] = (growMemViews(), HEAPF32)[(((value) + (4 * i + 4)) >> 2)];
+      view[i + 2] = (growMemViews(), HEAPF32)[(((value) + (4 * i + 8)) >> 2)];
+      view[i + 3] = (growMemViews(), HEAPF32)[(((value) + (4 * i + 12)) >> 2)];
+    }
+  } else {
+    var view = (growMemViews(), HEAPF32).subarray(((value) >> 2), ((value + count * 16) >> 2));
+  }
+  GLctx.uniformMatrix2fv(webglGetUniformLocation(location), !!transpose, view);
+};
+
+var _emscripten_glUniformMatrix2x3fv = (location, count, transpose, value) => {
+  count && GLctx.uniformMatrix2x3fv(webglGetUniformLocation(location), !!transpose, (growMemViews(), 
+  HEAPF32), ((value) >> 2), count * 6);
+};
+
+var _emscripten_glUniformMatrix2x4fv = (location, count, transpose, value) => {
+  count && GLctx.uniformMatrix2x4fv(webglGetUniformLocation(location), !!transpose, (growMemViews(), 
+  HEAPF32), ((value) >> 2), count * 8);
+};
+
+var _emscripten_glUniformMatrix3fv = (location, count, transpose, value) => {
+  if (GL.currentContext.version >= 2) {
+    count && GLctx.uniformMatrix3fv(webglGetUniformLocation(location), !!transpose, (growMemViews(), 
+    HEAPF32), ((value) >> 2), count * 9);
+    return;
+  }
+  if (count <= GL_POOL_TEMP_BUFFERS_SIZE / 9) {
+    // avoid allocation when uploading few enough uniforms
+    count *= 9;
+    var view = miniTempWebGLFloatBuffers[count];
+    for (var i = 0; i < count; i += 9) {
+      view[i] = (growMemViews(), HEAPF32)[(((value) + (4 * i)) >> 2)];
+      view[i + 1] = (growMemViews(), HEAPF32)[(((value) + (4 * i + 4)) >> 2)];
+      view[i + 2] = (growMemViews(), HEAPF32)[(((value) + (4 * i + 8)) >> 2)];
+      view[i + 3] = (growMemViews(), HEAPF32)[(((value) + (4 * i + 12)) >> 2)];
+      view[i + 4] = (growMemViews(), HEAPF32)[(((value) + (4 * i + 16)) >> 2)];
+      view[i + 5] = (growMemViews(), HEAPF32)[(((value) + (4 * i + 20)) >> 2)];
+      view[i + 6] = (growMemViews(), HEAPF32)[(((value) + (4 * i + 24)) >> 2)];
+      view[i + 7] = (growMemViews(), HEAPF32)[(((value) + (4 * i + 28)) >> 2)];
+      view[i + 8] = (growMemViews(), HEAPF32)[(((value) + (4 * i + 32)) >> 2)];
+    }
+  } else {
+    var view = (growMemViews(), HEAPF32).subarray(((value) >> 2), ((value + count * 36) >> 2));
+  }
+  GLctx.uniformMatrix3fv(webglGetUniformLocation(location), !!transpose, view);
+};
+
+var _emscripten_glUniformMatrix3x2fv = (location, count, transpose, value) => {
+  count && GLctx.uniformMatrix3x2fv(webglGetUniformLocation(location), !!transpose, (growMemViews(), 
+  HEAPF32), ((value) >> 2), count * 6);
+};
+
+var _emscripten_glUniformMatrix3x4fv = (location, count, transpose, value) => {
+  count && GLctx.uniformMatrix3x4fv(webglGetUniformLocation(location), !!transpose, (growMemViews(), 
+  HEAPF32), ((value) >> 2), count * 12);
+};
+
+var _emscripten_glUniformMatrix4fv = (location, count, transpose, value) => {
+  if (GL.currentContext.version >= 2) {
+    count && GLctx.uniformMatrix4fv(webglGetUniformLocation(location), !!transpose, (growMemViews(), 
+    HEAPF32), ((value) >> 2), count * 16);
+    return;
+  }
+  if (count <= GL_POOL_TEMP_BUFFERS_SIZE / 16) {
+    // avoid allocation when uploading few enough uniforms
+    var view = miniTempWebGLFloatBuffers[16 * count];
+    // hoist the heap out of the loop for size and for pthreads+growth.
+    var heap = (growMemViews(), HEAPF32);
+    value = ((value) >> 2);
+    count *= 16;
+    for (var i = 0; i < count; i += 16) {
+      var dst = value + i;
+      view[i] = heap[dst];
+      view[i + 1] = heap[dst + 1];
+      view[i + 2] = heap[dst + 2];
+      view[i + 3] = heap[dst + 3];
+      view[i + 4] = heap[dst + 4];
+      view[i + 5] = heap[dst + 5];
+      view[i + 6] = heap[dst + 6];
+      view[i + 7] = heap[dst + 7];
+      view[i + 8] = heap[dst + 8];
+      view[i + 9] = heap[dst + 9];
+      view[i + 10] = heap[dst + 10];
+      view[i + 11] = heap[dst + 11];
+      view[i + 12] = heap[dst + 12];
+      view[i + 13] = heap[dst + 13];
+      view[i + 14] = heap[dst + 14];
+      view[i + 15] = heap[dst + 15];
+    }
+  } else {
+    var view = (growMemViews(), HEAPF32).subarray(((value) >> 2), ((value + count * 64) >> 2));
+  }
+  GLctx.uniformMatrix4fv(webglGetUniformLocation(location), !!transpose, view);
+};
+
+var _emscripten_glUniformMatrix4x2fv = (location, count, transpose, value) => {
+  count && GLctx.uniformMatrix4x2fv(webglGetUniformLocation(location), !!transpose, (growMemViews(), 
+  HEAPF32), ((value) >> 2), count * 8);
+};
+
+var _emscripten_glUniformMatrix4x3fv = (location, count, transpose, value) => {
+  count && GLctx.uniformMatrix4x3fv(webglGetUniformLocation(location), !!transpose, (growMemViews(), 
+  HEAPF32), ((value) >> 2), count * 12);
+};
+
+var _emscripten_glUseProgram = program => {
+  program = GL.programs[program];
+  GLctx.useProgram(program);
+  // Record the currently active program so that we can access the uniform
+  // mapping table of that program.
+  GLctx.currentProgram = program;
+};
+
+var _emscripten_glValidateProgram = program => {
+  GLctx.validateProgram(GL.programs[program]);
+};
+
+var _emscripten_glVertexAttrib1f = (x0, x1) => GLctx.vertexAttrib1f(x0, x1);
+
+var _emscripten_glVertexAttrib1fv = (index, v) => {
+  GLctx.vertexAttrib1f(index, (growMemViews(), HEAPF32)[v >> 2]);
+};
+
+var _emscripten_glVertexAttrib2f = (x0, x1, x2) => GLctx.vertexAttrib2f(x0, x1, x2);
+
+var _emscripten_glVertexAttrib2fv = (index, v) => {
+  GLctx.vertexAttrib2f(index, (growMemViews(), HEAPF32)[v >> 2], (growMemViews(), 
+  HEAPF32)[v + 4 >> 2]);
+};
+
+var _emscripten_glVertexAttrib3f = (x0, x1, x2, x3) => GLctx.vertexAttrib3f(x0, x1, x2, x3);
+
+var _emscripten_glVertexAttrib3fv = (index, v) => {
+  GLctx.vertexAttrib3f(index, (growMemViews(), HEAPF32)[v >> 2], (growMemViews(), 
+  HEAPF32)[v + 4 >> 2], (growMemViews(), HEAPF32)[v + 8 >> 2]);
+};
+
+var _emscripten_glVertexAttrib4f = (x0, x1, x2, x3, x4) => GLctx.vertexAttrib4f(x0, x1, x2, x3, x4);
+
+var _emscripten_glVertexAttrib4fv = (index, v) => {
+  GLctx.vertexAttrib4f(index, (growMemViews(), HEAPF32)[v >> 2], (growMemViews(), 
+  HEAPF32)[v + 4 >> 2], (growMemViews(), HEAPF32)[v + 8 >> 2], (growMemViews(), HEAPF32)[v + 12 >> 2]);
+};
+
+var _emscripten_glVertexAttribDivisor = (index, divisor) => {
+  GLctx.vertexAttribDivisor(index, divisor);
+};
+
+var _emscripten_glVertexAttribI4i = (x0, x1, x2, x3, x4) => GLctx.vertexAttribI4i(x0, x1, x2, x3, x4);
+
+var _emscripten_glVertexAttribI4iv = (index, v) => {
+  GLctx.vertexAttribI4i(index, (growMemViews(), HEAP32)[v >> 2], (growMemViews(), 
+  HEAP32)[v + 4 >> 2], (growMemViews(), HEAP32)[v + 8 >> 2], (growMemViews(), HEAP32)[v + 12 >> 2]);
+};
+
+var _emscripten_glVertexAttribI4ui = (x0, x1, x2, x3, x4) => GLctx.vertexAttribI4ui(x0, x1, x2, x3, x4);
+
+var _emscripten_glVertexAttribI4uiv = (index, v) => {
+  GLctx.vertexAttribI4ui(index, (growMemViews(), HEAPU32)[v >> 2], (growMemViews(), 
+  HEAPU32)[v + 4 >> 2], (growMemViews(), HEAPU32)[v + 8 >> 2], (growMemViews(), HEAPU32)[v + 12 >> 2]);
+};
+
+var _emscripten_glVertexAttribIPointer = (index, size, type, stride, ptr) => {
+  GLctx.vertexAttribIPointer(index, size, type, stride, ptr);
+};
+
+var _emscripten_glVertexAttribPointer = (index, size, type, normalized, stride, ptr) => {
+  GLctx.vertexAttribPointer(index, size, type, !!normalized, stride, ptr);
+};
+
+var _emscripten_glViewport = (x0, x1, x2, x3) => GLctx.viewport(x0, x1, x2, x3);
+
+var _emscripten_glWaitSync = (sync, flags, timeout) => {
+  // See WebGL2 vs GLES3 difference on GL_TIMEOUT_IGNORED above (https://registry.khronos.org/webgl/specs/latest/2.0/#5.15)
+  timeout = Number(timeout);
+  GLctx.waitSync(GL.syncs[sync], flags, timeout);
+};
+
+var _emscripten_has_asyncify = () => 0;
+
+var _emscripten_num_logical_cores = () => ENVIRONMENT_IS_NODE ? require("node:os").cpus().length : navigator["hardwareConcurrency"];
+
+var UNWIND_CACHE = {};
 
 /** @returns {number} */ var convertFrameToPC = frame => {
   var match;
@@ -9455,19 +12022,20 @@ var _emscripten_stack_unwind_buffer = (addr, buffer, count) => {
   return i;
 };
 
-/** @type {!Float32Array} */ var HEAPF32;
+const EMSCRIPTEN_RESULT_INVALID_PARAM = -5;
+
+const EMSCRIPTEN_RESULT_SUCCESS = 0;
+
+var _emscripten_webgl_make_context_current = contextHandle => {
+  var success = GL.makeContextCurrent(contextHandle);
+  return success ? EMSCRIPTEN_RESULT_SUCCESS : EMSCRIPTEN_RESULT_INVALID_PARAM;
+};
 
 var stringToUTF8OnStack = str => {
   var size = lengthBytesUTF8(str) + 1;
   var ret = stackAlloc(size);
   stringToUTF8(str, ret, size);
   return ret;
-};
-
-var writeI53ToI64 = (ptr, num) => {
-  (growMemViews(), HEAPU32)[((ptr) >> 2)] = num;
-  var lower = (growMemViews(), HEAPU32)[((ptr) >> 2)];
-  (growMemViews(), HEAPU32)[(((ptr) + (4)) >> 2)] = (num - lower) / 4294967296;
 };
 
 var WebGPU = {
@@ -12045,6 +14613,10 @@ var _exit = exitJS;
 
 var syscallGetVarargP = syscallGetVarargI;
 
+var _glDrawElements = _emscripten_glDrawElements;
+
+var _emscripten_glGetVertexAttribIuiv = _emscripten_glGetVertexAttribIiv;
+
 PThread.init();
 
 FS.createPreloadedFile = FS_createPreloadedFile;
@@ -12053,6 +14625,22 @@ FS.preloadFile = FS_preloadFile;
 
 if (!ENVIRONMENT_IS_PTHREAD) {
   FS.staticInit();
+}
+
+for (let i = 0; i < 32; ++i) tempFixedLengthArray.push(new Array(i));
+
+var miniTempWebGLFloatBuffersStorage = new Float32Array(GL_POOL_TEMP_BUFFERS_SIZE);
+
+// Create GL_POOL_TEMP_BUFFERS_SIZE+1 temporary buffers, for uploads of size 0 through GL_POOL_TEMP_BUFFERS_SIZE inclusive
+for (let i = 0; i <= GL_POOL_TEMP_BUFFERS_SIZE; ++i) {
+  miniTempWebGLFloatBuffers[i] = miniTempWebGLFloatBuffersStorage.subarray(0, i);
+}
+
+var miniTempWebGLIntBuffersStorage = new Int32Array(GL_POOL_TEMP_BUFFERS_SIZE);
+
+// Create GL_POOL_TEMP_BUFFERS_SIZE+1 temporary buffers, for uploads of size 0 through GL_POOL_TEMP_BUFFERS_SIZE inclusive
+for (let i = 0; i <= GL_POOL_TEMP_BUFFERS_SIZE; ++i) {
+  miniTempWebGLIntBuffers[i] = miniTempWebGLIntBuffersStorage.subarray(0, i);
 }
 
 // End JS library code
@@ -12258,6 +14846,18 @@ function manganese_js_close_notification(id) {
   }
 }
 
+function manganese_js_out_of_memory(size) {
+  throw new WebAssembly.RuntimeError("out of memory: " + (size >>> 0) + " bytes");
+}
+
+function manganese_js_callers(text, room) {
+  const before = Error.stackTraceLimit;
+  Error.stackTraceLimit = 40;
+  const lines = (new Error).stack.split("\n").slice(4);
+  Error.stackTraceLimit = before;
+  stringToUTF8(lines.map(line => line.trim().slice(3, 110)).join(" < "), text, room);
+}
+
 function manganese_js_idb(data, size) {
   const host = Module["host"];
   if (!host || !host["indexedDb"]) {
@@ -12413,6 +15013,60 @@ function manganese_js_websocket_consumed(id, bytes) {
   Module["host"]["websocketConsumed"](id, bytes);
 }
 
+function manganese_js_create_webgl(version) {
+  try {
+    const canvas = new OffscreenCanvas(1, 1);
+    const handle = GL.createContext(canvas, {
+      majorVersion: version,
+      minorVersion: 0,
+      alpha: false,
+      depth: false,
+      stencil: false,
+      antialias: false,
+      preserveDrawingBuffer: false,
+      powerPreference: "high-performance",
+      enableExtensionsByDefault: 1
+    });
+    if (!handle) return 0;
+    const gl = GL.contexts[handle].GLctx;
+    for (const name of gl.getSupportedExtensions() ?? []) gl.getExtension(name);
+    return handle;
+  } catch (error) {
+    console.warn("WebGL: " + error.message);
+    return 0;
+  }
+}
+
+function manganese_js_webgl_extensions(handle) {
+  const gl = GL.contexts[handle].GLctx;
+  const text = (gl.getSupportedExtensions() ?? []).join(" ");
+  const size = lengthBytesUTF8(text) + 1;
+  const pointer = _malloc(size);
+  stringToUTF8(text, pointer, size);
+  return pointer;
+}
+
+function manganese_js_delete_webgl(handle) {
+  const context = GL.contexts[handle];
+  if (!context) return;
+  context.GLctx.getExtension("WEBGL_lose_context")?.loseContext();
+  GL.deleteContext(handle);
+}
+
+function manganese_js_most_webgl() {
+  return "chrome" in globalThis || /Chrome|Firefox/.test(navigator.userAgent) ? 16 : 4;
+}
+
+function manganese_js_webgl_lost(handle) {
+  return GL.contexts[handle]?.GLctx.isContextLost() === false ? 0 : 1;
+}
+
+function manganese_js_webgl_read_buffer(handle, target, offset, to, size) {
+  const bytes = new Uint8Array(size);
+  GL.contexts[handle].GLctx.getBufferSubData(target, offset, bytes);
+  (growMemViews(), HEAPU8).set(bytes, to);
+}
+
 function manganese_js_has_threads() {
   const host = Module["host"];
   return host && host["hasThreads"] && host["hasThreads"]() ? 1 : 0;
@@ -12465,7 +15119,7 @@ function manganese_js_frame_drawn() {
 }
 
 // Imports from the Wasm binary.
-var _free, _malloc, _manganese_storage_clear, _manganese_timing_switch, _manganese_scrolled, _manganese_touches, _manganese_compositor_input, _manganese_gpu_ready, _manganese_clipboard_begin, _manganese_clipboard_set, _manganese_clipboard_file, _manganese_clipboard_end, _manganese_clipboard_answer, _manganese_edit, _manganese_long_press, _manganese_menu, _manganese_cookies_load, _manganese_cookies_clear, _manganese_cookies_for, _manganese_cookies_clear_site, _manganese_devtools_attach, _manganese_devtools_detach, _manganese_devtools_send, _manganese_drag_begin, _manganese_drag_string, _manganese_drag_file, _manganese_set_translated, _manganese_add_font, _manganese_set_user_agent, _manganese_set_time_zone, _manganese_start, _manganese_start_pictures_thread, _manganese_set_graphics_limits, _manganese_resize, _manganese_activate_tab, _manganese_place_tab, _manganese_exit_fullscreen, _manganese_set_visible, _manganese_navigate, _manganese_traverse, _manganese_tick, _manganese_frame, _manganese_collect_dropped_frames, _manganese_collect_garbage, _manganese_memory, _manganese_keyboard, _manganese_autofill_kind, _manganese_autofill, _manganese_autofill_commit, _manganese_show_focus, _manganese_execute, _manganese_mouse, _manganese_wheel, _manganese_pinch, _manganese_drag, _manganese_key, _manganese_hop_request, _manganese_hop_response, _manganese_response_code, _manganese_response, _manganese_response_data, _manganese_response_end, _manganese_file_chosen, _manganese_files_done, _manganese_fs_reply, _manganese_position, _manganese_notification_event, _manganese_idb_event, _manganese_source_ranges, _manganese_source_duration, _manganese_source_done, _manganese_audio_render, _manganese_media_state, _manganese_source_open, _manganese_media_frame, _manganese_media_paused, _manganese_media_read, _manganese_open_blocked, _manganese_video_frame, _manganese_run_on_stack, _manganese_move_stack, _manganese_set_stack_limit, _manganese_start_stack_limit, _manganese_set_permission, _manganese_permission_answer, _manganese_close_tab, _manganese_leave, _manganese_page_drag_cancel, _manganese_timing_times, _manganese_timing, _manganese_touch_configure, _manganese_touch, _manganese_websocket_open, _manganese_websocket_message, _manganese_websocket_closing, _manganese_websocket_closed, _manganese_websocket_failed, _manganese_websocket_drained, _manganese_next_work, _manganese_thread_prepared, _wgpuDeviceAddRef, _pthread_self, _emwgpuCreateBindGroup, _emwgpuCreateBindGroupLayout, _emwgpuCreateCommandBuffer, _emwgpuCreateCommandEncoder, _emwgpuCreateComputePassEncoder, _emwgpuCreateComputePipeline, _emwgpuCreateExternalTexture, _emwgpuCreatePipelineLayout, _emwgpuCreateQuerySet, _emwgpuCreateRenderBundle, _emwgpuCreateRenderBundleEncoder, _emwgpuCreateRenderPassEncoder, _emwgpuCreateRenderPipeline, _emwgpuCreateSampler, _emwgpuCreateSurface, _emwgpuCreateTexture, _emwgpuCreateTextureView, _emwgpuCreateAdapter, _emwgpuImportBuffer, _emwgpuCreateDevice, _emwgpuCreateQueue, _emwgpuCreateShaderModule, _emwgpuOnCompilationInfoCompleted, _emwgpuOnCreateComputePipelineCompleted, _emwgpuOnCreateRenderPipelineCompleted, _emwgpuOnDeviceLostCompleted, _emwgpuOnMapAsyncCompleted, _emwgpuOnPopErrorScopeCompleted, _emwgpuOnRequestAdapterCompleted, _emwgpuOnRequestDeviceCompleted, _emwgpuOnWorkDoneCompleted, _emwgpuOnUncapturedError, _ntohs, __Z23_v8_internal_Get_ObjectPv, __Z16_As_AbstractCodem, __Z16_As_AbstractCodeRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z16_As_AccessorInfom, __Z16_As_AccessorInfoRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z18_As_AllocationSitem, __Z18_As_AllocationSiteRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z10_As_BigIntm, __Z10_As_BigIntRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z14_As_BigIntBasem, __Z14_As_BigIntBaseRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z11_As_Booleanm, __Z11_As_BooleanRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z8_As_Cellm, __Z8_As_CellRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z25_As_CompilationCacheTablem, __Z25_As_CompilationCacheTableRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z14_As_ConsStringm, __Z14_As_ConsStringRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z11_As_Contextm, __Z11_As_ContextRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z15_As_ContextCellm, __Z15_As_ContextCellRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z16_As_CoverageInfom, __Z16_As_CoverageInfoRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z25_As_CppHeapExternalObjectm, __Z25_As_CppHeapExternalObjectRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z20_As_CppGCManagedBasem, __Z20_As_CppGCManagedBaseRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z15_As_DataHandlerm, __Z15_As_DataHandlerRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z22_As_DeoptimizationDatam, __Z22_As_DeoptimizationDataRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z17_As_DependentCodem, __Z17_As_DependentCodeRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z19_As_DescriptorArraym, __Z19_As_DescriptorArrayRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z26_As_DictionaryTemplateInfom, __Z26_As_DictionaryTemplateInfoRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z21_As_DoubleStringCachem, __Z21_As_DoubleStringCacheRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z21_As_EmbedderDataArraym, __Z21_As_EmbedderDataArrayRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z22_As_EphemeronHashTablem, __Z22_As_EphemeronHashTableRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z25_As_ExternalOneByteStringm, __Z25_As_ExternalOneByteStringRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z18_As_ExternalStringm, __Z18_As_ExternalStringRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z25_As_ExternalTwoByteStringm, __Z25_As_ExternalTwoByteStringRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z16_As_FeedbackCellm, __Z16_As_FeedbackCellRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z20_As_FeedbackMetadatam, __Z20_As_FeedbackMetadataRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z18_As_FeedbackVectorm, __Z18_As_FeedbackVectorRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z24_As_FunctionTemplateInfom, __Z24_As_FunctionTemplateInfoRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z18_As_FixedArrayBasem, __Z18_As_FixedArrayBaseRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z19_As_FixedArrayExactm, __Z19_As_FixedArrayExactRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z11_As_Foreignm, __Z11_As_ForeignRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z13_As_FreeSpacem, __Z13_As_FreeSpaceRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z14_As_GcSafeCodem, __Z14_As_GcSafeCodeRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z20_As_GlobalDictionarym, __Z20_As_GlobalDictionaryRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z19_As_HashSeedWrapperm, __Z19_As_HashSeedWrapperRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z14_As_HeapNumberm, __Z14_As_HeapNumberRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z19_As_InterceptorInfom, __Z19_As_InterceptorInfoRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z22_As_InternalizedStringm, __Z22_As_InternalizedStringRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z21_As_JSArgumentsObjectm, __Z21_As_JSArgumentsObjectRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z11_As_JSArraym, __Z11_As_JSArrayRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z17_As_JSArrayBufferm, __Z17_As_JSArrayBufferRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z21_As_JSArrayBufferViewm, __Z21_As_JSArrayBufferViewRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z19_As_JSArrayIteratorm, __Z19_As_JSArrayIteratorRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z27_As_JSAsyncFromSyncIteratorm, __Z27_As_JSAsyncFromSyncIteratorRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z25_As_JSAsyncFunctionObjectm, __Z25_As_JSAsyncFunctionObjectRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z26_As_JSAsyncGeneratorObjectm, __Z26_As_JSAsyncGeneratorObjectRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z22_As_JSAtomicsConditionm, __Z22_As_JSAtomicsConditionRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z18_As_JSAtomicsMutexm, __Z18_As_JSAtomicsMutexRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z19_As_JSBoundFunctionm, __Z19_As_JSBoundFunctionRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z16_As_JSCollectionm, __Z16_As_JSCollectionRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z24_As_JSCollectionIteratorm, __Z24_As_JSCollectionIteratorRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z26_As_JSCustomElementsObjectm, __Z26_As_JSCustomElementsObjectRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z14_As_JSDataViewm, __Z14_As_JSDataViewRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z31_As_JSDataViewOrRabGsabDataViewm, __Z31_As_JSDataViewOrRabGsabDataViewRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z10_As_JSDatem, __Z10_As_JSDateRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z25_As_JSDisposableStackBasem, __Z25_As_JSDisposableStackBaseRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z25_As_JSSyncDisposableStackm, __Z25_As_JSSyncDisposableStackRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z26_As_JSAsyncDisposableStackm, __Z26_As_JSAsyncDisposableStackRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z20_As_JSExternalObjectm, __Z20_As_JSExternalObjectRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z26_As_JSFinalizationRegistrym, __Z26_As_JSFinalizationRegistryRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z14_As_JSFunctionm, __Z14_As_JSFunctionRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z30_As_JSFunctionWithoutPrototypem, __Z30_As_JSFunctionWithoutPrototypeRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z27_As_JSFunctionWithPrototypem, __Z27_As_JSFunctionWithPrototypeRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z46_As_JSFunctionOrBoundFunctionOrWrappedFunctionm, __Z46_As_JSFunctionOrBoundFunctionOrWrappedFunctionRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z21_As_JSGeneratorObjectm, __Z21_As_JSGeneratorObjectRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z18_As_JSGlobalObjectm, __Z18_As_JSGlobalObjectRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z17_As_JSGlobalProxym, __Z17_As_JSGlobalProxyRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z20_As_JSIteratorHelperm, __Z20_As_JSIteratorHelperRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z26_As_JSIteratorHelperSimplem, __Z26_As_JSIteratorHelperSimpleRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z26_As_JSIteratorFilterHelperm, __Z26_As_JSIteratorFilterHelperRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z23_As_JSIteratorMapHelperm, __Z23_As_JSIteratorMapHelperRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z24_As_JSIteratorTakeHelperm, __Z24_As_JSIteratorTakeHelperRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z24_As_JSIteratorDropHelperm, __Z24_As_JSIteratorDropHelperRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z27_As_JSIteratorFlatMapHelperm, __Z27_As_JSIteratorFlatMapHelperRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z26_As_JSIteratorConcatHelperm, __Z26_As_JSIteratorConcatHelperRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z23_As_JSIteratorZipHelperm, __Z23_As_JSIteratorZipHelperRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z28_As_JSIteratorZipKeyedHelperm, __Z28_As_JSIteratorZipKeyedHelperRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z9_As_JSMapm, __Z9_As_JSMapRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z17_As_JSMapIteratorm, __Z17_As_JSMapIteratorRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z19_As_JSMessageObjectm, __Z19_As_JSMessageObjectRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z21_As_JSModuleNamespacem, __Z21_As_JSModuleNamespaceRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z29_As_JSDeferredModuleNamespacem, __Z29_As_JSDeferredModuleNamespaceRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z12_As_JSObjectm, __Z12_As_JSObjectRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z32_As_JSAPIObjectWithEmbedderSlotsm, __Z32_As_JSAPIObjectWithEmbedderSlotsRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z29_As_JSObjectWithEmbedderSlotsm, __Z29_As_JSObjectWithEmbedderSlotsRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z22_As_JSPrimitiveWrapperm, __Z22_As_JSPrimitiveWrapperRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z13_As_JSPromisem, __Z13_As_JSPromiseRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z11_As_JSProxym, __Z11_As_JSProxyRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z21_As_JSRabGsabDataViewm, __Z21_As_JSRabGsabDataViewRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z13_As_JSRawJsonm, __Z13_As_JSRawJsonRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z14_As_JSReceiverm, __Z14_As_JSReceiverRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z12_As_JSRegExpm, __Z12_As_JSRegExpRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z26_As_JSRegExpStringIteratorm, __Z26_As_JSRegExpStringIteratorRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z9_As_JSSetm, __Z9_As_JSSetRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z17_As_JSSetIteratorm, __Z17_As_JSSetIteratorRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z17_As_JSShadowRealmm, __Z17_As_JSShadowRealmRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z17_As_JSSharedArraym, __Z17_As_JSSharedArrayRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z18_As_JSSharedStructm, __Z18_As_JSSharedStructRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z19_As_JSSpecialObjectm, __Z19_As_JSSpecialObjectRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z20_As_JSStringIteratorm, __Z20_As_JSStringIteratorRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z30_As_JSSynchronizationPrimitivem, __Z30_As_JSSynchronizationPrimitiveRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z24_As_JSDetachedTypedArraym, __Z24_As_JSDetachedTypedArrayRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z16_As_JSTypedArraym, __Z16_As_JSTypedArrayRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z26_As_JSValidIteratorWrapperm, __Z26_As_JSValidIteratorWrapperRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z20_As_JSWeakCollectionm, __Z20_As_JSWeakCollectionRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z13_As_JSWeakRefm, __Z13_As_JSWeakRefRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z13_As_JSWeakMapm, __Z13_As_JSWeakMapRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z13_As_JSWeakSetm, __Z13_As_JSWeakSetRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z21_As_JSWrappedFunctionm, __Z21_As_JSWrappedFunctionRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z15_As_LoadHandlerm, __Z15_As_LoadHandlerRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z7_As_Mapm, __Z7_As_MapRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z18_As_MegaDomHandlerm, __Z18_As_MegaDomHandlerRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z10_As_Modulem, __Z10_As_ModuleRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z13_As_Microtaskm, __Z13_As_MicrotaskRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z8_As_Namem, __Z8_As_NameRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z18_As_NameDictionarym, __Z18_As_NameDictionaryRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z24_As_NameToIndexHashTablem, __Z24_As_NameToIndexHashTableRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z17_As_NativeContextm, __Z17_As_NativeContextRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z22_As_NormalizedMapCachem, __Z22_As_NormalizedMapCacheRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z20_As_NumberDictionarym, __Z20_As_NumberDictionaryRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z17_As_ObjectHashSetm, __Z17_As_ObjectHashSetRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z19_As_ObjectHashTablem, __Z19_As_ObjectHashTableRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z22_As_ObjectTemplateInfom, __Z22_As_ObjectTemplateInfoRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z22_As_ObjectTwoHashTablem, __Z22_As_ObjectTwoHashTableRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z11_As_Oddballm, __Z11_As_OddballRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z32_As_OnHeapBasicBlockProfilerDatam, __Z32_As_OnHeapBasicBlockProfilerDataRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z8_As_Holem, __Z8_As_HoleRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z18_As_OrderedHashMapm, __Z18_As_OrderedHashMapRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z18_As_OrderedHashSetm, __Z18_As_OrderedHashSetRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z25_As_OrderedNameDictionarym, __Z25_As_OrderedNameDictionaryRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z16_As_PreparseDatam, __Z16_As_PreparseDataRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z23_As_PrimitiveHeapObjectm, __Z23_As_PrimitiveHeapObjectRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z26_As_PromiseReactionJobTaskm, __Z26_As_PromiseReactionJobTaskRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z17_As_PropertyArraym, __Z17_As_PropertyArrayRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z16_As_PropertyCellm, __Z16_As_PropertyCellRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z13_As_ScopeInfom, __Z13_As_ScopeInfoRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z20_As_SeqOneByteStringm, __Z20_As_SeqOneByteStringRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z13_As_SeqStringm, __Z13_As_SeqStringRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z20_As_SeqTwoByteStringm, __Z20_As_SeqTwoByteStringRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z22_As_SharedFunctionInfom, __Z22_As_SharedFunctionInfoRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z24_As_SimpleNameDictionarym, __Z24_As_SimpleNameDictionaryRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z26_As_SimpleNumberDictionarym, __Z26_As_SimpleNumberDictionaryRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z16_As_SlicedStringm, __Z16_As_SlicedStringRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z23_As_SmallOrderedHashMapm, __Z23_As_SmallOrderedHashMapRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z23_As_SmallOrderedHashSetm, __Z23_As_SmallOrderedHashSetRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z30_As_SmallOrderedNameDictionarym, __Z30_As_SmallOrderedNameDictionaryRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z13_As_SortStatem, __Z13_As_SortStateRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z20_As_SourceTextModulem, __Z20_As_SourceTextModuleRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z24_As_SourceTextModuleInfom, __Z24_As_SourceTextModuleInfoRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z16_As_StoreHandlerm, __Z16_As_StoreHandlerRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z10_As_Stringm, __Z10_As_StringRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z13_As_StringSetm, __Z13_As_StringSetRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z25_As_RegisteredSymbolTablem, __Z25_As_RegisteredSymbolTableRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z10_As_Structm, __Z10_As_StructRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z23_As_SwissNameDictionarym, __Z23_As_SwissNameDictionaryRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z10_As_Symbolm, __Z10_As_SymbolRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z19_As_SyntheticModulem, __Z19_As_SyntheticModuleRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z16_As_TemplateInfom, __Z16_As_TemplateInfoRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z30_As_TemplateInfoWithPropertiesm, __Z30_As_TemplateInfoWithPropertiesRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z25_As_TemplateLiteralObjectm, __Z25_As_TemplateLiteralObjectRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z14_As_ThinStringm, __Z14_As_ThinStringRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z19_As_TransitionArraym, __Z19_As_TransitionArrayRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z22_As_TurbofanBitsetTypem, __Z22_As_TurbofanBitsetTypeRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z28_As_TurbofanHeapConstantTypem, __Z28_As_TurbofanHeapConstantTypeRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z35_As_TurbofanOtherNumberConstantTypem, __Z35_As_TurbofanOtherNumberConstantTypeRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z21_As_TurbofanRangeTypem, __Z21_As_TurbofanRangeTypeRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z16_As_TurbofanTypem, __Z16_As_TurbofanTypeRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z21_As_TurbofanUnionTypem, __Z21_As_TurbofanUnionTypeRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z30_As_TurboshaftFloat64RangeTypem, __Z30_As_TurboshaftFloat64RangeTypeRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z28_As_TurboshaftFloat64SetTypem, __Z28_As_TurboshaftFloat64SetTypeRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z25_As_TurboshaftFloat64Typem, __Z25_As_TurboshaftFloat64TypeRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z18_As_TurboshaftTypem, __Z18_As_TurboshaftTypeRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z29_As_TurboshaftWord32RangeTypem, __Z29_As_TurboshaftWord32RangeTypeRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z27_As_TurboshaftWord32SetTypem, __Z27_As_TurboshaftWord32SetTypeRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z24_As_TurboshaftWord32Typem, __Z24_As_TurboshaftWord32TypeRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z29_As_TurboshaftWord64RangeTypem, __Z29_As_TurboshaftWord64RangeTypeRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z27_As_TurboshaftWord64SetTypem, __Z27_As_TurboshaftWord64SetTypeRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z24_As_TurboshaftWord64Typem, __Z24_As_TurboshaftWord64TypeRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z13_As_WasmArraym, __Z13_As_WasmArrayRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z26_As_WasmContinuationObjectm, __Z26_As_WasmContinuationObjectRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z17_As_WasmCustomMapm, __Z17_As_WasmCustomMapRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z24_As_WasmCustomMapWrapperm, __Z24_As_WasmCustomMapWrapperRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z24_As_WasmExceptionPackagem, __Z24_As_WasmExceptionPackageRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z23_As_WasmFastApiCallDatam, __Z23_As_WasmFastApiCallDataRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z15_As_WasmFuncRefm, __Z15_As_WasmFuncRefRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z20_As_WasmGlobalObjectm, __Z20_As_WasmGlobalObjectRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z22_As_WasmInstanceObjectm, __Z22_As_WasmInstanceObjectRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z20_As_WasmMemoryObjectm, __Z20_As_WasmMemoryObjectRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z20_As_WasmModuleObjectm, __Z20_As_WasmModuleObjectRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z12_As_WasmNullm, __Z12_As_WasmNullRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z14_As_WasmObjectm, __Z14_As_WasmObjectRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z18_As_WasmResumeDatam, __Z18_As_WasmResumeDataRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z19_As_WasmStackObjectm, __Z19_As_WasmStackObjectRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z22_As_WasmStringViewIterm, __Z22_As_WasmStringViewIterRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z14_As_WasmStructm, __Z14_As_WasmStructRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z24_As_WasmSuspendingObjectm, __Z24_As_WasmSuspendingObjectRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z19_As_WasmTableObjectm, __Z19_As_WasmTableObjectRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z17_As_WasmTagObjectm, __Z17_As_WasmTagObjectRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z16_As_WasmTypeInfom, __Z16_As_WasmTypeInfoRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z19_As_WasmValueObjectm, __Z19_As_WasmValueObjectRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z12_As_WeakCellm, __Z12_As_WeakCellRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z13_As_ArrayListm, __Z13_As_ArrayListRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z13_As_ByteArraym, __Z13_As_ByteArrayRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z28_As_ClosureFeedbackCellArraym, __Z28_As_ClosureFeedbackCellArrayRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z14_As_FixedArraym, __Z14_As_FixedArrayRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z20_As_FixedDoubleArraym, __Z20_As_FixedDoubleArrayRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z32_As_ObjectBoilerplateDescriptionm, __Z32_As_ObjectBoilerplateDescriptionRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z19_As_RegExpMatchInfom, __Z19_As_RegExpMatchInfoRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z22_As_ScriptContextTablem, __Z22_As_ScriptContextTableRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z27_As_SloppyArgumentsElementsm, __Z27_As_SloppyArgumentsElementsRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z17_As_WeakArrayListm, __Z17_As_WeakArrayListRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z18_As_WeakFixedArraym, __Z18_As_WeakFixedArrayRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z29_As_WeakHomomorphicFixedArraym, __Z29_As_WeakHomomorphicFixedArrayRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z21_As_JSV8BreakIteratorm, __Z21_As_JSV8BreakIteratorRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z14_As_JSCollatorm, __Z14_As_JSCollatorRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z20_As_JSDateTimeFormatm, __Z20_As_JSDateTimeFormatRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z18_As_JSDisplayNamesm, __Z18_As_JSDisplayNamesRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z20_As_JSDurationFormatm, __Z20_As_JSDurationFormatRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z16_As_JSListFormatm, __Z16_As_JSListFormatRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z12_As_JSLocalem, __Z12_As_JSLocaleRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z18_As_JSNumberFormatm, __Z18_As_JSNumberFormatRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z17_As_JSPluralRulesm, __Z17_As_JSPluralRulesRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z24_As_JSRelativeTimeFormatm, __Z24_As_JSRelativeTimeFormatRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z23_As_JSSegmentDataObjectm, __Z23_As_JSSegmentDataObjectRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z37_As_JSSegmentDataObjectWithIsWordLikem, __Z37_As_JSSegmentDataObjectWithIsWordLikeRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z21_As_JSSegmentIteratorm, __Z21_As_JSSegmentIteratorRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z15_As_JSSegmenterm, __Z15_As_JSSegmenterRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z14_As_JSSegmentsm, __Z14_As_JSSegmentsRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z17_As_TrustedObjectm, __Z17_As_TrustedObjectRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z24_As_ExposedTrustedObjectm, __Z24_As_ExposedTrustedObjectRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z25_As_TrustedFixedArrayBasem, __Z25_As_TrustedFixedArrayBaseRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z18_As_UncompiledDatam, __Z18_As_UncompiledDataRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z20_As_WasmFunctionDatam, __Z20_As_WasmFunctionDataRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z17_As_BytecodeArraym, __Z17_As_BytecodeArrayRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z8_As_Codem, __Z8_As_CodeRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z13_As_DebugInfom, __Z13_As_DebugInfoRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z21_As_InstructionStreamm, __Z21_As_InstructionStreamRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z19_As_InterpreterDatam, __Z19_As_InterpreterDataRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z34_As_UncompiledDataWithPreparseDatam, __Z34_As_UncompiledDataWithPreparseDataRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z37_As_UncompiledDataWithoutPreparseDatam, __Z37_As_UncompiledDataWithoutPreparseDataRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z40_As_UncompiledDataWithPreparseDataAndJobm, __Z40_As_UncompiledDataWithPreparseDataAndJobRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z44_As_UncompiledDataWithoutPreparseDataWithJobm, __Z44_As_UncompiledDataWithoutPreparseDataWithJobRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z29_As_SharedFunctionInfoWrapperm, __Z29_As_SharedFunctionInfoWrapperRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z23_As_ProtectedFixedArraym, __Z23_As_ProtectedFixedArrayRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z27_As_ProtectedWeakFixedArraym, __Z27_As_ProtectedWeakFixedArrayRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z20_As_TrustedByteArraym, __Z20_As_TrustedByteArrayRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z21_As_TrustedFixedArraym, __Z21_As_TrustedFixedArrayRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z18_As_TrustedForeignm, __Z18_As_TrustedForeignRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z25_As_TrustedWeakFixedArraym, __Z25_As_TrustedWeakFixedArrayRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z18_As_AtomRegExpDatam, __Z18_As_AtomRegExpDataRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z16_As_IrRegExpDatam, __Z16_As_IrRegExpDataRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z14_As_RegExpDatam, __Z14_As_RegExpDataRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z18_As_WasmImportDatam, __Z18_As_WasmImportDataRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z24_As_WasmCapiFunctionDatam, __Z24_As_WasmCapiFunctionDataRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z21_As_WasmDispatchTablem, __Z21_As_WasmDispatchTableRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z31_As_WasmDispatchTableForImportsm, __Z31_As_WasmDispatchTableForImportsRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z28_As_WasmExportedFunctionDatam, __Z28_As_WasmExportedFunctionDataRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z24_As_WasmInternalFunctionm, __Z24_As_WasmInternalFunctionRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z27_As_WasmTrustedInstanceDatam, __Z27_As_WasmTrustedInstanceDataRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z23_As_WasmSuspenderObjectm, __Z23_As_WasmSuspenderObjectRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z13_As_Undefinedm, __Z13_As_UndefinedRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z8_As_Nullm, __Z8_As_NullRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z8_As_Truem, __Z8_As_TrueRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z9_As_Falsem, __Z9_As_FalseRN2v88internal6TaggedINS0_10HeapObjectEEE, __v8_internal_Print_Object, __Z35_v8_internal_Print_Object_To_StringPv, __v8_internal_Print_LoadHandler, __v8_internal_Print_StoreHandler, __v8_internal_Print_Code, __v8_internal_Print_Dispatch_Handle, __v8_internal_Print_OnlyCode, __v8_internal_Print_StackTrace, __v8_internal_Print_StackTraceConcise, __Z30_v8_internal_Expand_StackTracePN2v88internal7IsolateE, __v8_internal_Print_TransitionTree, __v8_internal_Print_Object_MarkBit, __v8_internal_Print_FunctionCallbackInfo, __v8_internal_Print_PropertyCallbackInfo, __Z39_v8_internal_Simulator_ExecDebugCommandPKc, __cppgc_internal_Uncompress_Member, _emscripten_stack_get_current, __Z23_v8_internal_Node_PrintPv, _htonl, _htons, __emscripten_tls_init, _emscripten_builtin_memalign, __emscripten_thread_init, ___set_thread_state, __emscripten_thread_crashed, __emscripten_run_js_on_main_thread_done, __emscripten_run_js_on_main_thread, __emscripten_thread_free_data, __emscripten_thread_exit, __emscripten_check_mailbox, _memalign, _setThrew, _emscripten_stack_set_limits, __emscripten_stack_restore, __emscripten_stack_alloc, __indirect_function_table, wasmTable;
+var _free, _malloc, _manganese_storage_clear, _manganese_timing_switch, _manganese_scrolled, _manganese_touches, _manganese_compositor_input, _manganese_gpu_ready, _manganese_clipboard_begin, _manganese_clipboard_set, _manganese_clipboard_file, _manganese_clipboard_end, _manganese_clipboard_answer, _manganese_edit, _manganese_long_press, _manganese_menu, _manganese_cookies_load, _manganese_cookies_clear, _manganese_cookies_for, _manganese_cookies_clear_site, _manganese_devtools_attach, _manganese_devtools_detach, _manganese_devtools_send, _manganese_drag_begin, _manganese_drag_string, _manganese_drag_file, _manganese_set_translated, _manganese_add_font, _manganese_set_user_agent, _manganese_set_time_zone, _manganese_start, _manganese_start_pictures_thread, _manganese_set_graphics_limits, _manganese_resize, _manganese_activate_tab, _manganese_place_tab, _manganese_exit_fullscreen, _manganese_set_visible, _manganese_navigate, _manganese_traverse, _manganese_tick, _manganese_frame, _manganese_collect_dropped_frames, _manganese_collect_garbage, _manganese_memory, _manganese_keyboard, _manganese_autofill_kind, _manganese_autofill, _manganese_autofill_commit, _manganese_show_focus, _manganese_execute, _manganese_mouse, _manganese_wheel, _manganese_pinch, _manganese_drag, _manganese_key, _manganese_hop_request, _manganese_hop_response, _manganese_response_code, _manganese_response, _manganese_response_data, _manganese_response_end, _manganese_file_chosen, _manganese_files_done, _manganese_fs_reply, _manganese_position, _manganese_notification_event, ___wrap_malloc, ___wrap_free, _manganese_heap_profile, _manganese_idb_event, _manganese_source_ranges, _manganese_source_duration, _manganese_source_done, _manganese_audio_render, _manganese_media_state, _manganese_source_open, _manganese_media_frame, _manganese_media_paused, _manganese_media_read, _manganese_open_blocked, _manganese_video_frame, _manganese_run_on_stack, _manganese_move_stack, _manganese_set_stack_limit, _manganese_start_stack_limit, _manganese_set_permission, _manganese_permission_answer, _manganese_close_tab, _manganese_leave, _manganese_page_drag_cancel, _manganese_timing_times, _manganese_timing, _manganese_touch_configure, _manganese_touch, _manganese_websocket_open, _manganese_websocket_message, _manganese_websocket_closing, _manganese_websocket_closed, _manganese_websocket_failed, _manganese_websocket_drained, _manganese_next_work, _manganese_thread_prepared, _wgpuDeviceAddRef, _pthread_self, _emwgpuCreateBindGroup, _emwgpuCreateBindGroupLayout, _emwgpuCreateCommandBuffer, _emwgpuCreateCommandEncoder, _emwgpuCreateComputePassEncoder, _emwgpuCreateComputePipeline, _emwgpuCreateExternalTexture, _emwgpuCreatePipelineLayout, _emwgpuCreateQuerySet, _emwgpuCreateRenderBundle, _emwgpuCreateRenderBundleEncoder, _emwgpuCreateRenderPassEncoder, _emwgpuCreateRenderPipeline, _emwgpuCreateSampler, _emwgpuCreateSurface, _emwgpuCreateTexture, _emwgpuCreateTextureView, _emwgpuCreateAdapter, _emwgpuImportBuffer, _emwgpuCreateDevice, _emwgpuCreateQueue, _emwgpuCreateShaderModule, _emwgpuOnCompilationInfoCompleted, _emwgpuOnCreateComputePipelineCompleted, _emwgpuOnCreateRenderPipelineCompleted, _emwgpuOnDeviceLostCompleted, _emwgpuOnMapAsyncCompleted, _emwgpuOnPopErrorScopeCompleted, _emwgpuOnRequestAdapterCompleted, _emwgpuOnRequestDeviceCompleted, _emwgpuOnWorkDoneCompleted, _emwgpuOnUncapturedError, _ntohs, __Z23_v8_internal_Get_ObjectPv, __Z16_As_AbstractCodem, __Z16_As_AbstractCodeRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z16_As_AccessorInfom, __Z16_As_AccessorInfoRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z18_As_AllocationSitem, __Z18_As_AllocationSiteRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z10_As_BigIntm, __Z10_As_BigIntRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z14_As_BigIntBasem, __Z14_As_BigIntBaseRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z11_As_Booleanm, __Z11_As_BooleanRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z8_As_Cellm, __Z8_As_CellRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z25_As_CompilationCacheTablem, __Z25_As_CompilationCacheTableRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z14_As_ConsStringm, __Z14_As_ConsStringRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z11_As_Contextm, __Z11_As_ContextRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z15_As_ContextCellm, __Z15_As_ContextCellRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z16_As_CoverageInfom, __Z16_As_CoverageInfoRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z25_As_CppHeapExternalObjectm, __Z25_As_CppHeapExternalObjectRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z20_As_CppGCManagedBasem, __Z20_As_CppGCManagedBaseRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z15_As_DataHandlerm, __Z15_As_DataHandlerRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z22_As_DeoptimizationDatam, __Z22_As_DeoptimizationDataRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z17_As_DependentCodem, __Z17_As_DependentCodeRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z19_As_DescriptorArraym, __Z19_As_DescriptorArrayRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z26_As_DictionaryTemplateInfom, __Z26_As_DictionaryTemplateInfoRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z21_As_DoubleStringCachem, __Z21_As_DoubleStringCacheRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z21_As_EmbedderDataArraym, __Z21_As_EmbedderDataArrayRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z22_As_EphemeronHashTablem, __Z22_As_EphemeronHashTableRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z25_As_ExternalOneByteStringm, __Z25_As_ExternalOneByteStringRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z18_As_ExternalStringm, __Z18_As_ExternalStringRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z25_As_ExternalTwoByteStringm, __Z25_As_ExternalTwoByteStringRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z16_As_FeedbackCellm, __Z16_As_FeedbackCellRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z20_As_FeedbackMetadatam, __Z20_As_FeedbackMetadataRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z18_As_FeedbackVectorm, __Z18_As_FeedbackVectorRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z24_As_FunctionTemplateInfom, __Z24_As_FunctionTemplateInfoRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z18_As_FixedArrayBasem, __Z18_As_FixedArrayBaseRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z19_As_FixedArrayExactm, __Z19_As_FixedArrayExactRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z11_As_Foreignm, __Z11_As_ForeignRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z13_As_FreeSpacem, __Z13_As_FreeSpaceRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z14_As_GcSafeCodem, __Z14_As_GcSafeCodeRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z20_As_GlobalDictionarym, __Z20_As_GlobalDictionaryRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z19_As_HashSeedWrapperm, __Z19_As_HashSeedWrapperRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z14_As_HeapNumberm, __Z14_As_HeapNumberRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z19_As_InterceptorInfom, __Z19_As_InterceptorInfoRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z22_As_InternalizedStringm, __Z22_As_InternalizedStringRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z21_As_JSArgumentsObjectm, __Z21_As_JSArgumentsObjectRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z11_As_JSArraym, __Z11_As_JSArrayRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z17_As_JSArrayBufferm, __Z17_As_JSArrayBufferRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z21_As_JSArrayBufferViewm, __Z21_As_JSArrayBufferViewRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z19_As_JSArrayIteratorm, __Z19_As_JSArrayIteratorRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z27_As_JSAsyncFromSyncIteratorm, __Z27_As_JSAsyncFromSyncIteratorRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z25_As_JSAsyncFunctionObjectm, __Z25_As_JSAsyncFunctionObjectRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z26_As_JSAsyncGeneratorObjectm, __Z26_As_JSAsyncGeneratorObjectRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z22_As_JSAtomicsConditionm, __Z22_As_JSAtomicsConditionRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z18_As_JSAtomicsMutexm, __Z18_As_JSAtomicsMutexRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z19_As_JSBoundFunctionm, __Z19_As_JSBoundFunctionRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z16_As_JSCollectionm, __Z16_As_JSCollectionRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z24_As_JSCollectionIteratorm, __Z24_As_JSCollectionIteratorRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z26_As_JSCustomElementsObjectm, __Z26_As_JSCustomElementsObjectRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z14_As_JSDataViewm, __Z14_As_JSDataViewRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z31_As_JSDataViewOrRabGsabDataViewm, __Z31_As_JSDataViewOrRabGsabDataViewRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z10_As_JSDatem, __Z10_As_JSDateRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z25_As_JSDisposableStackBasem, __Z25_As_JSDisposableStackBaseRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z25_As_JSSyncDisposableStackm, __Z25_As_JSSyncDisposableStackRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z26_As_JSAsyncDisposableStackm, __Z26_As_JSAsyncDisposableStackRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z20_As_JSExternalObjectm, __Z20_As_JSExternalObjectRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z26_As_JSFinalizationRegistrym, __Z26_As_JSFinalizationRegistryRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z14_As_JSFunctionm, __Z14_As_JSFunctionRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z30_As_JSFunctionWithoutPrototypem, __Z30_As_JSFunctionWithoutPrototypeRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z27_As_JSFunctionWithPrototypem, __Z27_As_JSFunctionWithPrototypeRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z46_As_JSFunctionOrBoundFunctionOrWrappedFunctionm, __Z46_As_JSFunctionOrBoundFunctionOrWrappedFunctionRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z21_As_JSGeneratorObjectm, __Z21_As_JSGeneratorObjectRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z18_As_JSGlobalObjectm, __Z18_As_JSGlobalObjectRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z17_As_JSGlobalProxym, __Z17_As_JSGlobalProxyRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z20_As_JSIteratorHelperm, __Z20_As_JSIteratorHelperRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z26_As_JSIteratorHelperSimplem, __Z26_As_JSIteratorHelperSimpleRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z26_As_JSIteratorFilterHelperm, __Z26_As_JSIteratorFilterHelperRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z23_As_JSIteratorMapHelperm, __Z23_As_JSIteratorMapHelperRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z24_As_JSIteratorTakeHelperm, __Z24_As_JSIteratorTakeHelperRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z24_As_JSIteratorDropHelperm, __Z24_As_JSIteratorDropHelperRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z27_As_JSIteratorFlatMapHelperm, __Z27_As_JSIteratorFlatMapHelperRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z26_As_JSIteratorConcatHelperm, __Z26_As_JSIteratorConcatHelperRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z23_As_JSIteratorZipHelperm, __Z23_As_JSIteratorZipHelperRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z28_As_JSIteratorZipKeyedHelperm, __Z28_As_JSIteratorZipKeyedHelperRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z9_As_JSMapm, __Z9_As_JSMapRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z17_As_JSMapIteratorm, __Z17_As_JSMapIteratorRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z19_As_JSMessageObjectm, __Z19_As_JSMessageObjectRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z21_As_JSModuleNamespacem, __Z21_As_JSModuleNamespaceRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z29_As_JSDeferredModuleNamespacem, __Z29_As_JSDeferredModuleNamespaceRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z12_As_JSObjectm, __Z12_As_JSObjectRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z32_As_JSAPIObjectWithEmbedderSlotsm, __Z32_As_JSAPIObjectWithEmbedderSlotsRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z29_As_JSObjectWithEmbedderSlotsm, __Z29_As_JSObjectWithEmbedderSlotsRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z22_As_JSPrimitiveWrapperm, __Z22_As_JSPrimitiveWrapperRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z13_As_JSPromisem, __Z13_As_JSPromiseRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z11_As_JSProxym, __Z11_As_JSProxyRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z21_As_JSRabGsabDataViewm, __Z21_As_JSRabGsabDataViewRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z13_As_JSRawJsonm, __Z13_As_JSRawJsonRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z14_As_JSReceiverm, __Z14_As_JSReceiverRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z12_As_JSRegExpm, __Z12_As_JSRegExpRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z26_As_JSRegExpStringIteratorm, __Z26_As_JSRegExpStringIteratorRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z9_As_JSSetm, __Z9_As_JSSetRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z17_As_JSSetIteratorm, __Z17_As_JSSetIteratorRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z17_As_JSShadowRealmm, __Z17_As_JSShadowRealmRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z17_As_JSSharedArraym, __Z17_As_JSSharedArrayRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z18_As_JSSharedStructm, __Z18_As_JSSharedStructRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z19_As_JSSpecialObjectm, __Z19_As_JSSpecialObjectRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z20_As_JSStringIteratorm, __Z20_As_JSStringIteratorRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z30_As_JSSynchronizationPrimitivem, __Z30_As_JSSynchronizationPrimitiveRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z24_As_JSDetachedTypedArraym, __Z24_As_JSDetachedTypedArrayRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z16_As_JSTypedArraym, __Z16_As_JSTypedArrayRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z26_As_JSValidIteratorWrapperm, __Z26_As_JSValidIteratorWrapperRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z20_As_JSWeakCollectionm, __Z20_As_JSWeakCollectionRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z13_As_JSWeakRefm, __Z13_As_JSWeakRefRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z13_As_JSWeakMapm, __Z13_As_JSWeakMapRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z13_As_JSWeakSetm, __Z13_As_JSWeakSetRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z21_As_JSWrappedFunctionm, __Z21_As_JSWrappedFunctionRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z15_As_LoadHandlerm, __Z15_As_LoadHandlerRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z7_As_Mapm, __Z7_As_MapRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z18_As_MegaDomHandlerm, __Z18_As_MegaDomHandlerRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z10_As_Modulem, __Z10_As_ModuleRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z13_As_Microtaskm, __Z13_As_MicrotaskRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z8_As_Namem, __Z8_As_NameRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z18_As_NameDictionarym, __Z18_As_NameDictionaryRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z24_As_NameToIndexHashTablem, __Z24_As_NameToIndexHashTableRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z17_As_NativeContextm, __Z17_As_NativeContextRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z22_As_NormalizedMapCachem, __Z22_As_NormalizedMapCacheRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z20_As_NumberDictionarym, __Z20_As_NumberDictionaryRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z17_As_ObjectHashSetm, __Z17_As_ObjectHashSetRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z19_As_ObjectHashTablem, __Z19_As_ObjectHashTableRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z22_As_ObjectTemplateInfom, __Z22_As_ObjectTemplateInfoRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z22_As_ObjectTwoHashTablem, __Z22_As_ObjectTwoHashTableRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z11_As_Oddballm, __Z11_As_OddballRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z32_As_OnHeapBasicBlockProfilerDatam, __Z32_As_OnHeapBasicBlockProfilerDataRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z8_As_Holem, __Z8_As_HoleRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z18_As_OrderedHashMapm, __Z18_As_OrderedHashMapRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z18_As_OrderedHashSetm, __Z18_As_OrderedHashSetRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z25_As_OrderedNameDictionarym, __Z25_As_OrderedNameDictionaryRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z16_As_PreparseDatam, __Z16_As_PreparseDataRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z23_As_PrimitiveHeapObjectm, __Z23_As_PrimitiveHeapObjectRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z26_As_PromiseReactionJobTaskm, __Z26_As_PromiseReactionJobTaskRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z17_As_PropertyArraym, __Z17_As_PropertyArrayRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z16_As_PropertyCellm, __Z16_As_PropertyCellRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z13_As_ScopeInfom, __Z13_As_ScopeInfoRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z20_As_SeqOneByteStringm, __Z20_As_SeqOneByteStringRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z13_As_SeqStringm, __Z13_As_SeqStringRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z20_As_SeqTwoByteStringm, __Z20_As_SeqTwoByteStringRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z22_As_SharedFunctionInfom, __Z22_As_SharedFunctionInfoRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z24_As_SimpleNameDictionarym, __Z24_As_SimpleNameDictionaryRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z26_As_SimpleNumberDictionarym, __Z26_As_SimpleNumberDictionaryRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z16_As_SlicedStringm, __Z16_As_SlicedStringRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z23_As_SmallOrderedHashMapm, __Z23_As_SmallOrderedHashMapRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z23_As_SmallOrderedHashSetm, __Z23_As_SmallOrderedHashSetRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z30_As_SmallOrderedNameDictionarym, __Z30_As_SmallOrderedNameDictionaryRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z13_As_SortStatem, __Z13_As_SortStateRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z20_As_SourceTextModulem, __Z20_As_SourceTextModuleRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z24_As_SourceTextModuleInfom, __Z24_As_SourceTextModuleInfoRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z16_As_StoreHandlerm, __Z16_As_StoreHandlerRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z10_As_Stringm, __Z10_As_StringRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z13_As_StringSetm, __Z13_As_StringSetRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z25_As_RegisteredSymbolTablem, __Z25_As_RegisteredSymbolTableRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z10_As_Structm, __Z10_As_StructRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z23_As_SwissNameDictionarym, __Z23_As_SwissNameDictionaryRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z10_As_Symbolm, __Z10_As_SymbolRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z19_As_SyntheticModulem, __Z19_As_SyntheticModuleRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z16_As_TemplateInfom, __Z16_As_TemplateInfoRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z30_As_TemplateInfoWithPropertiesm, __Z30_As_TemplateInfoWithPropertiesRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z25_As_TemplateLiteralObjectm, __Z25_As_TemplateLiteralObjectRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z14_As_ThinStringm, __Z14_As_ThinStringRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z19_As_TransitionArraym, __Z19_As_TransitionArrayRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z22_As_TurbofanBitsetTypem, __Z22_As_TurbofanBitsetTypeRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z28_As_TurbofanHeapConstantTypem, __Z28_As_TurbofanHeapConstantTypeRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z35_As_TurbofanOtherNumberConstantTypem, __Z35_As_TurbofanOtherNumberConstantTypeRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z21_As_TurbofanRangeTypem, __Z21_As_TurbofanRangeTypeRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z16_As_TurbofanTypem, __Z16_As_TurbofanTypeRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z21_As_TurbofanUnionTypem, __Z21_As_TurbofanUnionTypeRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z30_As_TurboshaftFloat64RangeTypem, __Z30_As_TurboshaftFloat64RangeTypeRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z28_As_TurboshaftFloat64SetTypem, __Z28_As_TurboshaftFloat64SetTypeRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z25_As_TurboshaftFloat64Typem, __Z25_As_TurboshaftFloat64TypeRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z18_As_TurboshaftTypem, __Z18_As_TurboshaftTypeRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z29_As_TurboshaftWord32RangeTypem, __Z29_As_TurboshaftWord32RangeTypeRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z27_As_TurboshaftWord32SetTypem, __Z27_As_TurboshaftWord32SetTypeRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z24_As_TurboshaftWord32Typem, __Z24_As_TurboshaftWord32TypeRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z29_As_TurboshaftWord64RangeTypem, __Z29_As_TurboshaftWord64RangeTypeRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z27_As_TurboshaftWord64SetTypem, __Z27_As_TurboshaftWord64SetTypeRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z24_As_TurboshaftWord64Typem, __Z24_As_TurboshaftWord64TypeRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z13_As_WasmArraym, __Z13_As_WasmArrayRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z26_As_WasmContinuationObjectm, __Z26_As_WasmContinuationObjectRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z17_As_WasmCustomMapm, __Z17_As_WasmCustomMapRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z24_As_WasmCustomMapWrapperm, __Z24_As_WasmCustomMapWrapperRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z24_As_WasmExceptionPackagem, __Z24_As_WasmExceptionPackageRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z23_As_WasmFastApiCallDatam, __Z23_As_WasmFastApiCallDataRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z15_As_WasmFuncRefm, __Z15_As_WasmFuncRefRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z20_As_WasmGlobalObjectm, __Z20_As_WasmGlobalObjectRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z22_As_WasmInstanceObjectm, __Z22_As_WasmInstanceObjectRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z20_As_WasmMemoryObjectm, __Z20_As_WasmMemoryObjectRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z20_As_WasmModuleObjectm, __Z20_As_WasmModuleObjectRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z12_As_WasmNullm, __Z12_As_WasmNullRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z14_As_WasmObjectm, __Z14_As_WasmObjectRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z18_As_WasmResumeDatam, __Z18_As_WasmResumeDataRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z19_As_WasmStackObjectm, __Z19_As_WasmStackObjectRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z22_As_WasmStringViewIterm, __Z22_As_WasmStringViewIterRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z14_As_WasmStructm, __Z14_As_WasmStructRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z24_As_WasmSuspendingObjectm, __Z24_As_WasmSuspendingObjectRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z19_As_WasmTableObjectm, __Z19_As_WasmTableObjectRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z17_As_WasmTagObjectm, __Z17_As_WasmTagObjectRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z16_As_WasmTypeInfom, __Z16_As_WasmTypeInfoRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z19_As_WasmValueObjectm, __Z19_As_WasmValueObjectRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z12_As_WeakCellm, __Z12_As_WeakCellRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z13_As_ArrayListm, __Z13_As_ArrayListRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z13_As_ByteArraym, __Z13_As_ByteArrayRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z28_As_ClosureFeedbackCellArraym, __Z28_As_ClosureFeedbackCellArrayRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z14_As_FixedArraym, __Z14_As_FixedArrayRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z20_As_FixedDoubleArraym, __Z20_As_FixedDoubleArrayRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z32_As_ObjectBoilerplateDescriptionm, __Z32_As_ObjectBoilerplateDescriptionRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z19_As_RegExpMatchInfom, __Z19_As_RegExpMatchInfoRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z22_As_ScriptContextTablem, __Z22_As_ScriptContextTableRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z27_As_SloppyArgumentsElementsm, __Z27_As_SloppyArgumentsElementsRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z17_As_WeakArrayListm, __Z17_As_WeakArrayListRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z18_As_WeakFixedArraym, __Z18_As_WeakFixedArrayRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z29_As_WeakHomomorphicFixedArraym, __Z29_As_WeakHomomorphicFixedArrayRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z21_As_JSV8BreakIteratorm, __Z21_As_JSV8BreakIteratorRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z14_As_JSCollatorm, __Z14_As_JSCollatorRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z20_As_JSDateTimeFormatm, __Z20_As_JSDateTimeFormatRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z18_As_JSDisplayNamesm, __Z18_As_JSDisplayNamesRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z20_As_JSDurationFormatm, __Z20_As_JSDurationFormatRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z16_As_JSListFormatm, __Z16_As_JSListFormatRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z12_As_JSLocalem, __Z12_As_JSLocaleRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z18_As_JSNumberFormatm, __Z18_As_JSNumberFormatRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z17_As_JSPluralRulesm, __Z17_As_JSPluralRulesRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z24_As_JSRelativeTimeFormatm, __Z24_As_JSRelativeTimeFormatRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z23_As_JSSegmentDataObjectm, __Z23_As_JSSegmentDataObjectRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z37_As_JSSegmentDataObjectWithIsWordLikem, __Z37_As_JSSegmentDataObjectWithIsWordLikeRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z21_As_JSSegmentIteratorm, __Z21_As_JSSegmentIteratorRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z15_As_JSSegmenterm, __Z15_As_JSSegmenterRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z14_As_JSSegmentsm, __Z14_As_JSSegmentsRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z17_As_TrustedObjectm, __Z17_As_TrustedObjectRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z24_As_ExposedTrustedObjectm, __Z24_As_ExposedTrustedObjectRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z25_As_TrustedFixedArrayBasem, __Z25_As_TrustedFixedArrayBaseRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z18_As_UncompiledDatam, __Z18_As_UncompiledDataRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z20_As_WasmFunctionDatam, __Z20_As_WasmFunctionDataRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z17_As_BytecodeArraym, __Z17_As_BytecodeArrayRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z8_As_Codem, __Z8_As_CodeRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z13_As_DebugInfom, __Z13_As_DebugInfoRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z21_As_InstructionStreamm, __Z21_As_InstructionStreamRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z19_As_InterpreterDatam, __Z19_As_InterpreterDataRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z34_As_UncompiledDataWithPreparseDatam, __Z34_As_UncompiledDataWithPreparseDataRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z37_As_UncompiledDataWithoutPreparseDatam, __Z37_As_UncompiledDataWithoutPreparseDataRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z40_As_UncompiledDataWithPreparseDataAndJobm, __Z40_As_UncompiledDataWithPreparseDataAndJobRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z44_As_UncompiledDataWithoutPreparseDataWithJobm, __Z44_As_UncompiledDataWithoutPreparseDataWithJobRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z29_As_SharedFunctionInfoWrapperm, __Z29_As_SharedFunctionInfoWrapperRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z23_As_ProtectedFixedArraym, __Z23_As_ProtectedFixedArrayRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z27_As_ProtectedWeakFixedArraym, __Z27_As_ProtectedWeakFixedArrayRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z20_As_TrustedByteArraym, __Z20_As_TrustedByteArrayRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z21_As_TrustedFixedArraym, __Z21_As_TrustedFixedArrayRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z18_As_TrustedForeignm, __Z18_As_TrustedForeignRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z25_As_TrustedWeakFixedArraym, __Z25_As_TrustedWeakFixedArrayRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z18_As_AtomRegExpDatam, __Z18_As_AtomRegExpDataRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z16_As_IrRegExpDatam, __Z16_As_IrRegExpDataRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z14_As_RegExpDatam, __Z14_As_RegExpDataRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z18_As_WasmImportDatam, __Z18_As_WasmImportDataRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z24_As_WasmCapiFunctionDatam, __Z24_As_WasmCapiFunctionDataRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z21_As_WasmDispatchTablem, __Z21_As_WasmDispatchTableRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z31_As_WasmDispatchTableForImportsm, __Z31_As_WasmDispatchTableForImportsRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z28_As_WasmExportedFunctionDatam, __Z28_As_WasmExportedFunctionDataRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z24_As_WasmInternalFunctionm, __Z24_As_WasmInternalFunctionRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z27_As_WasmTrustedInstanceDatam, __Z27_As_WasmTrustedInstanceDataRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z23_As_WasmSuspenderObjectm, __Z23_As_WasmSuspenderObjectRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z13_As_Undefinedm, __Z13_As_UndefinedRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z8_As_Nullm, __Z8_As_NullRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z8_As_Truem, __Z8_As_TrueRN2v88internal6TaggedINS0_10HeapObjectEEE, __Z9_As_Falsem, __Z9_As_FalseRN2v88internal6TaggedINS0_10HeapObjectEEE, __v8_internal_Print_Object, __Z35_v8_internal_Print_Object_To_StringPv, __v8_internal_Print_LoadHandler, __v8_internal_Print_StoreHandler, __v8_internal_Print_Code, __v8_internal_Print_Dispatch_Handle, __v8_internal_Print_OnlyCode, __v8_internal_Print_StackTrace, __v8_internal_Print_StackTraceConcise, __Z30_v8_internal_Expand_StackTracePN2v88internal7IsolateE, __v8_internal_Print_TransitionTree, __v8_internal_Print_Object_MarkBit, __v8_internal_Print_FunctionCallbackInfo, __v8_internal_Print_PropertyCallbackInfo, __Z39_v8_internal_Simulator_ExecDebugCommandPKc, __cppgc_internal_Uncompress_Member, _emscripten_stack_get_current, __Z23_v8_internal_Node_PrintPv, _htonl, _htons, __emscripten_tls_init, _emscripten_builtin_memalign, __emscripten_thread_init, ___set_thread_state, __emscripten_thread_crashed, __emscripten_run_js_on_main_thread_done, __emscripten_run_js_on_main_thread, __emscripten_thread_free_data, __emscripten_thread_exit, __emscripten_check_mailbox, _memalign, _setThrew, _emscripten_stack_set_limits, __emscripten_stack_restore, __emscripten_stack_alloc, __indirect_function_table, wasmTable;
 
 function assignWasmExports(wasmExports) {
   _free = Module["_free"] = wasmExports["free"];
@@ -12535,6 +15189,9 @@ function assignWasmExports(wasmExports) {
   _manganese_fs_reply = Module["_manganese_fs_reply"] = wasmExports["manganese_fs_reply"];
   _manganese_position = Module["_manganese_position"] = wasmExports["manganese_position"];
   _manganese_notification_event = Module["_manganese_notification_event"] = wasmExports["manganese_notification_event"];
+  ___wrap_malloc = Module["___wrap_malloc"] = wasmExports["__wrap_malloc"];
+  ___wrap_free = Module["___wrap_free"] = wasmExports["__wrap_free"];
+  _manganese_heap_profile = Module["_manganese_heap_profile"] = wasmExports["manganese_heap_profile"];
   _manganese_idb_event = Module["_manganese_idb_event"] = wasmExports["manganese_idb_event"];
   _manganese_source_ranges = Module["_manganese_source_ranges"] = wasmExports["manganese_source_ranges"];
   _manganese_source_duration = Module["_manganese_source_duration"] = wasmExports["manganese_source_duration"];
@@ -13773,12 +16430,252 @@ function assignWasmImports() {
     /** @export */ emscripten_get_callstack: _emscripten_get_callstack,
     /** @export */ emscripten_get_heap_max: _emscripten_get_heap_max,
     /** @export */ emscripten_get_now: _emscripten_get_now,
+    /** @export */ emscripten_glActiveTexture: _emscripten_glActiveTexture,
+    /** @export */ emscripten_glAttachShader: _emscripten_glAttachShader,
+    /** @export */ emscripten_glBeginQuery: _emscripten_glBeginQuery,
+    /** @export */ emscripten_glBeginTransformFeedback: _emscripten_glBeginTransformFeedback,
+    /** @export */ emscripten_glBindAttribLocation: _emscripten_glBindAttribLocation,
+    /** @export */ emscripten_glBindBuffer: _emscripten_glBindBuffer,
+    /** @export */ emscripten_glBindBufferBase: _emscripten_glBindBufferBase,
+    /** @export */ emscripten_glBindBufferRange: _emscripten_glBindBufferRange,
+    /** @export */ emscripten_glBindFramebuffer: _emscripten_glBindFramebuffer,
+    /** @export */ emscripten_glBindRenderbuffer: _emscripten_glBindRenderbuffer,
+    /** @export */ emscripten_glBindSampler: _emscripten_glBindSampler,
+    /** @export */ emscripten_glBindTexture: _emscripten_glBindTexture,
+    /** @export */ emscripten_glBindTransformFeedback: _emscripten_glBindTransformFeedback,
+    /** @export */ emscripten_glBindVertexArray: _emscripten_glBindVertexArray,
+    /** @export */ emscripten_glBlendColor: _emscripten_glBlendColor,
+    /** @export */ emscripten_glBlendEquation: _emscripten_glBlendEquation,
+    /** @export */ emscripten_glBlendEquationSeparate: _emscripten_glBlendEquationSeparate,
+    /** @export */ emscripten_glBlendFunc: _emscripten_glBlendFunc,
+    /** @export */ emscripten_glBlendFuncSeparate: _emscripten_glBlendFuncSeparate,
+    /** @export */ emscripten_glBlitFramebuffer: _emscripten_glBlitFramebuffer,
+    /** @export */ emscripten_glBufferData: _emscripten_glBufferData,
+    /** @export */ emscripten_glBufferSubData: _emscripten_glBufferSubData,
+    /** @export */ emscripten_glCheckFramebufferStatus: _emscripten_glCheckFramebufferStatus,
+    /** @export */ emscripten_glClear: _emscripten_glClear,
+    /** @export */ emscripten_glClearBufferfi: _emscripten_glClearBufferfi,
+    /** @export */ emscripten_glClearBufferfv: _emscripten_glClearBufferfv,
+    /** @export */ emscripten_glClearBufferiv: _emscripten_glClearBufferiv,
+    /** @export */ emscripten_glClearBufferuiv: _emscripten_glClearBufferuiv,
+    /** @export */ emscripten_glClearColor: _emscripten_glClearColor,
+    /** @export */ emscripten_glClearDepthf: _emscripten_glClearDepthf,
+    /** @export */ emscripten_glClearStencil: _emscripten_glClearStencil,
+    /** @export */ emscripten_glClientWaitSync: _emscripten_glClientWaitSync,
+    /** @export */ emscripten_glColorMask: _emscripten_glColorMask,
+    /** @export */ emscripten_glCompileShader: _emscripten_glCompileShader,
+    /** @export */ emscripten_glCompressedTexImage2D: _emscripten_glCompressedTexImage2D,
+    /** @export */ emscripten_glCompressedTexImage3D: _emscripten_glCompressedTexImage3D,
+    /** @export */ emscripten_glCompressedTexSubImage2D: _emscripten_glCompressedTexSubImage2D,
+    /** @export */ emscripten_glCompressedTexSubImage3D: _emscripten_glCompressedTexSubImage3D,
+    /** @export */ emscripten_glCopyBufferSubData: _emscripten_glCopyBufferSubData,
+    /** @export */ emscripten_glCopyTexImage2D: _emscripten_glCopyTexImage2D,
+    /** @export */ emscripten_glCopyTexSubImage2D: _emscripten_glCopyTexSubImage2D,
+    /** @export */ emscripten_glCopyTexSubImage3D: _emscripten_glCopyTexSubImage3D,
+    /** @export */ emscripten_glCreateProgram: _emscripten_glCreateProgram,
+    /** @export */ emscripten_glCreateShader: _emscripten_glCreateShader,
+    /** @export */ emscripten_glCullFace: _emscripten_glCullFace,
+    /** @export */ emscripten_glDeleteBuffers: _emscripten_glDeleteBuffers,
+    /** @export */ emscripten_glDeleteFramebuffers: _emscripten_glDeleteFramebuffers,
+    /** @export */ emscripten_glDeleteProgram: _emscripten_glDeleteProgram,
+    /** @export */ emscripten_glDeleteQueries: _emscripten_glDeleteQueries,
+    /** @export */ emscripten_glDeleteRenderbuffers: _emscripten_glDeleteRenderbuffers,
+    /** @export */ emscripten_glDeleteSamplers: _emscripten_glDeleteSamplers,
+    /** @export */ emscripten_glDeleteShader: _emscripten_glDeleteShader,
+    /** @export */ emscripten_glDeleteSync: _emscripten_glDeleteSync,
+    /** @export */ emscripten_glDeleteTextures: _emscripten_glDeleteTextures,
+    /** @export */ emscripten_glDeleteTransformFeedbacks: _emscripten_glDeleteTransformFeedbacks,
+    /** @export */ emscripten_glDeleteVertexArrays: _emscripten_glDeleteVertexArrays,
+    /** @export */ emscripten_glDepthFunc: _emscripten_glDepthFunc,
+    /** @export */ emscripten_glDepthMask: _emscripten_glDepthMask,
+    /** @export */ emscripten_glDepthRangef: _emscripten_glDepthRangef,
+    /** @export */ emscripten_glDetachShader: _emscripten_glDetachShader,
+    /** @export */ emscripten_glDisable: _emscripten_glDisable,
+    /** @export */ emscripten_glDisableVertexAttribArray: _emscripten_glDisableVertexAttribArray,
+    /** @export */ emscripten_glDrawArrays: _emscripten_glDrawArrays,
+    /** @export */ emscripten_glDrawArraysInstanced: _emscripten_glDrawArraysInstanced,
+    /** @export */ emscripten_glDrawBuffers: _emscripten_glDrawBuffers,
+    /** @export */ emscripten_glDrawElements: _emscripten_glDrawElements,
+    /** @export */ emscripten_glDrawElementsInstanced: _emscripten_glDrawElementsInstanced,
+    /** @export */ emscripten_glDrawRangeElements: _emscripten_glDrawRangeElements,
+    /** @export */ emscripten_glEnable: _emscripten_glEnable,
+    /** @export */ emscripten_glEnableVertexAttribArray: _emscripten_glEnableVertexAttribArray,
+    /** @export */ emscripten_glEndQuery: _emscripten_glEndQuery,
+    /** @export */ emscripten_glEndTransformFeedback: _emscripten_glEndTransformFeedback,
+    /** @export */ emscripten_glFenceSync: _emscripten_glFenceSync,
+    /** @export */ emscripten_glFinish: _emscripten_glFinish,
+    /** @export */ emscripten_glFlush: _emscripten_glFlush,
+    /** @export */ emscripten_glFramebufferRenderbuffer: _emscripten_glFramebufferRenderbuffer,
+    /** @export */ emscripten_glFramebufferTexture2D: _emscripten_glFramebufferTexture2D,
+    /** @export */ emscripten_glFramebufferTextureLayer: _emscripten_glFramebufferTextureLayer,
+    /** @export */ emscripten_glFrontFace: _emscripten_glFrontFace,
+    /** @export */ emscripten_glGenBuffers: _emscripten_glGenBuffers,
+    /** @export */ emscripten_glGenFramebuffers: _emscripten_glGenFramebuffers,
+    /** @export */ emscripten_glGenQueries: _emscripten_glGenQueries,
+    /** @export */ emscripten_glGenRenderbuffers: _emscripten_glGenRenderbuffers,
+    /** @export */ emscripten_glGenSamplers: _emscripten_glGenSamplers,
+    /** @export */ emscripten_glGenTextures: _emscripten_glGenTextures,
+    /** @export */ emscripten_glGenTransformFeedbacks: _emscripten_glGenTransformFeedbacks,
+    /** @export */ emscripten_glGenVertexArrays: _emscripten_glGenVertexArrays,
+    /** @export */ emscripten_glGenerateMipmap: _emscripten_glGenerateMipmap,
+    /** @export */ emscripten_glGetActiveAttrib: _emscripten_glGetActiveAttrib,
+    /** @export */ emscripten_glGetActiveUniform: _emscripten_glGetActiveUniform,
+    /** @export */ emscripten_glGetActiveUniformBlockName: _emscripten_glGetActiveUniformBlockName,
+    /** @export */ emscripten_glGetActiveUniformBlockiv: _emscripten_glGetActiveUniformBlockiv,
+    /** @export */ emscripten_glGetActiveUniformsiv: _emscripten_glGetActiveUniformsiv,
+    /** @export */ emscripten_glGetAttachedShaders: _emscripten_glGetAttachedShaders,
+    /** @export */ emscripten_glGetAttribLocation: _emscripten_glGetAttribLocation,
+    /** @export */ emscripten_glGetBooleanv: _emscripten_glGetBooleanv,
+    /** @export */ emscripten_glGetBufferParameteri64v: _emscripten_glGetBufferParameteri64v,
+    /** @export */ emscripten_glGetBufferParameteriv: _emscripten_glGetBufferParameteriv,
+    /** @export */ emscripten_glGetError: _emscripten_glGetError,
+    /** @export */ emscripten_glGetFloatv: _emscripten_glGetFloatv,
+    /** @export */ emscripten_glGetFragDataLocation: _emscripten_glGetFragDataLocation,
+    /** @export */ emscripten_glGetFramebufferAttachmentParameteriv: _emscripten_glGetFramebufferAttachmentParameteriv,
+    /** @export */ emscripten_glGetInteger64i_v: _emscripten_glGetInteger64i_v,
+    /** @export */ emscripten_glGetInteger64v: _emscripten_glGetInteger64v,
+    /** @export */ emscripten_glGetIntegeri_v: _emscripten_glGetIntegeri_v,
+    /** @export */ emscripten_glGetIntegerv: _emscripten_glGetIntegerv,
+    /** @export */ emscripten_glGetInternalformativ: _emscripten_glGetInternalformativ,
+    /** @export */ emscripten_glGetProgramInfoLog: _emscripten_glGetProgramInfoLog,
+    /** @export */ emscripten_glGetProgramiv: _emscripten_glGetProgramiv,
+    /** @export */ emscripten_glGetQueryObjectuiv: _emscripten_glGetQueryObjectuiv,
+    /** @export */ emscripten_glGetQueryiv: _emscripten_glGetQueryiv,
+    /** @export */ emscripten_glGetRenderbufferParameteriv: _emscripten_glGetRenderbufferParameteriv,
+    /** @export */ emscripten_glGetSamplerParameterfv: _emscripten_glGetSamplerParameterfv,
+    /** @export */ emscripten_glGetSamplerParameteriv: _emscripten_glGetSamplerParameteriv,
+    /** @export */ emscripten_glGetShaderInfoLog: _emscripten_glGetShaderInfoLog,
+    /** @export */ emscripten_glGetShaderPrecisionFormat: _emscripten_glGetShaderPrecisionFormat,
+    /** @export */ emscripten_glGetShaderSource: _emscripten_glGetShaderSource,
+    /** @export */ emscripten_glGetShaderiv: _emscripten_glGetShaderiv,
+    /** @export */ emscripten_glGetString: _emscripten_glGetString,
+    /** @export */ emscripten_glGetStringi: _emscripten_glGetStringi,
+    /** @export */ emscripten_glGetSynciv: _emscripten_glGetSynciv,
+    /** @export */ emscripten_glGetTexParameterfv: _emscripten_glGetTexParameterfv,
+    /** @export */ emscripten_glGetTexParameteriv: _emscripten_glGetTexParameteriv,
+    /** @export */ emscripten_glGetTransformFeedbackVarying: _emscripten_glGetTransformFeedbackVarying,
+    /** @export */ emscripten_glGetUniformBlockIndex: _emscripten_glGetUniformBlockIndex,
+    /** @export */ emscripten_glGetUniformIndices: _emscripten_glGetUniformIndices,
+    /** @export */ emscripten_glGetUniformLocation: _emscripten_glGetUniformLocation,
+    /** @export */ emscripten_glGetUniformfv: _emscripten_glGetUniformfv,
+    /** @export */ emscripten_glGetUniformiv: _emscripten_glGetUniformiv,
+    /** @export */ emscripten_glGetUniformuiv: _emscripten_glGetUniformuiv,
+    /** @export */ emscripten_glGetVertexAttribIiv: _emscripten_glGetVertexAttribIiv,
+    /** @export */ emscripten_glGetVertexAttribIuiv: _emscripten_glGetVertexAttribIuiv,
+    /** @export */ emscripten_glGetVertexAttribPointerv: _emscripten_glGetVertexAttribPointerv,
+    /** @export */ emscripten_glGetVertexAttribfv: _emscripten_glGetVertexAttribfv,
+    /** @export */ emscripten_glGetVertexAttribiv: _emscripten_glGetVertexAttribiv,
+    /** @export */ emscripten_glHint: _emscripten_glHint,
+    /** @export */ emscripten_glInvalidateFramebuffer: _emscripten_glInvalidateFramebuffer,
+    /** @export */ emscripten_glInvalidateSubFramebuffer: _emscripten_glInvalidateSubFramebuffer,
+    /** @export */ emscripten_glIsBuffer: _emscripten_glIsBuffer,
+    /** @export */ emscripten_glIsEnabled: _emscripten_glIsEnabled,
+    /** @export */ emscripten_glIsFramebuffer: _emscripten_glIsFramebuffer,
+    /** @export */ emscripten_glIsProgram: _emscripten_glIsProgram,
+    /** @export */ emscripten_glIsQuery: _emscripten_glIsQuery,
+    /** @export */ emscripten_glIsRenderbuffer: _emscripten_glIsRenderbuffer,
+    /** @export */ emscripten_glIsSampler: _emscripten_glIsSampler,
+    /** @export */ emscripten_glIsShader: _emscripten_glIsShader,
+    /** @export */ emscripten_glIsSync: _emscripten_glIsSync,
+    /** @export */ emscripten_glIsTexture: _emscripten_glIsTexture,
+    /** @export */ emscripten_glIsTransformFeedback: _emscripten_glIsTransformFeedback,
+    /** @export */ emscripten_glIsVertexArray: _emscripten_glIsVertexArray,
+    /** @export */ emscripten_glLineWidth: _emscripten_glLineWidth,
+    /** @export */ emscripten_glLinkProgram: _emscripten_glLinkProgram,
+    /** @export */ emscripten_glPauseTransformFeedback: _emscripten_glPauseTransformFeedback,
+    /** @export */ emscripten_glPixelStorei: _emscripten_glPixelStorei,
+    /** @export */ emscripten_glPolygonOffset: _emscripten_glPolygonOffset,
+    /** @export */ emscripten_glReadBuffer: _emscripten_glReadBuffer,
+    /** @export */ emscripten_glReadPixels: _emscripten_glReadPixels,
+    /** @export */ emscripten_glReleaseShaderCompiler: _emscripten_glReleaseShaderCompiler,
+    /** @export */ emscripten_glRenderbufferStorage: _emscripten_glRenderbufferStorage,
+    /** @export */ emscripten_glRenderbufferStorageMultisample: _emscripten_glRenderbufferStorageMultisample,
+    /** @export */ emscripten_glResumeTransformFeedback: _emscripten_glResumeTransformFeedback,
+    /** @export */ emscripten_glSampleCoverage: _emscripten_glSampleCoverage,
+    /** @export */ emscripten_glSamplerParameterf: _emscripten_glSamplerParameterf,
+    /** @export */ emscripten_glSamplerParameterfv: _emscripten_glSamplerParameterfv,
+    /** @export */ emscripten_glSamplerParameteri: _emscripten_glSamplerParameteri,
+    /** @export */ emscripten_glSamplerParameteriv: _emscripten_glSamplerParameteriv,
+    /** @export */ emscripten_glScissor: _emscripten_glScissor,
+    /** @export */ emscripten_glShaderBinary: _emscripten_glShaderBinary,
+    /** @export */ emscripten_glShaderSource: _emscripten_glShaderSource,
+    /** @export */ emscripten_glStencilFunc: _emscripten_glStencilFunc,
+    /** @export */ emscripten_glStencilFuncSeparate: _emscripten_glStencilFuncSeparate,
+    /** @export */ emscripten_glStencilMask: _emscripten_glStencilMask,
+    /** @export */ emscripten_glStencilMaskSeparate: _emscripten_glStencilMaskSeparate,
+    /** @export */ emscripten_glStencilOp: _emscripten_glStencilOp,
+    /** @export */ emscripten_glStencilOpSeparate: _emscripten_glStencilOpSeparate,
+    /** @export */ emscripten_glTexImage2D: _emscripten_glTexImage2D,
+    /** @export */ emscripten_glTexImage3D: _emscripten_glTexImage3D,
+    /** @export */ emscripten_glTexParameterf: _emscripten_glTexParameterf,
+    /** @export */ emscripten_glTexParameterfv: _emscripten_glTexParameterfv,
+    /** @export */ emscripten_glTexParameteri: _emscripten_glTexParameteri,
+    /** @export */ emscripten_glTexParameteriv: _emscripten_glTexParameteriv,
+    /** @export */ emscripten_glTexStorage2D: _emscripten_glTexStorage2D,
+    /** @export */ emscripten_glTexStorage3D: _emscripten_glTexStorage3D,
+    /** @export */ emscripten_glTexSubImage2D: _emscripten_glTexSubImage2D,
+    /** @export */ emscripten_glTexSubImage3D: _emscripten_glTexSubImage3D,
+    /** @export */ emscripten_glTransformFeedbackVaryings: _emscripten_glTransformFeedbackVaryings,
+    /** @export */ emscripten_glUniform1f: _emscripten_glUniform1f,
+    /** @export */ emscripten_glUniform1fv: _emscripten_glUniform1fv,
+    /** @export */ emscripten_glUniform1i: _emscripten_glUniform1i,
+    /** @export */ emscripten_glUniform1iv: _emscripten_glUniform1iv,
+    /** @export */ emscripten_glUniform1ui: _emscripten_glUniform1ui,
+    /** @export */ emscripten_glUniform1uiv: _emscripten_glUniform1uiv,
+    /** @export */ emscripten_glUniform2f: _emscripten_glUniform2f,
+    /** @export */ emscripten_glUniform2fv: _emscripten_glUniform2fv,
+    /** @export */ emscripten_glUniform2i: _emscripten_glUniform2i,
+    /** @export */ emscripten_glUniform2iv: _emscripten_glUniform2iv,
+    /** @export */ emscripten_glUniform2ui: _emscripten_glUniform2ui,
+    /** @export */ emscripten_glUniform2uiv: _emscripten_glUniform2uiv,
+    /** @export */ emscripten_glUniform3f: _emscripten_glUniform3f,
+    /** @export */ emscripten_glUniform3fv: _emscripten_glUniform3fv,
+    /** @export */ emscripten_glUniform3i: _emscripten_glUniform3i,
+    /** @export */ emscripten_glUniform3iv: _emscripten_glUniform3iv,
+    /** @export */ emscripten_glUniform3ui: _emscripten_glUniform3ui,
+    /** @export */ emscripten_glUniform3uiv: _emscripten_glUniform3uiv,
+    /** @export */ emscripten_glUniform4f: _emscripten_glUniform4f,
+    /** @export */ emscripten_glUniform4fv: _emscripten_glUniform4fv,
+    /** @export */ emscripten_glUniform4i: _emscripten_glUniform4i,
+    /** @export */ emscripten_glUniform4iv: _emscripten_glUniform4iv,
+    /** @export */ emscripten_glUniform4ui: _emscripten_glUniform4ui,
+    /** @export */ emscripten_glUniform4uiv: _emscripten_glUniform4uiv,
+    /** @export */ emscripten_glUniformBlockBinding: _emscripten_glUniformBlockBinding,
+    /** @export */ emscripten_glUniformMatrix2fv: _emscripten_glUniformMatrix2fv,
+    /** @export */ emscripten_glUniformMatrix2x3fv: _emscripten_glUniformMatrix2x3fv,
+    /** @export */ emscripten_glUniformMatrix2x4fv: _emscripten_glUniformMatrix2x4fv,
+    /** @export */ emscripten_glUniformMatrix3fv: _emscripten_glUniformMatrix3fv,
+    /** @export */ emscripten_glUniformMatrix3x2fv: _emscripten_glUniformMatrix3x2fv,
+    /** @export */ emscripten_glUniformMatrix3x4fv: _emscripten_glUniformMatrix3x4fv,
+    /** @export */ emscripten_glUniformMatrix4fv: _emscripten_glUniformMatrix4fv,
+    /** @export */ emscripten_glUniformMatrix4x2fv: _emscripten_glUniformMatrix4x2fv,
+    /** @export */ emscripten_glUniformMatrix4x3fv: _emscripten_glUniformMatrix4x3fv,
+    /** @export */ emscripten_glUseProgram: _emscripten_glUseProgram,
+    /** @export */ emscripten_glValidateProgram: _emscripten_glValidateProgram,
+    /** @export */ emscripten_glVertexAttrib1f: _emscripten_glVertexAttrib1f,
+    /** @export */ emscripten_glVertexAttrib1fv: _emscripten_glVertexAttrib1fv,
+    /** @export */ emscripten_glVertexAttrib2f: _emscripten_glVertexAttrib2f,
+    /** @export */ emscripten_glVertexAttrib2fv: _emscripten_glVertexAttrib2fv,
+    /** @export */ emscripten_glVertexAttrib3f: _emscripten_glVertexAttrib3f,
+    /** @export */ emscripten_glVertexAttrib3fv: _emscripten_glVertexAttrib3fv,
+    /** @export */ emscripten_glVertexAttrib4f: _emscripten_glVertexAttrib4f,
+    /** @export */ emscripten_glVertexAttrib4fv: _emscripten_glVertexAttrib4fv,
+    /** @export */ emscripten_glVertexAttribDivisor: _emscripten_glVertexAttribDivisor,
+    /** @export */ emscripten_glVertexAttribI4i: _emscripten_glVertexAttribI4i,
+    /** @export */ emscripten_glVertexAttribI4iv: _emscripten_glVertexAttribI4iv,
+    /** @export */ emscripten_glVertexAttribI4ui: _emscripten_glVertexAttribI4ui,
+    /** @export */ emscripten_glVertexAttribI4uiv: _emscripten_glVertexAttribI4uiv,
+    /** @export */ emscripten_glVertexAttribIPointer: _emscripten_glVertexAttribIPointer,
+    /** @export */ emscripten_glVertexAttribPointer: _emscripten_glVertexAttribPointer,
+    /** @export */ emscripten_glViewport: _emscripten_glViewport,
+    /** @export */ emscripten_glWaitSync: _emscripten_glWaitSync,
     /** @export */ emscripten_has_asyncify: _emscripten_has_asyncify,
     /** @export */ emscripten_num_logical_cores: _emscripten_num_logical_cores,
     /** @export */ emscripten_pc_get_function: _emscripten_pc_get_function,
     /** @export */ emscripten_resize_heap: _emscripten_resize_heap,
     /** @export */ emscripten_stack_snapshot: _emscripten_stack_snapshot,
     /** @export */ emscripten_stack_unwind_buffer: _emscripten_stack_unwind_buffer,
+    /** @export */ emscripten_webgl_make_context_current: _emscripten_webgl_make_context_current,
     /** @export */ emscripten_webgpu_get_device: _emscripten_webgpu_get_device,
     /** @export */ emwgpuAdapterRequestDevice: _emwgpuAdapterRequestDevice,
     /** @export */ emwgpuBufferDestroy: _emwgpuBufferDestroy,
@@ -13822,6 +16719,7 @@ function assignWasmImports() {
     /** @export */ manganese_js_ask_permission,
     /** @export */ manganese_js_audio_start,
     /** @export */ manganese_js_audio_stop,
+    /** @export */ manganese_js_callers,
     /** @export */ manganese_js_can_play,
     /** @export */ manganese_js_cancel,
     /** @export */ manganese_js_canvas_texture,
@@ -13834,7 +16732,9 @@ function assignWasmImports() {
     /** @export */ manganese_js_consumed,
     /** @export */ manganese_js_context_menu,
     /** @export */ manganese_js_cookies_save,
+    /** @export */ manganese_js_create_webgl,
     /** @export */ manganese_js_cursor,
+    /** @export */ manganese_js_delete_webgl,
     /** @export */ manganese_js_devtools,
     /** @export */ manganese_js_dialog,
     /** @export */ manganese_js_download,
@@ -13866,7 +16766,9 @@ function assignWasmImports() {
     /** @export */ manganese_js_media_taken,
     /** @export */ manganese_js_media_time,
     /** @export */ manganese_js_media_upload,
+    /** @export */ manganese_js_most_webgl,
     /** @export */ manganese_js_notify,
+    /** @export */ manganese_js_out_of_memory,
     /** @export */ manganese_js_prepare_thread,
     /** @export */ manganese_js_running_threads,
     /** @export */ manganese_js_sent_upload,
@@ -13879,6 +16781,9 @@ function assignWasmImports() {
     /** @export */ manganese_js_title,
     /** @export */ manganese_js_wait_for_work,
     /** @export */ manganese_js_wake,
+    /** @export */ manganese_js_webgl_extensions,
+    /** @export */ manganese_js_webgl_lost,
+    /** @export */ manganese_js_webgl_read_buffer,
     /** @export */ manganese_js_websocket_abort,
     /** @export */ manganese_js_websocket_close,
     /** @export */ manganese_js_websocket_connect,

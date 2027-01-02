@@ -5,6 +5,9 @@
 #ifndef THIRD_PARTY_BLINK_RENDERER_MANGANESE_COMPOSITOR_H_
 #define THIRD_PARTY_BLINK_RENDERER_MANGANESE_COMPOSITOR_H_
 
+#include "base/functional/callback.h"
+#include "base/memory/scoped_refptr.h"
+
 namespace cc {
 class LayerTreeSettings;
 }
@@ -13,11 +16,23 @@ namespace gfx {
 class Size;
 }
 
+namespace gpu {
+struct Mailbox;
+class SharedImageInterface;
+}
+
 namespace viz {
 class LocalSurfaceId;
+class SharedImageFormat;
 }
 
 namespace manganese {
+
+// For those who keep what is in the images somewhere else: see webgl.cc.
+using ImageCreated = base::RepeatingCallback<
+    void(const gpu::Mailbox&, const gfx::Size&, const viz::SharedImageFormat&)>;
+scoped_refptr<gpu::SharedImageInterface> CreateSharedImages(
+    ImageCreated created);
 
 // Has Blink's widgets draw through Chromium's compositor, which draws here
 // with Graphite. Needs InitializeGpu(). Call before a widget is made.
