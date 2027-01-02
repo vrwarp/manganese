@@ -781,7 +781,7 @@ const checks = {
           ...['RTCPeerConnection', 'fetchLater', 'PublicKeyCredential',
               'IdentityCredential', 'queryLocalFonts'].filter((one) => one in window),
           ...['gpu', 'getBattery', 'keyboard'].filter((one) => one in navigator),
-      ].join());
+      ].join() + '.');
       const answer = (promise) => promise.then(
           (value) => JSON.stringify(value), ({ name }) => name);
       onload = async () => console.log('T answers ' + [
@@ -802,9 +802,8 @@ const checks = {
       };
       b.onclick = async () => console.log('T sent ' + await seen('/headers'));
       </script>` });
-    await app.hears('is ');
-    equal(app.said.filter((one) => one.startsWith('is ')),
-        ['is true,Linux,Linux x86_64'], 'what it says and has');
+    // To the end: what should be missing would follow.
+    await app.hears('is true,Linux,Linux x86_64.');
     await app.hears('sinks fine,NotFoundError');
     await app.hears('answers [],NotFoundError,NotSupportedError');
     await app.click(50, 30);
