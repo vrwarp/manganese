@@ -174,3 +174,26 @@ GPU: they compare builds, and say little about an iPad.
   it: they come with the next release, with the fonts.
 - 12:21 Memory is also released once more when a page has settled for 30 seconds: what
   waits then is mostly in workers that have nothing left to do. Not measured yet.
+- 12:24 Released once more after 30 settled seconds, the booth page has 434 MB in use
+  (473), its highest is 907.
+- 12:28 **Published d50c10ad**: WebGL, HTTP/2, Brotli, canvases by workers, the blob
+  fix, and the optimized engine. 188 checks, 32 tests of tabs and nine pages pass.
+  Built without the setting that fills locals with zeros, which the other session
+  added to `build-args.gn`: it means compiling everything again, for a part of 2%.
+- 12:30 **The new ways with memory cost no speed.** Speedometer, by turns: 1.74, 1.84,
+  1.87, 1.84 with them; 1.86, 1.77, 1.76, 1.77, 1.72 without. The difference is
+  within what the runs differ by.
+- 12:36 **Idea 8, the wild one of round 2, putting tabs away: holds.** The page of a tab
+  that has been out of sight is given up, and its history and session storage stay,
+  which come to some KB. When the user comes back it is loaded again and is where it
+  was left. Chrome does the same. Left alone: tabs with typed words, sound, a
+  question before leaving, permission for notifications, a form's answer, or another
+  open tab that they opened or that opened them. It happens when more than 400, 700
+  or 1,000 MB are in use, for tabs unseen for 20 minutes, 3 minutes or 20 seconds.
+- 12:47 With real sites putting tabs away first did nothing: every news site listens
+  for being left, for its statistics. Now the page is asked, as when it is closed, and
+  only kept if it wants to ask the user. Then it gave back only 65 MB, as the history
+  that is kept pointed to the old documents. With that mended: BBC, Wikipedia,
+  Cloudflare, the Guardian, YouTube and an empty page, 452 MB in use; three of them
+  put away: **238 MB**. The other two had not finished loading, and are left alone
+  then. Coming back to one works (seen with BBC and Wikipedia). Not published.
