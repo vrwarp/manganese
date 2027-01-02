@@ -675,8 +675,22 @@ const checks = {
       b.onclick = () => document.documentElement.requestFullscreen();
       document.onfullscreenchange = () =>
           console.log('T full ' + !!document.fullscreenElement);</script>` });
+    // As on an iPad, which blurs what is behind its clock unless it finds
+    // something fixed and opaque there.
+    const cdp = await app.page.context().newCDPSession(app.page);
+    await cdp.send('Emulation.setSafeAreaInsetsOverride', { insets: { top: 30 } });
+    const top = () => app.page.evaluate(() => {
+      const element = document.elementFromPoint(innerWidth / 2, 3);
+      const { position, backgroundColor } = getComputedStyle(element);
+      const { width, bottom } = element.getBoundingClientRect();
+      return [element.tagName, position, backgroundColor, width === innerWidth,
+              bottom === document.querySelector('#view').getBoundingClientRect().top];
+    });
+    const before = await top();
+    equal(before, ['HEADER', 'fixed', 'rgb(242, 242, 244)', true, true], 'top');
     await app.click(50, 30);
     await app.hears('full true');
+    equal(await top(), ['HEADER', 'fixed', 'rgb(0, 0, 0)', true, true], 'top');
     const button = app.button('Leave full screen');
     const opacity = () => button.evaluate((one) => Number(getComputedStyle(one).opacity));
     await app.until('faded', async () => await opacity() < .2);
@@ -684,6 +698,66 @@ const checks = {
     await app.until('the button', async () => await opacity() === 1, 1500);
     await button.click();
     await app.hears('full false');
+    equal(await top(), before, 'top');
+    return app;
+  },
+  async workers(name) {
+    const js = (body) => ['text/javascript', body];
+    const app = await App.open(name, {
+      '/lib.js': js('self.double = (n) => 2 * n'),
+      '/two.js': js('export const two = 2'),
+      '/module.js': js('import { two } from "/two.js"; postMessage(two)'),
+      '/data': ['text/plain', 'data'],
+      '/classic.js': js(`importScripts('/lib.js');
+        onmessage = async ({ data }) => postMessage(
+            [double(data), await (await fetch('/data')).text()].join());`),
+      '/': `${READY}<script>
+      const next = (w) => new Promise((done, failed) => {
+        w.onmessage = ({ data }) => done(data);
+        w.onerror = ({ message }) => failed(new Error(message));
+      });
+      const from = (body) =>
+          new Worker(URL.createObjectURL(new Blob([body])));
+      const test = async () => {
+        if (location.search) return 'left';
+        let w;
+        try {
+          w = new Worker('/classic.js');
+        } catch ({ name }) {
+          return name;
+        }
+        w.postMessage(21);
+        const all = [await next(w)];
+        all.push(await next(new Worker('/module.js', { type: 'module' })));
+        all.push(await next(from(\`
+            const w = new Worker(URL.createObjectURL(new Blob(['postMessage(7)'])));
+            w.onmessage = ({ data }) => postMessage(data);\`)));
+        all.push(await next(from(\`const o = indexedDB.open('w');
+            o.onsuccess = () => postMessage(o.result.name)\`)));
+        all.push(await next(from(\`let deep = () => deep();
+            try { deep() } catch ({ name }) { postMessage(name) }\`)));
+        // More than may run at once: each goes on only when others have ended.
+        await Promise.all(Array.from({ length: 40 }, async (_, i) => {
+          const one = from('postMessage(0)' + (i % 4 ? '' : '; for (;;);'));
+          await next(one);
+          one.terminate();
+        }));
+        all.push('many');
+        // The page goes while one is busy.
+        await next(from('postMessage(0); for (;;);'));
+        setTimeout(() => location.href = '/?2');
+        return all.join(' ');
+      };
+      onload = () => test().then(
+          (text) => console.log('T workers ' + text),
+          ({ message }) => console.log('T workers failed ' + message));
+      </script>` }, { hash: '&stack=40' });
+    if (options['no-threads']) {
+      await app.hears('workers NotSupportedError');
+    } else {
+      await app.hears('workers 42,data 2 7 w RangeError many', 40000);
+      await app.hears('workers left');
+    }
     return app;
   },
   async cursor(name) {

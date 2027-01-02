@@ -250,7 +250,7 @@ const host = {
   chooseFiles(id, accept, multiple) {
     postMessage({ type: 'chooseFiles', id, accept, multiple });
   },
-  // They need what calls.js does about the stack (thread_stack.js) too.
+  // They need what calls.js does about the stack (threads.js) too.
   hasThreads: () => threads && canSuspend,
   // Another of the engine's threads has given this one something to do.
   wake() { schedule(0); },
