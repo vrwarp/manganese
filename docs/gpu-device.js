@@ -19,9 +19,57 @@ export async function openDevice(report, lost) {
       maxStorageBufferBindingSize: adapter.limits.maxStorageBufferBindingSize,
     },
   });
+  countMemory(device);
   device.addEventListener('uncapturederror', ({ error }) =>
       report(`WebGPU: ${error.message}`));
   device.lost.then(({ reason, message }) =>
       lost(`WebGPU device lost: ${reason} ${message}`));
   return device;
+}
+
+const memory = new WeakMap();  // By device.
+// What `device` holds, in bytes: {textures, buffers, textureCount, bufferCount,
+// most}. Not the canvases' own textures.
+export const gpuMemory = (device) => memory.get(device) ?? null;
+
+function bytesOf({ size, format, mipLevelCount = 1, sampleCount = 1 }) {
+  const width = size.width ?? size[0];
+  const height = size.height ?? size[1] ?? 1;
+  const layers = size.depthOrArrayLayers ?? size[2] ?? 1;
+  const pixel = /^(rgb10|rgb9|rg11)/.test(format) ? 4 : /^(astc|bc|etc2|eac)/.test(format) ? 1
+      : Number(/^[a-z]+(\d+)/.exec(format)?.[1] ?? 8) *
+        (/^(rgba|bgra)/.test(format) ? 4 : /^rg/.test(format) ? 2 : 1) / 8;
+  return width * height * layers * pixel * sampleCount *
+      (mipLevelCount > 1 ? 4 / 3 : 1);
+}
+
+function countMemory(device) {
+  const held = { textures: 0, buffers: 0, textureCount: 0, bufferCount: 0,
+                 most: 0 };
+  memory.set(device, held);
+  const count = (kind, bytes, by) => {
+    held[`${kind}s`] += by * bytes;
+    held[`${kind}Count`] += by;
+    held.most = Math.max(held.most, held.textures + held.buffers);
+  };
+  // For what is dropped without being destroyed.
+  const dropped = new FinalizationRegistry(
+      ([kind, bytes]) => count(kind, bytes, -1));
+  const watch = (method, kind, size) => {
+    const create = device[method];
+    device[method] = (descriptor) => {
+      const made = create.call(device, descriptor);
+      const bytes = size(descriptor);
+      count(kind, bytes, 1);
+      dropped.register(made, [kind, bytes], made);
+      const { destroy } = made;
+      made.destroy = () => {
+        if (dropped.unregister(made)) count(kind, bytes, -1);
+        destroy.call(made);
+      };
+      return made;
+    };
+  };
+  watch('createTexture', 'texture', bytesOf);
+  watch('createBuffer', 'buffer', ({ size }) => size);
 }

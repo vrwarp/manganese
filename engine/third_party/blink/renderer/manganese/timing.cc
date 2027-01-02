@@ -13,7 +13,6 @@
 #include <vector>
 
 #include "base/json/json_writer.h"
-#include "base/no_destructor.h"
 #include "base/values.h"
 #include "v8/include/manganese-timing.h"
 
@@ -63,7 +62,8 @@ struct Timing {
 };
 
 Timing& Get() {
-  static base::NoDestructor<Timing> timing;
+  // Each thread its own: the main one, and the compositor's if it has one.
+  static thread_local Timing* const timing = new Timing;
   return *timing;
 }
 
@@ -120,7 +120,7 @@ void manganese_timing_mark(const char* mark) {
 
 // Starts a report, or ends it and returns it as JSON.
 EMSCRIPTEN_KEEPALIVE const char* manganese_timing(int on) {
-  static base::NoDestructor<std::string> json;
+  static thread_local std::string* const json = new std::string;
   manganese::Timing& timing = manganese::Get();
   json->clear();
   if (on) {

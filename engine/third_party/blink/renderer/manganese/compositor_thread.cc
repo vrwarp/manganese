@@ -23,6 +23,7 @@
 #include "third_party/blink/renderer/platform/scheduler/public/non_main_thread.h"
 #include "third_party/blink/renderer/platform/scheduler/public/thread.h"
 #include "third_party/blink/renderer/platform/widget/manganese_compositor_hooks.h"
+#include "v8/include/manganese-timing.h"
 
 EM_JS(int, manganese_js_has_compositor_thread, (), {
   const host = Module["host"];
@@ -55,7 +56,10 @@ class CompositorMessagePump final : public base::MessagePump {
         manganese_js_wait_for_work(&g_work, 0, 1);
       }
       g_work = 0;
-      const Delegate::NextWorkInfo next = delegate->DoWork();
+      const Delegate::NextWorkInfo next = [delegate] {
+        MANGANESE_TIMED(kOther);
+        return delegate->DoWork();
+      }();
       if (!running_) {
         break;
       }

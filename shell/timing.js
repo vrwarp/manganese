@@ -6,6 +6,8 @@
 // as text to send. Steps of Speedometer are told apart, by the marks it makes.
 // The engine keeps the times (renderer/manganese/timing.cc).
 
+import { createReport } from './report.js';
+
 const SAMPLED = 64;  // Every how many-th call from script into C++ is timed.
 const WORK = ['script', 'native', 'compile', 'optimize', 'collect', 'html',
               'style', 'layout', 'paint', 'draw', 'other', 'waiting'];
@@ -38,6 +40,15 @@ function describeFrames({ frames, ticks, held, parts }) {
     ...Object.entries(parts).filter(([, times]) => times).map(([name, times]) =>
         PARTS[name].padEnd(22) + times.map((time) => cell(time.toFixed(1), 7)).join('')),
     '(ms: the middle one, and what a tenth is above)'];
+}
+
+// What the compositor's own thread says: paint is that of tiles there.
+function describeThread({ json, frames }) {
+  const { all, length } = JSON.parse(json);
+  const names = { paint: 'tiles', draw: 'frames', other: 'other', waiting: 'waiting' };
+  return ['', '', "The compositor's thread", ...describeFrames(frames),
+    ...Object.entries(names).map(([name, text]) => text.padEnd(10) +
+        ms(all[name], 9) + cell(`${Math.round(100 * (all[name] ?? 0) / length)}%`, 6))];
 }
 
 export function describeTiming(report, about, frames, move) {
@@ -85,7 +96,9 @@ export function describeTiming(report, about, frames, move) {
 
 // `send` reaches the engine, and about() says what runs it. `prompts` is where
 // notices go.
-export function createTiming({ send, prompts, about, focusPage }) {
+// `askThread(on)` is for the compositor's own thread, and resolves at the end to
+// its part, or to null if it has none.
+export function createTiming({ send, askThread, prompts, about, focusPage }) {
   const notice = document.createElement('div');
   notice.className = 'prompt';
   notice.hidden = true;
@@ -98,49 +111,27 @@ export function createTiming({ send, prompts, about, focusPage }) {
   notice.append(text, stop);
   prompts.append(notice);
 
-  const dialog = document.createElement('dialog');
-  dialog.className = 'timing';
-  const area = document.createElement('textarea');
-  area.readOnly = true;
-  area.wrap = 'off';
-  area.setAttribute('aria-label', 'Timing report');
-  const button = (label, act) => {
-    const made = document.createElement('button');
-    made.type = 'button';
-    made.textContent = label;
-    made.onclick = act;
-    return made;
-  };
-  const ends = document.createElement('div');
-  ends.className = 'ends';
-  const copy = button('Copy report', async () => {
-    area.select();
-    try {
-      await navigator.clipboard.writeText(area.value);
-      copy.textContent = 'Copied';
-    } catch {  // It is selected: the user can.
-      copy.textContent = 'Press and hold the text to copy';
-    }
-  });
-  ends.append(copy, button('Close', () => dialog.close()));
-  dialog.append(area, ends);
-  document.body.append(dialog);
+  const report = createReport('Timing report');
+  let thread = null;
 
   stop.onclick = () => {
     notice.hidden = true;
+    thread = askThread(false);
     send('timing', { on: false });
   };
   return {
     start() {
+      askThread(true);
       send('timing', { on: true });
       notice.hidden = false;
       focusPage();
     },
-    show({ json, frames, move }) {
+    async show({ json, frames, move }) {
       if (!json) return;
-      area.value = describeTiming(JSON.parse(json), about(), frames, move);
-      copy.textContent = 'Copy report';
-      dialog.showModal();
+      const part = await thread;
+      report.show(describeTiming(JSON.parse(json), about(),
+                                 part ? null : frames, move) +
+                  (part ? describeThread(part).join('\n') : ''));
     },
   };
 }
