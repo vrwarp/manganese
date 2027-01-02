@@ -139,7 +139,9 @@ export async function serve({ port, canvases, gpu }, Module, exports) {
     const frames = pace?.report();
     const swiped = swipes?.report();
     pace = on ? createPace() : null;
-    swipes = on ? createSwipes(() => exports().times()) : null;
+    swipes = on ? createSwipes(() => exports().times(),
+                                 () => exports().scrolled(),
+                                 () => exports().touches()) : null;
     if (!on) post({ type: 'threadTiming', json, frames, swiped });
   }
   port.onmessage = ({ data }) => {

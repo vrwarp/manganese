@@ -30,6 +30,10 @@ cc::LayerTreeSettings CompositorSettings(const gfx::Size& size, float scale);
 void SetSurface(const viz::LocalSurfaceId& id, int tab, bool shown);
 void ForgetSurface(const viz::LocalSurfaceId& id);
 
+// Has pictures decoded on another thread from now on. Called on the main thread,
+// once the host has got one ready.
+void StartPicturesThread();
+
 // On the compositor's own thread: has frames begin, until none is wanted.
 void WantFrames();
 

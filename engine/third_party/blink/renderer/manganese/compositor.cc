@@ -8,6 +8,7 @@
 #include <map>
 #include <set>
 #include <memory>
+#include <optional>
 #include <utility>
 #include <vector>
 
@@ -15,12 +16,16 @@
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
 #include "base/no_destructor.h"
+#include "base/synchronization/condition_variable.h"
 #include "base/synchronization/lock.h"
 #include "base/task/single_thread_task_runner.h"
+#include "base/timer/timer.h"
 #include "base/unguessable_token.h"
 #include "cc/raster/raster_buffer.h"
 #include "cc/raster/raster_buffer_provider.h"
-#include "cc/raster/synchronous_task_graph_runner.h"
+#include "cc/raster/task_category.h"
+#include "cc/raster/task_graph_runner.h"
+#include "cc/raster/task_graph_work_queue.h"
 #include "cc/trees/layer_tree_frame_sink.h"
 #include "cc/trees/layer_tree_frame_sink_client.h"
 #include "cc/trees/layer_tree_settings.h"
@@ -39,6 +44,7 @@
 #include "third_party/blink/renderer/manganese/stack.h"
 #include "third_party/blink/renderer/manganese/tab.h"
 #include "v8/include/manganese-timing.h"
+#include "third_party/blink/renderer/platform/scheduler/public/non_main_thread.h"
 #include "third_party/blink/renderer/platform/widget/compositing/layer_tree_settings.h"
 #include "third_party/blink/renderer/platform/widget/manganese_compositor_hooks.h"
 #include "third_party/skia/include/core/SkCanvas.h"
@@ -248,7 +254,8 @@ class Tiles final : public cc::RasterBufferProvider {
       restore.restore();
       FinishGpuSurface(surface.get());
     }
-    bool SupportsBackgroundThreadPriority() const override { return false; }
+    // Decoding does not, by which TaskRunner below tells the two apart.
+    bool SupportsBackgroundThreadPriority() const override { return true; }
 
    private:
     const scoped_refptr<Images> images_;
@@ -258,25 +265,126 @@ class Tiles final : public cc::RasterBufferProvider {
   const scoped_refptr<Images> images_;
 };
 
-// Runs tile tasks as tasks of the thread that schedules them.
-class TaskRunner final : public cc::SynchronousTaskGraphRunner {
+// Runs the tasks for tiles on the compositor's thread, where the GPU is used, but
+// the decoding of pictures on one of its own if there is one: a large one takes
+// as long as many frames.
+class TaskRunner final : public cc::TaskGraphRunner {
  public:
-  void ScheduleTasks(cc::NamespaceToken token, cc::TaskGraph* graph) override {
-    cc::SynchronousTaskGraphRunner::ScheduleTasks(token, graph);
-    if (std::exchange(posted_, true)) {
-      return;
-    }
-    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
-        FROM_HERE, base::BindOnce(&TaskRunner::Run, base::Unretained(this)));
+  static TaskRunner& Get() {
+    static base::NoDestructor<TaskRunner> tasks;
+    return *tasks;
   }
+
+  void SetPicturesThread(scoped_refptr<base::SingleThreadTaskRunner> runner) {
+    base::AutoLock hold(lock_);
+    pictures_runner_ = std::move(runner);
+  }
+
+  // cc::TaskGraphRunner:
+  cc::NamespaceToken GenerateNamespaceToken() override {
+    base::AutoLock hold(lock_);
+    return queue_.GenerateNamespaceToken();
+  }
+  void ScheduleTasks(cc::NamespaceToken token, cc::TaskGraph* graph) override {
+    base::AutoLock hold(lock_);
+    tiles_runner_ = base::SingleThreadTaskRunner::GetCurrentDefault();
+    queue_.ScheduleTasks(token, graph);
+    PostRuns();
+  }
+  void ExternalDependencyCompletedForTask(cc::NamespaceToken token,
+                                          scoped_refptr<cc::Task> task) override {
+    base::AutoLock hold(lock_);
+    queue_.ExternalDependencyCompletedForTask(token, std::move(task));
+    PostRuns();
+  }
+  void WaitForTasksToFinishRunning(cc::NamespaceToken token) override {
+    base::AutoLock hold(lock_);
+    auto* tasks = queue_.GetNamespaceForToken(token);
+    while (tasks &&
+           !cc::TaskGraphWorkQueue::HasFinishedRunningTasksInNamespace(tasks)) {
+      if (!RunOne(/*pictures=*/false)) {
+        finished_.Wait();
+      }
+    }
+  }
+  void CollectCompletedTasks(cc::NamespaceToken token,
+                             cc::Task::Vector* completed) override {
+    base::AutoLock hold(lock_);
+    queue_.CollectCompletedTasks(token, completed);
+  }
+
+  void RunTasksUntilIdleForTest() override {}
 
  private:
-  void Run() {
-    posted_ = false;
-    RunUntilIdle();
+  // That of decoding: see TileManager::InsertNodesForRasterTask().
+  static constexpr uint16_t kPictures =
+      cc::TASK_CATEGORY_BACKGROUND_WITH_NORMAL_THREAD_PRIORITY;
+  // After so long, frames get their turn.
+  static constexpr base::TimeDelta kTurn = base::Milliseconds(4);
+
+  bool IsReady(bool pictures) const EXCLUSIVE_LOCKS_REQUIRED(lock_) {
+    if (pictures) {
+      return pictures_runner_ && queue_.HasReadyToRunTasksForCategory(kPictures);
+    }
+    return NextForTiles().has_value();
+  }
+  std::optional<uint16_t> NextForTiles() const EXCLUSIVE_LOCKS_REQUIRED(lock_) {
+    for (const auto& [category, namespaces] : queue_.ready_to_run_namespaces()) {
+      if (!namespaces.empty() && (category != kPictures || !pictures_runner_)) {
+        return category;
+      }
+    }
+    return std::nullopt;
   }
 
-  bool posted_ = false;
+  void PostRuns() EXCLUSIVE_LOCKS_REQUIRED(lock_) {
+    if (!tiles_posted_ && IsReady(false)) {
+      tiles_posted_ = true;
+      tiles_runner_->PostTask(
+          FROM_HERE, base::BindOnce(&TaskRunner::Run, base::Unretained(this),
+                                    /*pictures=*/false));
+    }
+    if (!pictures_posted_ && IsReady(true)) {
+      pictures_posted_ = true;
+      pictures_runner_->PostTask(
+          FROM_HERE, base::BindOnce(&TaskRunner::Run, base::Unretained(this),
+                                    /*pictures=*/true));
+    }
+  }
+
+  void Run(bool pictures) {
+    const base::TimeTicks end = base::TimeTicks::Now() + kTurn;
+    base::AutoLock hold(lock_);
+    (pictures ? pictures_posted_ : tiles_posted_) = false;
+    while (RunOne(pictures) && base::TimeTicks::Now() < end) {
+    }
+    PostRuns();
+  }
+
+  // Returns whether there was one.
+  bool RunOne(bool pictures) EXCLUSIVE_LOCKS_REQUIRED(lock_) {
+    if (!IsReady(pictures)) {
+      return false;
+    }
+    cc::TaskGraphWorkQueue::PrioritizedTask task =
+        queue_.GetNextTaskToRun(pictures ? kPictures : *NextForTiles());
+    {
+      base::AutoUnlock release(lock_);
+      task.task->RunOnWorkerThread();
+    }
+    queue_.CompleteTask(std::move(task));
+    PostRuns();  // What waited for this one may be the other thread's.
+    finished_.Broadcast();
+    return true;
+  }
+
+  base::Lock lock_;
+  base::ConditionVariable finished_{&lock_};
+  cc::TaskGraphWorkQueue queue_ GUARDED_BY(lock_);
+  scoped_refptr<base::SingleThreadTaskRunner> tiles_runner_ GUARDED_BY(lock_);
+  scoped_refptr<base::SingleThreadTaskRunner> pictures_runner_ GUARDED_BY(lock_);
+  bool tiles_posted_ GUARDED_BY(lock_) = false;
+  bool pictures_posted_ GUARDED_BY(lock_) = false;
 };
 
 // What is drawn for a surface, which the compositor knows only by its token. Any
@@ -292,6 +400,16 @@ base::Lock& SurfacesLock() {
 std::map<base::UnguessableToken, Shown>& Surfaces() {
   static base::NoDestructor<std::map<base::UnguessableToken, Shown>> surfaces;
   return *surfaces;
+}
+
+// Where the last frame was drawn, for when no other follows.
+void TrimLater() {
+  static thread_local base::OneShotTimer* const timer = new base::OneShotTimer;
+  timer->Start(FROM_HERE, base::Seconds(kTrimSeconds), base::BindOnce([] {
+                 if (TrimGpuMemory()) {
+                   TrimLater();
+                 }
+               }));
 }
 
 class FrameSink;
@@ -412,6 +530,7 @@ class FrameSink final : public cc::LayerTreeFrameSink,
       }
       if (result != FrameRenderer::Result::kNoCanvas) {
         drawn_ = true;
+        TrimLater();
         if (CompositorThreadRunner()) {
           YieldToBrowser();  // Which shows it only then.
         }
@@ -505,6 +624,15 @@ void ForgetSurface(const viz::LocalSurfaceId& id) {
   Surfaces().erase(id.embed_token());
 }
 
+void StartPicturesThread() {
+  static base::NoDestructor<std::unique_ptr<blink::NonMainThread>> thread(
+      blink::NonMainThread::CreateThread(
+          blink::ThreadCreationParams(
+              blink::ThreadType::kUnspecifiedWorkerThread)
+              .SetThreadNameForTest("Pictures")));
+  TaskRunner::Get().SetPicturesThread((*thread)->GetTaskRunner());
+}
+
 void WantFrames() {
   Clock::Get().Start();
 }
@@ -515,8 +643,7 @@ void UseCompositor() {
       base::BindRepeating([]() -> std::unique_ptr<cc::LayerTreeFrameSink> {
         return std::make_unique<FrameSink>(base::MakeRefCounted<Images>());
       });
-  static base::NoDestructor<TaskRunner> tasks;
-  hooks.task_graph_runner = tasks.get();
+  hooks.task_graph_runner = &TaskRunner::Get();
 }
 
 cc::LayerTreeSettings CompositorSettings(const gfx::Size& size, float scale) {

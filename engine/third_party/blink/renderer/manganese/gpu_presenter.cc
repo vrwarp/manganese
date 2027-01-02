@@ -8,6 +8,7 @@
 #include <webgpu/webgpu.h>
 #include <webgpu/webgpu_cpp.h>
 
+#include <chrono>
 #include <list>
 #include <memory>
 #include <unordered_map>
@@ -59,6 +60,12 @@ namespace {
 
 namespace graphite = skgpu::graphite;
 
+using Clock = std::chrono::steady_clock;
+// A picture is drawn once into its tiles, and again only for new ones: it is kept
+// for a scroll back.
+constexpr Clock::duration kPicturesKept = std::chrono::seconds(20);
+constexpr std::chrono::milliseconds kSkiaKeeps = std::chrono::seconds(5);
+
 // Graphite draws only textures and asks for the rest to be turned into them.
 class UploadedImages final : public graphite::ImageProvider {
  public:
@@ -69,7 +76,8 @@ class UploadedImages final : public graphite::ImageProvider {
         (uint64_t{image->uniqueID()} << 1) | (properties.fMipmapped ? 1 : 0);
     if (auto it = by_key_.find(key); it != by_key_.end()) {
       images_.splice(images_.begin(), images_, it->second);
-      return it->second->second;
+      it->second->used = Clock::now();
+      return it->second->image;
     }
     sk_sp<SkImage> texture =
         SkImages::TextureFromImage(recorder, image, properties);
@@ -77,19 +85,36 @@ class UploadedImages final : public graphite::ImageProvider {
       return nullptr;
     }
     bytes_ += texture->textureSize();
-    images_.emplace_front(key, texture);
+    images_.push_front({key, texture, Clock::now()});
     by_key_[key] = images_.begin();
     while (bytes_ > GetGpuLimits().uploaded && images_.size() > 1) {
-      bytes_ -= images_.back().second->textureSize();
-      by_key_.erase(images_.back().first);
-      images_.pop_back();
+      DropOldest();
     }
     GetGpuMemory().uploaded = bytes_;
     return texture;
   }
 
+  void DropUnused(Clock::duration age) {
+    const Clock::time_point oldest = Clock::now() - age;
+    while (!images_.empty() && images_.back().used < oldest) {
+      DropOldest();
+    }
+    GetGpuMemory().uploaded = bytes_;
+  }
+  bool empty() const { return images_.empty(); }
+
  private:
-  using Entry = std::pair<uint64_t, sk_sp<SkImage>>;
+  struct Entry {
+    uint64_t key;
+    sk_sp<SkImage> image;
+    Clock::time_point used;
+  };
+  void DropOldest() {
+    bytes_ -= images_.back().image->textureSize();
+    by_key_.erase(images_.back().key);
+    images_.pop_back();
+  }
+
   std::list<Entry> images_;
   std::unordered_map<uint64_t, std::list<Entry>::iterator> by_key_;
   size_t bytes_ = 0;
@@ -100,6 +125,8 @@ struct Gpu {
   wgpu::Device device;
   std::unique_ptr<graphite::Context> context;
   std::unique_ptr<graphite::Recorder> recorder;
+  sk_sp<UploadedImages> uploaded;  // The recorder's.
+  Clock::time_point trimmed;
   wgpu::Texture texture;
   sk_sp<SkSurface> surface;
 };
@@ -180,7 +207,8 @@ bool InitializeGpu() {
     return false;
   }
   graphite::RecorderOptions recorder_options;
-  recorder_options.fImageProvider = sk_make_sp<UploadedImages>();
+  gpu->uploaded = sk_make_sp<UploadedImages>();
+  recorder_options.fImageProvider = gpu->uploaded;
   recorder_options.fGpuBudgetInBytes = GetGpuLimits().recorder;
   recorder_options.fRequireOrderedRecordings = true;
   gpu->recorder = gpu->context->makeRecorder(recorder_options);
@@ -212,6 +240,29 @@ SkCanvas* BeginGpuFrame(int width, int height) {
   return g_gpu->surface->getCanvas();
 }
 
+namespace {
+
+void CountSkia() {
+  GetGpuMemory().skia = g_gpu->context->currentBudgetedBytes() +
+                        g_gpu->recorder->currentBudgetedBytes();
+}
+
+}  // namespace
+
+bool TrimGpuMemory() {
+  if (!g_gpu) {
+    return false;
+  }
+  g_gpu->trimmed = Clock::now();
+  g_gpu->context->checkAsyncWorkCompletion();
+  g_gpu->uploaded->DropUnused(kPicturesKept);
+  const size_t before = GetGpuMemory().skia;
+  g_gpu->recorder->performDeferredCleanup(kSkiaKeeps);
+  g_gpu->context->performDeferredCleanup(kSkiaKeeps);
+  CountSkia();
+  return !g_gpu->uploaded->empty() || GetGpuMemory().skia < before;
+}
+
 bool EndGpuFrame() {
   bool drawn = false;
   if (std::unique_ptr<graphite::Recording> recording =
@@ -224,8 +275,10 @@ bool EndGpuFrame() {
   }
   g_gpu->surface = nullptr;
   g_gpu->texture = nullptr;
-  GetGpuMemory().skia = g_gpu->context->currentBudgetedBytes() +
-                        g_gpu->recorder->currentBudgetedBytes();
+  if (Clock::now() - g_gpu->trimmed > std::chrono::seconds(kTrimSeconds)) {
+    TrimGpuMemory();
+  }
+  CountSkia();
   manganese_js_frame_drawn();
   return drawn;
 }

@@ -663,6 +663,10 @@ EMSCRIPTEN_KEEPALIVE void manganese_start(int width,
   Engine::Get().Start(width, height, scale, use_compositor);
 }
 
+EMSCRIPTEN_KEEPALIVE void manganese_start_pictures_thread() {
+  manganese::StartPicturesThread();
+}
+
 // Before manganese_start(), in megabytes: see GpuLimits. For finding good ones.
 EMSCRIPTEN_KEEPALIVE void manganese_set_graphics_limits(int context,
                                                         int recorder,

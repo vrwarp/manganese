@@ -590,6 +590,54 @@ const checks = {
     return app;
   },
 
+  // Where a page says how it may be touched, but has no code for that, a finger
+  // scrolls a busy page too, and only as it says.
+  async touchaction(name) {
+    const app = await App.open(name, {
+      '/': `<body style="margin:0;touch-action:manipulation"><div style="
+          height:9000px;background:repeating-linear-gradient(red 0 90px,
+          blue 190px 333px)"></div><div style="position:fixed;left:600px;top:0;
+          width:200px;height:600px;background:gray;touch-action:pan-x"></div>
+          <script>onkeydown = () => {
+            console.log('T blocking');
+            const end = performance.now() + 2500;
+            while (performance.now() < end);
+            setTimeout(() => console.log('T done at ' + Math.round(scrollY)), 600);
+          };</script>${READY}`,
+    }, { hash: '&compositor=1&compositor-thread=1',
+         context: { hasTouch: true, deviceScaleFactor: 2 } });
+    const { page } = app;
+    const box = await page.locator('#page').boundingBox();
+    const client = await page.context().newCDPSession(page);
+    const touch = (type, x, y) => client.send('Input.dispatchTouchEvent', {
+      type, touchPoints: type === 'touchEnd' ? [] : [{ x, y }] });
+    const shot = async () => (await page.screenshot({ clip: {
+      x: box.x + 50, y: box.y, width: 20, height: 500 } })).toString('base64');
+    await app.click(300, 300);
+    for (const [x, moves] of [[300, true], [700, false]]) {
+      await page.keyboard.press('b');
+      await app.hears('blocking');
+      const before = await shot();
+      await touch('touchStart', box.x + x, box.y + 500);
+      for (let y = 480; y >= 250; y -= 20) {
+        await touch('touchMove', box.x + x, box.y + y);
+        await app.rest(12);
+      }
+      await app.rest(120);
+      await touch('touchEnd');
+      await app.rest(200);
+      const moved = await shot() !== before;
+      if (app.said.some((one) => one.startsWith('done'))) {
+        throw new Error('the page was done too soon');
+      }
+      if (moved !== (moves && !options['no-threads'])) {
+        throw new Error(`at ${x} it ${moved ? 'scrolled' : 'did not scroll'}`);
+      }
+      await app.hears('done', 20000);
+    }
+    return app;
+  },
+
   // A tab behind another neither draws over it nor makes the GPU work.
   async behind(name) {
     const app = await App.open(name, {
