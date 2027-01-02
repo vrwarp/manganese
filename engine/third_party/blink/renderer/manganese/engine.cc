@@ -250,6 +250,7 @@ class Engine final {
       cc::SkiaPaintCanvas canvas(gpu_canvas);
       canvas.drawPicture(std::move(record));
       EndGpuFrame();
+      TrimGpuMemoryLater();
       SetPaintingForGpu(false);
       return kPresented;
     }
@@ -661,6 +662,10 @@ EMSCRIPTEN_KEEPALIVE void manganese_start(int width,
                                           float scale,
                                           int use_compositor) {
   Engine::Get().Start(width, height, scale, use_compositor);
+}
+
+EMSCRIPTEN_KEEPALIVE void manganese_start_pictures_thread() {
+  manganese::StartPicturesThread();
 }
 
 // Before manganese_start(), in megabytes: see GpuLimits. For finding good ones.

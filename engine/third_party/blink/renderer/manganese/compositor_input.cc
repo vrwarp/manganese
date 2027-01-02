@@ -8,6 +8,7 @@
 #include <emscripten/emscripten.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <memory>
 #include <utility>
@@ -172,27 +173,54 @@ class Scroller final : public ui::GestureProviderClient {
     return more;
   }
 
+  // How often something scrolled since this was last asked.
+  int TakeScrolled() { return std::exchange(scrolled_, 0); }
+  // Of the touches, how many were for this, and for the main thread.
+  const int* touches() const { return touches_.data(); }
+
   // ui::GestureProviderClient:
   void OnGestureEvent(const ui::GestureEventData& gesture) override {
     const blink::WebGestureEvent event =
         ui::CreateWebGestureEventFromGestureEventData(gesture);
     switch (event.GetType()) {
-      case Type::kGestureScrollBegin:
+      case Type::kGestureScrollBegin: {
+        // By how it sets out, and the hints are of the finger.
+        const float x = event.data.scroll_begin.delta_x_hint;
+        const float y = event.data.scroll_begin.delta_y_hint;
+        if (!Allows(std::abs(x) > std::abs(y)
+                        ? (x > 0 ? cc::TouchAction::kPanLeft
+                                 : cc::TouchAction::kPanRight)
+                        : (y > 0 ? cc::TouchAction::kPanUp
+                                 : cc::TouchAction::kPanDown))) {
+          break;
+        }
         scrolling_ = true;
         touch_point_ = event.PositionInWidget();
         Send(event);
         break;
+      }
       case Type::kGestureScrollUpdate:
         if (scrolling_) {
-          Send(event);
+          blink::WebGestureEvent update = event;
+          if (!Allows(cc::TouchAction::kPanX)) {
+            update.data.scroll_update.delta_x = 0;
+          }
+          if (!Allows(cc::TouchAction::kPanY)) {
+            update.data.scroll_update.delta_y = 0;
+          }
+          Send(update);
         }
         break;
       case Type::kGestureFlingStart:
         if (scrolling_) {
           stuck_ = false;
           fling_ = std::make_unique<ui::FlingCurve>(
-              gfx::Vector2dF(event.data.fling_start.velocity_x,
-                             event.data.fling_start.velocity_y),
+              gfx::Vector2dF(Allows(cc::TouchAction::kPanX)
+                                 ? event.data.fling_start.velocity_x
+                                 : 0,
+                             Allows(cc::TouchAction::kPanY)
+                                 ? event.data.fling_start.velocity_y
+                                 : 0),
               base::TimeTicks::Now());
           WantFrames();
         }
@@ -214,6 +242,27 @@ class Scroller final : public ui::GestureProviderClient {
     return proxy ? proxy->ManganeseInputHandler() : nullptr;
   }
 
+  // Whether a touch there is none that the page may prevent from scrolling. Sets
+  // what touch-action leaves of it.
+  bool MayScroll(cc::InputHandler& handler, const gfx::PointF& point) {
+    const gfx::Rect at(gfx::ToRoundedPoint(gfx::ScalePoint(point, scale_)),
+                       gfx::Size(1, 1));
+    if (handler.EventListenerTypeForTouchStartOrMoveAt(at, &allowed_) ==
+        cc::InputHandler::TouchStartOrMoveEventListenerType::kNoHandler) {
+      return true;
+    }
+    // The place is known for having a listener or a touch-action. Without any
+    // listener that could prevent something, it is the latter.
+    const cc::EventListenerProperties listeners =
+        handler.GetEventListenerProperties(
+            cc::EventListenerClass::kTouchStartOrMove);
+    return listeners == cc::EventListenerProperties::kNone ||
+           listeners == cc::EventListenerProperties::kPassive;
+  }
+  bool Allows(cc::TouchAction action) const {
+    return (allowed_ & action) != cc::TouchAction::kNone;
+  }
+
   int Down(int id, base::span<const double> sample) {
     int flags = 0;
     if (ids_.empty()) {
@@ -221,16 +270,9 @@ class Scroller final : public ui::GestureProviderClient {
       End();
       target_ = CurrentTarget();
       cc::InputHandler* handler = HandlerOf(target_);
-      cc::TouchAction action;
-      const gfx::Rect at(
-          gfx::ToRoundedPoint(gfx::ScalePoint(
-              gfx::PointF(sample[kX], sample[kY]), scale_)),
-          gfx::Size(1, 1));
-      // Where touch-action says something this is a handler too.
-      here_ = handler && handler->EventListenerTypeForTouchStartOrMoveAt(
-                             at, &action) ==
-                             cc::InputHandler::
-                                 TouchStartOrMoveEventListenerType::kNoHandler;
+      allowed_ = cc::TouchAction::kAuto;
+      here_ = handler && MayScroll(*handler, gfx::PointF(sample[kX], sample[kY]));
+      ++touches_[here_ ? 0 : 1];
       if (here_) {
         Set(sample);
         Recognize(*Event(Action::DOWN, Time(sample[kTime])));
@@ -344,6 +386,9 @@ class Scroller final : public ui::GestureProviderClient {
     // A fling that reached the end.
     stuck_ = type == Type::kGestureScrollUpdate &&
              state != blink::mojom::blink::InputEventResultState::kConsumed;
+    if (type == Type::kGestureScrollUpdate && !stuck_) {
+      ++scrolled_;
+    }
   }
 
   void End() {
@@ -374,6 +419,9 @@ class Scroller final : public ui::GestureProviderClient {
   base::TimeTicks last_time_;
   std::unique_ptr<ui::FlingCurve> fling_;
   bool stuck_ = false;
+  int scrolled_ = 0;
+  std::array<int, 2> touches_ = {};
+  cc::TouchAction allowed_ = cc::TouchAction::kAuto;
   bool wheeling_ = false;
   gfx::PointF wheel_point_;
   base::OneShotTimer wheel_timer_;
@@ -394,6 +442,14 @@ bool ScrollForFrame(base::TimeTicks time) {
 }  // namespace manganese
 
 extern "C" {
+
+// For the timing report.
+EMSCRIPTEN_KEEPALIVE int manganese_scrolled() {
+  return manganese::Scroller::Get().TakeScrolled();
+}
+EMSCRIPTEN_KEEPALIVE const int* manganese_touches() {
+  return manganese::Scroller::Get().touches();
+}
 
 // On the compositor's thread. Touches come as to manganese_touch(). For a wheel
 // `kind` is 5, and `data` has a position, a distance and modifiers. The answer

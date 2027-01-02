@@ -1817,6 +1817,28 @@ index 5856f09..b195aa9 100644
    TRACE_EVENT1(TRACE_DISABLED_BY_DEFAULT("cc.debug"),
                 "SoftwareImageDecodeCache::DecodeImageIfNecessary", "key",
                 key.ToString());
+diff --git a/cc/tiles/tile_manager.cc b/cc/tiles/tile_manager.cc
+index 27f120e..a8490c1 100644
+--- a/cc/tiles/tile_manager.cc
++++ b/cc/tiles/tile_manager.cc
+@@ -1674,6 +1674,17 @@ void TileManager::InsertNodesForRasterTask(TileTask* raster_task,
+     auto decode_it =
+         std::ranges::find(graph_.nodes, decode_task, &TaskGraph::Node::task);
+ 
++#if defined(__EMSCRIPTEN__)
++    // By their category manganese/compositor.cc knows those that may run on
++    // another thread. All else draws with the GPU.
++    if (decode_it == graph_.nodes.end()) {
++      InsertNodeForDecodeTask(decode_task, priority,
++                              /*use_foreground_category=*/false);
++    }
++    graph_.edges.emplace_back(decode_task, raster_task);
++    continue;
++#endif
++
+     // In rare circumstances, a background category task may come in before a
+     // foreground category task. In these cases, upgrade any background category
+     // dependencies of the current task.
 diff --git a/cc/trees/layer_tree_frame_sink.cc b/cc/trees/layer_tree_frame_sink.cc
 index 3ef06da..0e4d6e0 100644
 --- a/cc/trees/layer_tree_frame_sink.cc
@@ -4337,6 +4359,22 @@ index 467ab76..3ecc086 100644
      case CSPDirectiveName::ReportTo:
      case CSPDirectiveName::ReportURI:
      case CSPDirectiveName::RequireTrustedTypesFor:
+diff --git a/third_party/blink/renderer/core/frame/event_handler_registry.cc b/third_party/blink/renderer/core/frame/event_handler_registry.cc
+index 0bf1324..49e36ca 100644
+--- a/third_party/blink/renderer/core/frame/event_handler_registry.cc
++++ b/third_party/blink/renderer/core/frame/event_handler_registry.cc
+@@ -266,7 +266,11 @@ void EventHandlerRegistry::NotifyHandlersChanged(
+       GetPage()->GetChromeClient().SetEventListenerProperties(
+           frame, cc::EventListenerClass::kTouchStartOrMove,
+           GetEventListenerProperties(
++#if !defined(__EMSCRIPTEN__)
++              // No code that could prevent a scroll, which is what
++              // manganese/compositor_input.cc asks about.
+               HasEventHandlers(kTouchAction) ||
++#endif
+                   HasEventHandlers(kTouchStartOrMoveEventBlocking) ||
+                   HasEventHandlers(kTouchStartOrMoveEventBlockingLowLatency),
+               HasEventHandlers(kTouchStartOrMoveEventPassive) ||
 diff --git a/third_party/blink/renderer/core/frame/fullscreen_controller.cc b/third_party/blink/renderer/core/frame/fullscreen_controller.cc
 index 885ef9a..3f34505 100644
 --- a/third_party/blink/renderer/core/frame/fullscreen_controller.cc
