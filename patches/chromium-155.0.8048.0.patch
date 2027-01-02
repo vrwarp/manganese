@@ -1818,7 +1818,7 @@ index 5856f09..b195aa9 100644
                 "SoftwareImageDecodeCache::DecodeImageIfNecessary", "key",
                 key.ToString());
 diff --git a/cc/tiles/tile_manager.cc b/cc/tiles/tile_manager.cc
-index 27f120e..a8490c1 100644
+index 27f120e..6235acd 100644
 --- a/cc/tiles/tile_manager.cc
 +++ b/cc/tiles/tile_manager.cc
 @@ -1674,6 +1674,17 @@ void TileManager::InsertNodesForRasterTask(TileTask* raster_task,
@@ -1839,6 +1839,43 @@ index 27f120e..a8490c1 100644
      // In rare circumstances, a background category task may come in before a
      // foreground category task. In these cases, upgrade any background category
      // dependencies of the current task.
+@@ -2019,7 +2030,22 @@ void TileManager::CheckIfMoreTilesNeedToBePrepared() {
+       // tiles. Schedule `more_tiles_need_prepare_check_notifier_` again, so
+       // that we can assign gpu memory for more tiles when task budget gets
+       // reclaimed.
++#if defined(__EMSCRIPTEN__)
++      // Not at once, and for ever: without the compositor's own thread nothing
++      // else would run any more, and with it the thread would do only this.
++      task_runner_->PostDelayedTask(
++          FROM_HERE,
++          base::BindOnce(
++              [](base::WeakPtr<TileManager> self) {
++                if (self) {
++                  self->more_tiles_need_prepare_check_notifier_.Schedule();
++                }
++              },
++              manganese_weak_factory_.GetWeakPtr()),
++          base::Milliseconds(8));
++#else
+       more_tiles_need_prepare_check_notifier_.Schedule();
++#endif
+     }
+     return;
+   }
+diff --git a/cc/tiles/tile_manager.h b/cc/tiles/tile_manager.h
+index c1e6fa0..e4a506c 100644
+--- a/cc/tiles/tile_manager.h
++++ b/cc/tiles/tile_manager.h
+@@ -472,6 +472,9 @@ class CC_EXPORT TileManager : CheckerImageTrackerClient,
+   // The |ready_to_draw_callback_weak_ptr_factory_| is never invalidated.
+   base::WeakPtrFactory<TileManager> ready_to_draw_callback_weak_ptr_factory_{
+       this};
++#if defined(__EMSCRIPTEN__)
++  base::WeakPtrFactory<TileManager> manganese_weak_factory_{this};
++#endif
+ };
+ 
+ }  // namespace cc
 diff --git a/cc/trees/layer_tree_frame_sink.cc b/cc/trees/layer_tree_frame_sink.cc
 index 3ef06da..0e4d6e0 100644
 --- a/cc/trees/layer_tree_frame_sink.cc
@@ -5480,10 +5517,10 @@ index 550e100..049a8ed 100644
  
  bool HTMLMediaElement::IsHLSURL(const KURL& url) {
 diff --git a/third_party/blink/renderer/core/html/parser/html_document_parser.cc b/third_party/blink/renderer/core/html/parser/html_document_parser.cc
-index b12163a..3de02df 100644
+index b12163a..6656bb6 100644
 --- a/third_party/blink/renderer/core/html/parser/html_document_parser.cc
 +++ b/third_party/blink/renderer/core/html/parser/html_document_parser.cc
-@@ -24,6 +24,7 @@
+@@ -24,10 +24,12 @@
   */
  
  #include "third_party/blink/renderer/core/html/parser/html_document_parser.h"
@@ -5491,15 +5528,42 @@ index b12163a..3de02df 100644
  
  #include <memory>
  #include <utility>
-@@ -681,6 +682,7 @@ void HTMLDocumentParser::ForcePlaintextForTextDocument() {
+ 
++#include "base/auto_reset.h"
+ #include "base/feature_list.h"
+ #include "base/memory/scoped_refptr.h"
+ #include "base/metrics/histogram_functions.h"
+@@ -680,7 +682,29 @@ void HTMLDocumentParser::ForcePlaintextForTextDocument() {
+   tokenizer_.SetState(HTMLTokenizer::kPLAINTEXTState);
  }
  
++#if defined(__EMSCRIPTEN__)
++namespace {
++thread_local const Document* g_parsed_document = nullptr;
++}
++// Where a part of a page comes to tens of megabytes, which ends in a lack of
++// memory: says whose it is, for the crash report. No more of its address than
++// the site and the path.
++void ManganeseReportLargeToken(size_t bytes) {
++  KURL url = g_parsed_document ? g_parsed_document->Url() : KURL();
++  url.SetQuery(String());
++  url.RemoveFragmentIdentifier();
++  url.SetUser(String());
++  url.SetPass(String());
++  fprintf(stderr, "One part of a page takes %zu MB: %s\n", bytes >> 20,
++          url.GetString().GetString().substr(0, 200).Utf8().c_str());
++}
++#endif
++
  bool HTMLDocumentParser::PumpTokenizer() {
 +  MANGANESE_TIMED(kHtml);
++#if defined(__EMSCRIPTEN__)
++  base::AutoReset<const Document*> parsed(&g_parsed_document, GetDocument());
++#endif
    DCHECK(!GetDocument()->IsPrefetchOnly());
    DCHECK(!IsStopped());
  
-@@ -960,6 +962,7 @@ void HTMLDocumentParser::insert(const String& source) {
+@@ -960,6 +984,7 @@ void HTMLDocumentParser::insert(const String& source) {
  }
  
  void HTMLDocumentParser::Append(const String& input_source) {
@@ -5507,6 +5571,35 @@ index b12163a..3de02df 100644
    TRACE_EVENT("blink", "HTMLDocumentParser::append",
                perfetto::Flow::FromPointer(this), "size", input_source.length(),
                "parser", (void*)this);
+diff --git a/third_party/blink/renderer/core/html/parser/literal_buffer.h b/third_party/blink/renderer/core/html/parser/literal_buffer.h
+index d080a1b..17c05ce 100644
+--- a/third_party/blink/renderer/core/html/parser/literal_buffer.h
++++ b/third_party/blink/renderer/core/html/parser/literal_buffer.h
+@@ -32,6 +32,12 @@
+ #define BUFFER_INLINE_CAPACITY kInlineSize
+ #endif
+ 
++#if defined(__EMSCRIPTEN__)
++namespace blink {
++void ManganeseReportLargeToken(size_t bytes);  // html_document_parser.cc
++}
++#endif
++
+ // LiteralBufferBase is an optimized version of Vector for LChar and UChar
+ // characters. In particular `AddChar` is faster than `push_back`, since
+ // it avoids unnecessary register spills. See https://crbug.com/1205338.
+@@ -193,6 +199,11 @@ class LiteralBufferBase {
+     size_t in_use = end_ - begin_;
+     size_t new_capacity = RoundUpToPowerOfTwo(
+         std::max(min_capacity, 2 * static_cast<size_t>(capacity())));
++#if defined(__EMSCRIPTEN__)
++    if (new_capacity * sizeof(T) >= 32 * 1024 * 1024) {
++      blink::ManganeseReportLargeToken(new_capacity * sizeof(T));
++    }
++#endif
+     T* new_storage = static_cast<T*>(blink::Partitions::BufferMalloc(
+         AllocationSize(new_capacity), "LiteralBufferBase"));
+     // SAFETY: The new storage is allocated with `new_capacity`, which is
 diff --git a/third_party/blink/renderer/core/inspector/inspector_overlay_agent.cc b/third_party/blink/renderer/core/inspector/inspector_overlay_agent.cc
 index e4073df..980a310 100644
 --- a/third_party/blink/renderer/core/inspector/inspector_overlay_agent.cc
@@ -7989,6 +8082,22 @@ index e35a983..22e0a05 100644
  }
  
  bool WidgetBase::AreMainFramesPausedOrDeferred() const {
+diff --git a/third_party/blink/renderer/platform/wtf/allocator/partitions.cc b/third_party/blink/renderer/platform/wtf/allocator/partitions.cc
+index 0923315..939496d 100644
+--- a/third_party/blink/renderer/platform/wtf/allocator/partitions.cc
++++ b/third_party/blink/renderer/platform/wtf/allocator/partitions.cc
+@@ -417,6 +417,11 @@ void Partitions::FastFree(void* p) {
+ // static
+ void Partitions::HandleOutOfMemory(size_t size) {
+   volatile size_t total_usage = TotalSizeOfCommittedPages();
++#if defined(__EMSCRIPTEN__)
++  // For the crash report: shell/crash-report.js.
++  fprintf(stderr, "Out of memory: %zu KB more wanted for texts and arrays, which have %zu KB\n",
++          size / 1024, static_cast<size_t>(total_usage) / 1024);
++#endif
+   uint32_t alloc_page_error_code = partition_alloc::GetAllocPageErrorCode();
+   base::debug::Alias(&alloc_page_error_code);
+ 
 diff --git a/third_party/blink/renderer/platform/wtf/atomic_operations.cc b/third_party/blink/renderer/platform/wtf/atomic_operations.cc
 index e8e93da..bf7961d 100644
 --- a/third_party/blink/renderer/platform/wtf/atomic_operations.cc

@@ -35,6 +35,7 @@ const popups = new Set();  // The tabs that are.
 let shown = 0;  // The tab that the next frame is of.
 let popupDrawn = false;  // Since the page was last told of a frame.
 let remote = null;
+let readMemory;
 let gpuQueue;
 let ownDevice = null;  // Unless the page or the compositor's thread has it.
 let compositorThread;  // Its Worker, if it has one. It then has the GPU.
@@ -647,6 +648,9 @@ const commands = {
       device = compositorReady;
       if (!device) context = canvases[0].getContext('2d', { alpha: false });
     }
+    // At once, whatever is under way: for after a crash.
+    readMemory = () =>
+        engine.UTF8ToString(instance.exports.manganese_memory() >>> 0);
     nesting = orderCalls(engine, instance, site.stack);
     if (site.stack) host.console(1, `Calls nest ${nesting}`);
     for (const url of fonts) {
@@ -872,7 +876,11 @@ function crash(error, doing) {
   try {
     memory = engine.HEAPU8.length / 2 ** 20;
   } catch {}
-  postMessage({ type: 'crash', dead, doing, memory, threads,
+  let held;  // What holds it: as in the memory report.
+  try {
+    if (dead) held = JSON.parse(readMemory());
+  } catch {}
+  postMessage({ type: 'crash', dead, doing, memory, threads, held,
                 stack: dead ? `${measureStack()}; calls nest ${nesting}` : '',
                 text: `${error?.name}: ${error?.message}\n${error?.stack}` });
 }

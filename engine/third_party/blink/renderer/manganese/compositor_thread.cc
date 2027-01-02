@@ -50,10 +50,12 @@ class CompositorMessagePump final : public base::MessagePump {
   // base::MessagePump:
   void Run(Delegate* delegate) override {
     const bool was_running = std::exchange(running_, true);
+    base::TimeTicks last_turn = base::TimeTicks::Now();  // The browser's.
     while (running_) {
       // Before they are drawn, a video's frames have to have come in.
       if (std::exchange(g_yield, false) || AreVideoFramesComing()) {
         manganese_js_wait_for_work(&g_work, 0, 1);
+        last_turn = base::TimeTicks::Now();
       }
       g_work = 0;
       const Delegate::NextWorkInfo next = [delegate] {
@@ -64,6 +66,10 @@ class CompositorMessagePump final : public base::MessagePump {
         break;
       }
       if (next.is_immediate()) {
+        // Touches come from the browser, and so does the word that the GPU is
+        // done. Without either the work may never end.
+        const base::TimeTicks now = base::TimeTicks::Now();
+        g_yield |= now - last_turn > base::Milliseconds(8);
         continue;
       }
       delegate->DoIdleWork();
@@ -75,6 +81,7 @@ class CompositorMessagePump final : public base::MessagePump {
           std::min(next.remaining_delay().InMillisecondsF(), 86400000.0);
       manganese_js_wait_for_work(&g_work, std::max(ms, 0.0),
                                  std::exchange(g_yield, false));
+      last_turn = base::TimeTicks::Now();
     }
     running_ = was_running;
   }
