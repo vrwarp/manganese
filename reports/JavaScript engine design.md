@@ -175,6 +175,13 @@ there.
 
 V8's thresholds for its own compilers are then set again by measurement.
 
+**TurboFan has to be looked at again then.** It is off for as long as what it makes
+runs in the simulator ("V8's compilers are worth less now"). Once compiled code is
+WebAssembly, better code is worth more, above all in loops of numbers. So measure
+with it and without, in Speedometer and in such loops, as part of this stage and not
+after it. The translator already knows its code. What speaks against it stays: it
+compiles on the page's own thread.
+
 ## Alternatives
 
 - **A WebAssembly back end for Turboshaft.** Better code, as it would know types and
@@ -279,6 +286,76 @@ Speedometer and 15 million on sites came to what the simulator did, register by
 register and write by write. Three faults put in on purpose were found. An address
 where a translation left can come by earlier, in a loop or another call, so the
 check goes on until all is equal or the simulator is out of built-in code.
+
+## What is left for stage 2
+
+Measured on 2027-01-02 with stage 1 on, one iteration of Speedometer in Chromium on
+x86. An iteration simulates 1.3 thousand million instructions, where it was 4.0, and
+94% of them are code of V8's compilers:
+
+| | Share | Pieces | ARM code | Instructions between calls and returns |
+| --- | --- | --- | --- | --- |
+| Maglev | 45% | 1570 | 2.7 MB | 15 |
+| TurboFan | 22% | 79 | 0.2 MB | 14 |
+| Sparkplug | 20% | 4808 | 4.7 MB | 7 |
+| Regular expressions | 7% | 290 | 0.4 MB | 11 |
+
+- **This code is mostly calls of built-in functions.** Those had 41 instructions
+  between calls, so here what a call costs decides.
+- **It is spread out.** The busiest 200 pieces have 65% of it, 800 have 87%.
+- **It is rarely patched**, 131 times, but 952 pieces were replaced, moved or
+  dropped. They had 23% of the work.
+- The translator knows all but 1 to 5% of its instructions.
+
+With the iPad's times from `jit-bench.html`, for new code, for code that is warm and
+for calls, a model gives a **score of 3.0, between 2.8 and 3.1**, from 2.7. That is
+less than the table under "What it should gain" says, which took this code for like
+the built-in functions. If it took no time at all, the score would be 4.0. The model
+counts nothing for calls that get cheaper on the side of the built-in functions.
+
+### V8's compilers are worth less now
+
+What they make is simulated, while the interpreter's own functions no longer are.
+Scores on x86, twice each:
+
+| | |
+| --- | --- |
+| As released | 1.69, 1.74 |
+| Without TurboFan | 1.87, 1.78 |
+| Without Sparkplug | 1.76, 1.80 |
+| Without both | 1.78, 1.79 |
+| The interpreter alone | 1.65, 1.69 |
+
+Small loops in `d8`, in ms:
+
+| | Floating point | Integers | Matrices | Objects | Strings | Closures |
+| --- | --- | --- | --- | --- | --- | --- |
+| Before stage 1 | 656 | 1183 | 841 | 856 | 758 | 845 |
+| As released | 607 | 1119 | 613 | 702 | 241 | 227 |
+| Without TurboFan | 594 | 1050 | 627 | 799 | 251 | 230 |
+| The interpreter alone | 1166 | 3504 | 1679 | 788 | 143 | 281 |
+
+Three more runs each gave 1.77 as released and 1.80 without TurboFan: **2% faster**,
+less than the first two had it. V8's mode for Maglev as the last compiler, which has
+it put more functions into one, gave 1.79.
+
+**TurboFan can go**: it costs time to compile and gains nothing, also in loops of
+numbers. Maglev has to stay for those. They are also where stage 2 would gain most,
+far more than in Speedometer: all of their time is in simulated code.
+
+### Other things that were tried
+
+| | Score on x86, four runs each, against without |
+| --- | --- |
+| Binaryen's optimizer on the finished engine (`tools/optimize.sh`) | 1.87 against 1.80 |
+| A comparison and the branch behind it in one step of the simulator | 1.77 against 1.78: dropped |
+
+The optimizer, TurboFan off and locals filled with zeros come to **2% together**, four
+runs each against the engine that was live on 2027-01-02: 1.83 against 1.79. That is
+less than each of them seemed to give alone, and about what the runs differ by.
+
+Outside the simulator and the translated functions no function has more than 1% of
+the time. Style and layout have some 7%, Maglev 5%, garbage collection 4%.
 
 ## Checking
 

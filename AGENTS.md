@@ -207,7 +207,8 @@ GitHub Pages serves `docs/` from `main`, a minute after a push: it is live for
 its users at once.
 
     tools/export_patches.sh /path/to/work/src     # engine/ and patches/; minutes
-    tools/split/split.sh /path/to/work/emsdk /path/to/work/src/out/w/wasm/manganese.wasm
+    tools/optimize.sh /path/to/work/emsdk         # dist/, before the checks; minutes
+    tools/split/split.sh /path/to/work/emsdk dist/manganese.wasm   # and then this
     tools/build_site.sh /path/to/work/emsdk       # docs/ from dist/ and shell/
 
 `split.sh` takes what hardly ever runs out of `dist/`'s engine, as Safari keeps
@@ -216,6 +217,9 @@ calls it (`tools/split/split.cc`). Everything works without, but takes some 600 
 more there. What runs is in `tools/split/used.bin`, by name: new code that is not
 is only slower the first time. `profile.cc` and `used.py` add to it. Take
 `dist/manganese.pieces` away when you go back to an engine as it was built.
+
+Then look at what changed in `docs/`: something that you did not touch means that your
+`dist/` is older than what is live. `tools/build_tls.sh` makes the TLS client anew.
 
 1. Run the checks on exactly what you will publish, and do not edit `shell/`
    while they or `build_site.sh` run.

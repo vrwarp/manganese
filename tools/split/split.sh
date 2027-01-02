@@ -3,8 +3,8 @@
 # Use of this source code is governed by a BSD-style license that can be
 # found in the LICENSE file.
 #
-# split.sh EMSDK ENGINE [DIST]: puts the engine that was built (ENGINE, the .wasm
-# file with its names) into dist/ without what hardly ever runs, which
+# split.sh EMSDK ENGINE [DIST]: puts ENGINE (the .wasm file with its names, which
+# may be the one in dist/) into dist/ without what hardly ever runs, which
 # manganese.pieces has; see split.cc. What runs is in used.bin; see used.py.
 # dist/manganese.map says which function is which, for reports of crashes.
 

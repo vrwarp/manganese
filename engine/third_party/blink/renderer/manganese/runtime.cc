@@ -359,9 +359,11 @@ blink::scheduler::WebThreadScheduler* InitializeRuntime() {
   // One thread: no background work to hand a collection or a compile to.
   // Marking that begins in one task cannot finish in another whose stack
   // cannot be scanned; see Heap::CollectGarbage.
+  // TurboFan compiles for long, on this thread, what then runs in the simulator:
+  // it gains nothing. See "JavaScript engine design.md" for when it might.
   v8::V8::SetFlagsFromString(
       "--single-threaded --no-incremental-marking --no-idle-gc-on-context-"
-      "disposal --no-memory-reducer --stack-size=900");
+      "disposal --no-memory-reducer --stack-size=900 --no-turbofan");
   if (!ScriptFlags().empty()) {
     v8::V8::SetFlagsFromString(ScriptFlags().c_str());
   }
