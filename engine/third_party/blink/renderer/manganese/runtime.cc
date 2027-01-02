@@ -54,6 +54,8 @@
 #include "third_party/blink/renderer/manganese/workers.h"
 #include "third_party/blink/public/platform/web_dedicated_worker_host_factory_client.h"
 #include "third_party/skia/include/core/SkGraphics.h"
+#include "third_party/icu/source/common/unicode/unistr.h"
+#include "third_party/icu/source/i18n/unicode/timezone.h"
 #include "ui/base/l10n/l10n_util.h"
 #include "ui/base/l10n/l10n_util.h"
 #include "ui/base/resource/resource_bundle.h"
@@ -294,6 +296,14 @@ class EnginePlatform final : public blink::Platform {
 };
 
 }  // namespace
+
+void SetTimeZone(std::string_view name) {
+  std::unique_ptr<icu::TimeZone> zone(
+      icu::TimeZone::createTimeZone(icu::UnicodeString::fromUTF8(name)));
+  if (zone && *zone != icu::TimeZone::getUnknown()) {
+    icu::TimeZone::adoptDefault(zone.release());
+  }
+}
 
 void SetUserAgent(std::string_view user_agent) {
   std::string& own = OwnUserAgent();

@@ -625,6 +625,11 @@ EMSCRIPTEN_KEEPALIVE void manganese_set_user_agent(const char* user_agent) {
   manganese::SetUserAgent(user_agent);
 }
 
+// The user's, such as Europe/Berlin. Before the start.
+EMSCRIPTEN_KEEPALIVE void manganese_set_time_zone(const char* name) {
+  manganese::SetTimeZone(name);
+}
+
 EMSCRIPTEN_KEEPALIVE void manganese_start(int width,
                                           int height,
                                           float scale,

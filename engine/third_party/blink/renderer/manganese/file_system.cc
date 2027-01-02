@@ -22,6 +22,11 @@
 #include <utility>
 #include <vector>
 
+#include "mojo/public/cpp/base/big_buffer.h"
+#include "mojo/public/cpp/bindings/receiver.h"
+#include "third_party/blink/public/mojom/file_system_access/file_system_access_access_handle_host.mojom-blink.h"
+#include "third_party/blink/public/mojom/file_system_access/file_system_access_file_delegate_host.mojom-blink.h"
+#include <set>
 #include "base/compiler_specific.h"
 #include "base/files/file.h"
 #include "base/files/file_path.h"
@@ -29,6 +34,7 @@
 #include "base/json/json_reader.h"
 #include "base/json/json_writer.h"
 #include "base/memory/free_deleter.h"
+#include "base/functional/callback_helpers.h"
 #include "base/memory/ref_counted.h"
 #include "base/no_destructor.h"
 #include "base/time/time.h"
@@ -384,6 +390,176 @@ class Writer final : public mojom::FileSystemAccessFileWriter,
   std::unique_ptr<mojo::DataPipeDrainer> drainer_;
 };
 
+// A file that workers have open for direct access, with all that it holds. The
+// host gets that when it is closed, and now and then before.
+class OpenFile final : public base::RefCounted<OpenFile> {
+ public:
+  using Mode = mojom::FileSystemAccessAccessHandleLockMode;
+
+  // Null while it is open in a way that does not go with `mode`. `bytes` are for
+  // when nobody has it yet.
+  static scoped_refptr<OpenFile> Get(const Node& node,
+                                     Mode mode,
+                                     std::vector<uint8_t> bytes) {
+    if (OpenFile* open = Find(node)) {
+      return mode == open->mode_ && mode != Mode::kReadwrite
+                 ? scoped_refptr<OpenFile>(open)
+                 : nullptr;
+    }
+    return base::WrapRefCounted(new OpenFile(node, mode, std::move(bytes)));
+  }
+  static OpenFile* Find(const Node& node) {
+    for (OpenFile* open : All()) {
+      if (open->node_ == node) {
+        return open;
+      }
+    }
+    return nullptr;
+  }
+
+  const std::vector<uint8_t>& bytes() const { return bytes_; }
+  std::vector<uint8_t>& Change() {
+    if (!changed_) {
+      changed_ = true;
+      Runner()->PostDelayedTask(
+          FROM_HERE,
+          base::BindOnce(&OpenFile::Save, base::WrapRefCounted(this),
+                         base::DoNothing()),
+          base::Seconds(1));
+    }
+    return bytes_;
+  }
+  void Save(base::OnceClosure done) {
+    if (!changed_) {
+      std::move(done).Run();
+      return;
+    }
+    changed_ = false;
+    // It stays open until that is done.
+    Call(node_.scope, "write", node_.path, base::DictValue(), bytes_,
+         base::BindOnce([](scoped_refptr<OpenFile>, base::OnceClosure done,
+                           Reply) { std::move(done).Run(); },
+                        base::WrapRefCounted(this), std::move(done)));
+  }
+
+ private:
+  friend class base::RefCounted<OpenFile>;
+  OpenFile(const Node& node, Mode mode, std::vector<uint8_t> bytes)
+      : node_(node), mode_(mode), bytes_(std::move(bytes)) {
+    All().insert(this);
+  }
+  ~OpenFile() { All().erase(this); }
+
+  static std::set<OpenFile*>& All() {
+    static base::NoDestructor<std::set<OpenFile*>> all;
+    return *all;
+  }
+
+  const Node node_;
+  const Mode mode_;
+  std::vector<uint8_t> bytes_;
+  bool changed_ = false;
+};
+
+// One FileSystemSyncAccessHandle. Its worker waits for each answer.
+class AccessHandle final : public mojom::FileSystemAccessFileDelegateHost,
+                           public mojom::FileSystemAccessAccessHandleHost,
+                           public mojo::DataPipeDrainer::Client {
+ public:
+  static void Open(scoped_refptr<OpenFile> file,
+                   mojo::PendingReceiver<mojom::FileSystemAccessFileDelegateHost>
+                       access,
+                   mojo::PendingReceiver<mojom::FileSystemAccessAccessHandleHost>
+                       hold) {
+    auto* handle = new AccessHandle(std::move(file));
+    handle->access_.Bind(std::move(access), Runner());
+    handle->hold_.Bind(std::move(hold), Runner());
+    // The worker has closed it, or is gone.
+    handle->hold_.set_disconnect_handler(base::BindOnce(
+        &AccessHandle::End, base::Unretained(handle), base::DoNothing()));
+  }
+
+  // mojom::FileSystemAccessFileDelegateHost:
+  void Read(int64_t offset, int32_t length, ReadCallback callback) override {
+    const base::span<const uint8_t> bytes(file_->bytes());
+    const size_t from =
+        std::min(static_cast<size_t>(std::max<int64_t>(offset, 0)),
+                 bytes.size());
+    const size_t count = std::min(
+        static_cast<size_t>(std::max(length, 0)), bytes.size() - from);
+    std::move(callback).Run(mojo_base::BigBuffer(bytes.subspan(from, count)),
+                            base::File::FILE_OK, static_cast<int32_t>(count));
+  }
+  void Write(int64_t offset,
+             mojo::ScopedDataPipeConsumerHandle data,
+             WriteCallback callback) override {
+    offset_ = offset;
+    write_ = std::move(callback);
+    chunk_.clear();
+    drainer_ = std::make_unique<mojo::DataPipeDrainer>(this, std::move(data));
+  }
+  void GetLength(GetLengthCallback callback) override {
+    std::move(callback).Run(base::File::FILE_OK,
+                            static_cast<int64_t>(file_->bytes().size()));
+  }
+  void SetLength(int64_t length, SetLengthCallback callback) override {
+    if (length < 0 || static_cast<uint64_t>(length) > kMaxFileSize) {
+      std::move(callback).Run(base::File::FILE_ERROR_NO_SPACE);
+      return;
+    }
+    file_->Change().resize(static_cast<size_t>(length));
+    std::move(callback).Run(base::File::FILE_OK);
+  }
+
+  // mojom::FileSystemAccessAccessHandleHost:
+  void Close(CloseCallback callback) override { End(std::move(callback)); }
+
+  // mojo::DataPipeDrainer::Client:
+  void OnDataAvailable(base::span<const uint8_t> data) override {
+    chunk_.insert(chunk_.end(), data.begin(), data.end());
+  }
+  void OnDataComplete() override {
+    const size_t count = chunk_.size();
+    if (offset_ < 0 || static_cast<uint64_t>(offset_) + count > kMaxFileSize) {
+      std::move(write_).Run(base::File::FILE_ERROR_NO_SPACE, 0);
+      return;
+    }
+    const size_t from = static_cast<size_t>(offset_);
+    std::vector<uint8_t>& bytes = file_->Change();
+    if (from + count > bytes.size()) {
+      bytes.resize(from + count);
+    }
+    std::ranges::copy(chunk_, bytes.begin() + from);
+    std::move(write_).Run(base::File::FILE_OK, static_cast<int32_t>(count));
+  }
+
+ private:
+  explicit AccessHandle(scoped_refptr<OpenFile> file)
+      : file_(std::move(file)) {}
+
+  void End(base::OnceClosure done) {
+    access_.reset();
+    hold_.set_disconnect_handler(base::DoNothing());
+    OpenFile* file = file_.get();
+    file->Save(base::BindOnce(
+        [](AccessHandle* handle, base::OnceClosure done) {
+          // First, so that the next to ask finds it free.
+          handle->file_ = nullptr;
+          std::move(done).Run();
+          Runner()->DeleteSoon(FROM_HERE, handle);
+        },
+        base::Unretained(this), std::move(done)));
+  }
+
+  scoped_refptr<OpenFile> file_;
+  mojo::Receiver<mojom::FileSystemAccessFileDelegateHost> access_{this};
+  mojo::Receiver<mojom::FileSystemAccessAccessHandleHost> hold_{this};
+  int64_t offset_ = 0;
+  std::vector<uint8_t> chunk_;
+  WriteCallback write_;
+  std::unique_ptr<mojo::DataPipeDrainer> drainer_;
+};
+
 using ErrorCallback =
     base::OnceCallback<void(mojom::FileSystemAccessErrorPtr)>;
 
@@ -470,6 +646,10 @@ class FileHandle final : public mojom::FileSystemAccessFileHandle {
                                     : std::vector<uint8_t>());
       return;
     }
+    if (OpenFile::Find(node_)) {
+      std::move(callback).Run(Error(Status::kLocked), {});
+      return;
+    }
     // The file must be there, even when what it holds is not wanted.
     Call(node_.scope, keep_existing_data ? "read" : "file", node_.path,
          base::DictValue(), {},
@@ -505,10 +685,41 @@ class FileHandle final : public mojom::FileSystemAccessFileHandle {
     manganese::Remove(node_, false, std::move(callback));
   }
 
-  // Only workers have these, and there are none here.
+  // For workers.
   void OpenAccessHandle(mojom::FileSystemAccessAccessHandleLockMode mode,
                         OpenAccessHandleCallback callback) override {
-    std::move(callback).Run(Error(Status::kFailed), nullptr, {});
+    if (node_.memory) {
+      std::move(callback).Run(Error(Status::kFailed), nullptr, {});
+      return;
+    }
+    Call(node_.scope, "read", node_.path, base::DictValue(), {},
+         base::BindOnce(
+             [](Node node, mojom::FileSystemAccessAccessHandleLockMode mode,
+                OpenAccessHandleCallback callback, Reply reply) {
+               if (reply.status != Status::kOk) {
+                 std::move(callback).Run(Error(reply.status), nullptr, {});
+                 return;
+               }
+               scoped_refptr<OpenFile> file =
+                   OpenFile::Get(node, mode, std::move(reply.data));
+               if (!file) {
+                 std::move(callback).Run(Error(Status::kLocked), nullptr, {});
+                 return;
+               }
+               mojo::PendingRemote<mojom::FileSystemAccessFileDelegateHost>
+                   access;
+               mojo::PendingRemote<mojom::FileSystemAccessAccessHandleHost>
+                   hold;
+               AccessHandle::Open(std::move(file),
+                                  access.InitWithNewPipeAndPassReceiver(),
+                                  hold.InitWithNewPipeAndPassReceiver());
+               std::move(callback).Run(
+                   Ok(),
+                   mojom::FileSystemAccessAccessHandleFile::
+                       NewIncognitoFileDelegate(std::move(access)),
+                   std::move(hold));
+             },
+             node_, mode, std::move(callback)));
   }
 
   void IsSameEntry(

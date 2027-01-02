@@ -16,6 +16,9 @@ namespace manganese {
 // shutdown, because an instance's memory is only returned with the instance.
 blink::scheduler::WebThreadScheduler* InitializeRuntime();
 
+// What Date and Intl go by. Before V8 starts.
+void SetTimeZone(std::string_view name);
+
 // What sites are told this browser is, in place of Chrome's. Call before pages
 // are loaded, as they keep it. Of it only printable ASCII is used: it becomes a
 // header.
