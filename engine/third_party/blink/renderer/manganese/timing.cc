@@ -83,7 +83,7 @@ base::DictValue Describe(const std::array<double, kWorks>& parts) {
 
 extern "C" {
 
-bool manganese_timing_on = false;
+constinit thread_local bool manganese_timing_on = false;
 
 EMSCRIPTEN_KEEPALIVE int manganese_timing_switch(int work) {
   manganese::Timing& timing = manganese::Get();

@@ -278,15 +278,17 @@ class FrameSink final : public cc::LayerTreeFrameSink,
     return *sinks;
   }
 
-  void BeginFrame() {
+  // Returns whether one was wanted.
+  bool BeginFrame() {
     if (!needs_begin_frames_) {
-      return;
+      return false;
     }
     const base::TimeTicks now = base::TimeTicks::Now();
     const base::TimeDelta interval = viz::BeginFrameArgs::DefaultInterval();
     begin_frames_.OnBeginFrame(viz::BeginFrameArgs::Create(
         BEGINFRAME_FROM_HERE, begin_frames_.source_id(), ++sequence_, now,
         now + interval, interval, viz::BeginFrameArgs::NORMAL));
+    return true;
   }
   bool TakeDrawn() { return std::exchange(drawn_, false); }
 
@@ -390,14 +392,16 @@ cc::LayerTreeSettings CompositorSettings(const gfx::Size& size, float scale) {
   return settings;
 }
 
-void BeginCompositorFrame() {
+bool BeginCompositorFrame() {
+  bool begun = false;
   // A copy: what runs may close a tab.
   const std::set<FrameSink*> sinks = FrameSink::All();
   for (FrameSink* sink : sinks) {
     if (FrameSink::All().contains(sink)) {
-      sink->BeginFrame();
+      begun |= sink->BeginFrame();
     }
   }
+  return begun;
 }
 
 bool TakeCompositorFrameDrawn() {

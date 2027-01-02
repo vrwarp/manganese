@@ -668,6 +668,24 @@ const checks = {
     equal([focused.includes('SELECT'), focused.at(-1)], [false, 'H1'], 'focus');
     return app;
   },
+  // The button out of full screen fades, and comes back when it is looked for.
+  async fullscreen(name) {
+    const app = await App.open(name, { '/': `<body style="margin:0">
+      <button id=b ${BUTTON}>full</button>${READY}<script>
+      b.onclick = () => document.documentElement.requestFullscreen();
+      document.onfullscreenchange = () =>
+          console.log('T full ' + !!document.fullscreenElement);</script>` });
+    await app.click(50, 30);
+    await app.hears('full true');
+    const button = app.button('Leave full screen');
+    const opacity = () => button.evaluate((one) => Number(getComputedStyle(one).opacity));
+    await app.until('faded', async () => await opacity() < .2);
+    await app.page.mouse.move(400, 300);
+    await app.until('the button', async () => await opacity() === 1, 1500);
+    await button.click();
+    await app.hears('full false');
+    return app;
+  },
   async cursor(name) {
     const dot = '<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20">' +
         '<rect width="20" height="20" fill="red"/></svg>';

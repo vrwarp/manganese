@@ -12469,18 +12469,21 @@ index 6381980..d6cafe8 100644
  
    // Dispatch based on compile-time information.
 diff --git a/v8/include/cppgc/internal/atomic-entry-flag.h b/v8/include/cppgc/internal/atomic-entry-flag.h
-index 5a7d3b8..bc5de9f 100644
+index 5a7d3b8..2b8749c 100644
 --- a/v8/include/cppgc/internal/atomic-entry-flag.h
 +++ b/v8/include/cppgc/internal/atomic-entry-flag.h
-@@ -28,6 +28,15 @@ namespace internal {
+@@ -28,6 +28,18 @@ namespace internal {
  // number of exits as entries.
  class AtomicEntryFlag final {
   public:
 +#if defined(__EMSCRIPTEN__)
-+  // Asked with each write barrier, and only by the one thread with such a heap.
-+  void Enter() { ++entries_; }
-+  void Exit() { --entries_; }
-+  bool MightBeEntered() const { return entries_ != 0; }
++  // Asked with each write barrier, so not by an atomic instruction. A thread is
++  // only sure to see its own heap's entry, which is all that it has to.
++  void Enter() { __atomic_fetch_add(&entries_, 1, __ATOMIC_RELAXED); }
++  void Exit() { __atomic_fetch_sub(&entries_, 1, __ATOMIC_RELAXED); }
++  bool MightBeEntered() const {
++    return *const_cast<const volatile int*>(&entries_) != 0;
++  }
 +
 + private:
 +  int entries_ = 0;
@@ -12488,7 +12491,7 @@ index 5a7d3b8..bc5de9f 100644
    void Enter() { entries_.fetch_add(1, std::memory_order_relaxed); }
    void Exit() { entries_.fetch_sub(1, std::memory_order_relaxed); }
  
-@@ -40,6 +49,7 @@ class AtomicEntryFlag final {
+@@ -40,6 +52,7 @@ class AtomicEntryFlag final {
  
   private:
    std::atomic_int entries_{0};
@@ -12542,10 +12545,10 @@ index c028bcd..ce7b641 100644
    V8_INLINE bool IsCleared() const { return raw_.IsCleared(); }
 diff --git b/v8/include/manganese-heap.h b/v8/include/manganese-heap.h
 new file mode 100644
-index 0000000..19f7f2d
+index 0000000..e187d4a
 --- /dev/null
 +++ b/v8/include/manganese-heap.h
-@@ -0,0 +1,58 @@
+@@ -0,0 +1,59 @@
 +// Copyright 2027 The Manganese Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -12571,7 +12574,8 @@ index 0000000..19f7f2d
 +#include <stdint.h>
 +
 +// The heap has grown enough to be worth it.
-+extern bool manganese_collect_wanted;
++// Here and below: each thread with a heap has its own.
++extern constinit thread_local bool manganese_collect_wanted;
 +// Called by a script's call into the embedder, if so.
 +void manganese_collect_from_call();
 +
@@ -12588,16 +12592,16 @@ index 0000000..19f7f2d
 +  ScriptEntry& operator=(const ScriptEntry&) = delete;
 +  ~ScriptEntry() { innermost = outer_; }
 +
-+  static inline uint64_t count = 0;
-+  static inline uint64_t innermost = 0;  // Zero if none runs.
-+  static inline uint64_t outermost = 0;
++  static inline constinit thread_local uint64_t count = 0;
++  static inline constinit thread_local uint64_t innermost = 0;  // Zero if none runs.
++  static inline constinit thread_local uint64_t outermost = 0;
 +
 + private:
 +  const uint64_t outer_;
 +};
 +
 +// Whether the collection that runs takes remembered objects for roots.
-+inline bool keep_remembered_objects = false;
++inline constinit thread_local bool keep_remembered_objects = false;
 +
 +}  // namespace manganese
 +
@@ -12606,10 +12610,10 @@ index 0000000..19f7f2d
 +#endif  // INCLUDE_MANGANESE_HEAP_H_
 diff --git b/v8/include/manganese-stack.h b/v8/include/manganese-stack.h
 new file mode 100644
-index 0000000..80eda3e
+index 0000000..0521ddf
 --- /dev/null
 +++ b/v8/include/manganese-stack.h
-@@ -0,0 +1,97 @@
+@@ -0,0 +1,99 @@
 +// Copyright 2027 The Manganese Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -12618,7 +12622,7 @@ index 0000000..80eda3e
 +// tree overflow it. Each of them counts here about how many calls one of its
 +// levels takes, and where they become too many, goes on from an empty stack: the
 +// calls below are suspended (WebAssembly's JavaScript Promise Integration) until
-+// those above have returned. Shared by V8 and Blink. For one thread.
++// those above have returned. Shared by V8 and Blink.
 +
 +#ifndef INCLUDE_MANGANESE_STACK_H_
 +#define INCLUDE_MANGANESE_STACK_H_
@@ -12630,8 +12634,10 @@ index 0000000..80eda3e
 +
 +extern "C" {
 +// Calls since the stack was empty, roughly, and how many may be.
-+extern int manganese_stack_level;
-+extern int manganese_stack_limit;
++// Each thread's own. Only the main one can go on from an empty stack: the others
++// are not called in a way that could be suspended, and so have no limit here.
++extern constinit thread_local int manganese_stack_level;
++extern constinit thread_local int manganese_stack_limit;
 +// Calls `run` on an empty stack, and returns after it.
 +void manganese_on_fresh_stack(void (*run)(void*), void* data);
 +}
@@ -12709,17 +12715,17 @@ index 0000000..80eda3e
 +#endif  // INCLUDE_MANGANESE_STACK_H_
 diff --git b/v8/include/manganese-timing.h b/v8/include/manganese-timing.h
 new file mode 100644
-index 0000000..157a6ac
+index 0000000..3e16165
 --- /dev/null
 +++ b/v8/include/manganese-timing.h
-@@ -0,0 +1,71 @@
+@@ -0,0 +1,72 @@
 +// Copyright 2027 The Manganese Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
 +
 +// For the timing report: how long the engine spends on each kind of work. Each
 +// moment counts for the innermost part under way. Off, a part costs one test.
-+// Shared by V8 and Blink. For one thread.
++// Shared by V8 and Blink.
 +
 +#ifndef INCLUDE_MANGANESE_TIMING_H_
 +#define INCLUDE_MANGANESE_TIMING_H_
@@ -12747,7 +12753,8 @@ index 0000000..157a6ac
 +}  // namespace manganese
 +
 +extern "C" {
-+extern bool manganese_timing_on;
++// Of the main thread only, as the clock that it starts is.
++extern constinit thread_local bool manganese_timing_on;
 +// Goes over to `work`, and returns what was under way.
 +int manganese_timing_switch(int work);
 +// A page's performance.mark(), by which benchmarks say where their steps are.
@@ -12859,167 +12866,224 @@ index 21ed80e..40ceb96 100644
      VisitNoStackOverflowCheck(node);                        \
    }                                                         \
                                                              \
+diff --git a/v8/src/base/atomic-utils.h b/v8/src/base/atomic-utils.h
+index 3605230..24b83c0 100644
+--- a/v8/src/base/atomic-utils.h
++++ b/v8/src/base/atomic-utils.h
+@@ -61,6 +61,67 @@ class AtomicValue {
+   base::AtomicWord value_;
+ };
+ 
++// The atomics that AsAtomicImpl uses, which is for what is in an isolate's heap.
++namespace in_heap {
++#if defined(__EMSCRIPTEN__)
++// A heap has one thread here (--single-threaded, and no isolate shares one), also
++// where there are several isolates, as for web workers. So these need not be
++// atomic; that they were cost the garbage collector a fifth of its speed.
++#define MANGANESE_LOAD(Name) \
++  template <typename T>      \
++  inline T Name(const T* ptr) { return *ptr; }
++MANGANESE_LOAD(Relaxed_Load)
++MANGANESE_LOAD(Acquire_Load)
++MANGANESE_LOAD(SeqCst_Load)
++#undef MANGANESE_LOAD
++#define MANGANESE_STORE(Name) \
++  template <typename T>       \
++  inline void Name(T* ptr, std::type_identity_t<T> value) { *ptr = value; }
++MANGANESE_STORE(Relaxed_Store)
++MANGANESE_STORE(Release_Store)
++MANGANESE_STORE(SeqCst_Store)
++#undef MANGANESE_STORE
++#define MANGANESE_SWAP(Name)                                                  \
++  template <typename T>                                                       \
++  inline T Name(T* ptr, std::type_identity_t<T> old_value,                    \
++                std::type_identity_t<T> new_value) {                          \
++    const T current = *ptr;                                                   \
++    if (current == old_value) *ptr = new_value;                               \
++    return current;                                                           \
++  }
++MANGANESE_SWAP(Relaxed_CompareAndSwap)
++MANGANESE_SWAP(Release_CompareAndSwap)
++MANGANESE_SWAP(AcquireRelease_CompareAndSwap)
++MANGANESE_SWAP(SeqCst_CompareAndSwap)
++#undef MANGANESE_SWAP
++template <typename T>
++inline T SeqCst_AtomicExchange(T* ptr, std::type_identity_t<T> new_value) {
++  const T current = *ptr;
++  *ptr = new_value;
++  return current;
++}
++template <typename T>
++inline T Relaxed_FetchOr(T* ptr, std::type_identity_t<T> bits) {
++  const T current = *ptr;
++  *ptr = static_cast<T>(current | bits);
++  return current;
++}
++#else
++using base::Acquire_Load;
++using base::AcquireRelease_CompareAndSwap;
++using base::Relaxed_CompareAndSwap;
++using base::Relaxed_FetchOr;
++using base::Relaxed_Load;
++using base::Relaxed_Store;
++using base::Release_CompareAndSwap;
++using base::Release_Store;
++using base::SeqCst_AtomicExchange;
++using base::SeqCst_CompareAndSwap;
++using base::SeqCst_Load;
++using base::SeqCst_Store;
++#endif
++}  // namespace in_heap
++
+ // Provides atomic operations for a values stored at some address.
+ template <typename TAtomicStorageType>
+ class AsAtomicImpl {
+@@ -71,48 +132,48 @@ class AsAtomicImpl {
+   static T SeqCst_Load(T* addr) {
+     static_assert(sizeof(T) <= sizeof(AtomicStorageType));
+     return cast_helper<T>::to_return_type(
+-        base::SeqCst_Load(to_storage_addr(addr)));
++        base::in_heap::SeqCst_Load(to_storage_addr(addr)));
+   }
+ 
+   template <typename T>
+   static T Acquire_Load(T* addr) {
+     static_assert(sizeof(T) <= sizeof(AtomicStorageType));
+     return cast_helper<T>::to_return_type(
+-        base::Acquire_Load(to_storage_addr(addr)));
++        base::in_heap::Acquire_Load(to_storage_addr(addr)));
+   }
+ 
+   template <typename T>
+   static T Relaxed_Load(T* addr) {
+     static_assert(sizeof(T) <= sizeof(AtomicStorageType));
+     return cast_helper<T>::to_return_type(
+-        base::Relaxed_Load(to_storage_addr(addr)));
++        base::in_heap::Relaxed_Load(to_storage_addr(addr)));
+   }
+ 
+   template <typename T>
+   static void SeqCst_Store(T* addr, std::remove_reference_t<T> new_value) {
+     static_assert(sizeof(T) <= sizeof(AtomicStorageType));
+-    base::SeqCst_Store(to_storage_addr(addr),
++    base::in_heap::SeqCst_Store(to_storage_addr(addr),
+                        cast_helper<T>::to_storage_type(new_value));
+   }
+ 
+   template <typename T>
+   static void Release_Store(T* addr, std::remove_reference_t<T> new_value) {
+     static_assert(sizeof(T) <= sizeof(AtomicStorageType));
+-    base::Release_Store(to_storage_addr(addr),
++    base::in_heap::Release_Store(to_storage_addr(addr),
+                         cast_helper<T>::to_storage_type(new_value));
+   }
+ 
+   template <typename T>
+   static void Relaxed_Store(T* addr, std::remove_reference_t<T> new_value) {
+     static_assert(sizeof(T) <= sizeof(AtomicStorageType));
+-    base::Relaxed_Store(to_storage_addr(addr),
++    base::in_heap::Relaxed_Store(to_storage_addr(addr),
+                         cast_helper<T>::to_storage_type(new_value));
+   }
+ 
+   template <typename T>
+   static T SeqCst_Swap(T* addr, std::remove_reference_t<T> new_value) {
+     static_assert(sizeof(T) <= sizeof(AtomicStorageType));
+-    return base::SeqCst_AtomicExchange(
++    return base::in_heap::SeqCst_AtomicExchange(
+         to_storage_addr(addr), cast_helper<T>::to_storage_type(new_value));
+   }
+ 
+@@ -120,7 +181,7 @@ class AsAtomicImpl {
+   static T Release_CompareAndSwap(T* addr, std::remove_reference_t<T> old_value,
+                                   std::remove_reference_t<T> new_value) {
+     static_assert(sizeof(T) <= sizeof(AtomicStorageType));
+-    return cast_helper<T>::to_return_type(base::Release_CompareAndSwap(
++    return cast_helper<T>::to_return_type(base::in_heap::Release_CompareAndSwap(
+         to_storage_addr(addr), cast_helper<T>::to_storage_type(old_value),
+         cast_helper<T>::to_storage_type(new_value)));
+   }
+@@ -129,7 +190,7 @@ class AsAtomicImpl {
+   static T Relaxed_CompareAndSwap(T* addr, std::remove_reference_t<T> old_value,
+                                   std::remove_reference_t<T> new_value) {
+     static_assert(sizeof(T) <= sizeof(AtomicStorageType));
+-    return cast_helper<T>::to_return_type(base::Relaxed_CompareAndSwap(
++    return cast_helper<T>::to_return_type(base::in_heap::Relaxed_CompareAndSwap(
+         to_storage_addr(addr), cast_helper<T>::to_storage_type(old_value),
+         cast_helper<T>::to_storage_type(new_value)));
+   }
+@@ -137,7 +198,7 @@ class AsAtomicImpl {
+   template <typename T>
+   static T Relaxed_FetchOr(T* addr, std::remove_reference_t<T> bits) {
+     static_assert(sizeof(T) <= sizeof(AtomicStorageType));
+-    return cast_helper<T>::to_return_type(base::Relaxed_FetchOr(
++    return cast_helper<T>::to_return_type(base::in_heap::Relaxed_FetchOr(
+         to_storage_addr(addr), cast_helper<T>::to_storage_type(bits)));
+   }
+ 
+@@ -146,7 +207,7 @@ class AsAtomicImpl {
+                                          std::remove_reference_t<T> old_value,
+                                          std::remove_reference_t<T> new_value) {
+     static_assert(sizeof(T) <= sizeof(AtomicStorageType));
+-    return cast_helper<T>::to_return_type(base::AcquireRelease_CompareAndSwap(
++    return cast_helper<T>::to_return_type(base::in_heap::AcquireRelease_CompareAndSwap(
+         to_storage_addr(addr), cast_helper<T>::to_storage_type(old_value),
+         cast_helper<T>::to_storage_type(new_value)));
+   }
+@@ -155,7 +216,7 @@ class AsAtomicImpl {
+   static T SeqCst_CompareAndSwap(T* addr, std::remove_reference_t<T> old_value,
+                                  std::remove_reference_t<T> new_value) {
+     static_assert(sizeof(T) <= sizeof(AtomicStorageType));
+-    return cast_helper<T>::to_return_type(base::SeqCst_CompareAndSwap(
++    return cast_helper<T>::to_return_type(base::in_heap::SeqCst_CompareAndSwap(
+         to_storage_addr(addr), cast_helper<T>::to_storage_type(old_value),
+         cast_helper<T>::to_storage_type(new_value)));
+   }
 diff --git a/v8/src/base/atomicops.h b/v8/src/base/atomicops.h
-index da2580e..1623fd1 100644
+index da2580e..a63671b 100644
 --- a/v8/src/base/atomicops.h
 +++ b/v8/src/base/atomicops.h
-@@ -8,6 +8,7 @@
- #include <stdint.h>
- 
- #include <atomic>
-+#include <utility>
- 
- #include "src/base/base-export.h"
- #include "src/base/macros.h"
-@@ -53,6 +54,41 @@ using AtomicWord = Atomic32;
+@@ -53,6 +53,15 @@ using AtomicWord = Atomic32;
  #endif
  static_assert(sizeof(void*) == sizeof(AtomicWord));
  
 +#if defined(__EMSCRIPTEN__)
-+// V8 runs on one thread here (--single-threaded), whatever other threads the
-+// program has. WebAssembly has only sequentially consistent atomics, which cost
-+// the garbage collector a fifth of its speed.
++// WebAssembly has only sequentially consistent atomics, which are slow. But no
++// access of at most four bytes is ever torn, so an ordinary one that the compiler
++// has to make is as good as a relaxed one. See also in_heap in
++// atomic-utils.h.
 +template <typename T>
-+class AtomicRef {
-+ public:
-+  explicit AtomicRef(T& value) : value_(value) {}
-+  T load(std::memory_order) const { return value_; }
-+  void store(T value, std::memory_order) { value_ = value; }
-+  T exchange(T value, std::memory_order) { return std::exchange(value_, value); }
-+  T fetch_or(T bits, std::memory_order) {
-+    return std::exchange(value_, static_cast<T>(value_ | bits));
-+  }
-+  T fetch_add(T increment, std::memory_order) {
-+    return std::exchange(value_, static_cast<T>(value_ + increment));
-+  }
-+  bool compare_exchange_strong(T& expected, T desired, std::memory_order,
-+                               std::memory_order = {}) {
-+    if (value_ == expected) {
-+      value_ = desired;
-+      return true;
-+    }
-+    expected = value_;
-+    return false;
-+  }
-+
-+ private:
-+  T& value_;
-+};
-+#else
-+template <typename T>
-+using AtomicRef = std::atomic_ref<T>;
++inline constexpr bool kOrdinaryIsRelaxed = sizeof(T) <= 4;
 +#endif
 +
  inline void SeqCst_MemoryFence() {
    std::atomic_thread_fence(std::memory_order_seq_cst);
  }
-@@ -78,7 +114,7 @@ template <AtomicTypeForTrivialOperations T>
- inline std::type_identity_t<T> Relaxed_CompareAndSwap(
-     T* ptr, std::type_identity_t<T> old_value,
-     std::type_identity_t<T> new_value) {
--  std::atomic_ref<T>(*ptr).compare_exchange_strong(old_value, new_value,
-+  AtomicRef<T>(*ptr).compare_exchange_strong(old_value, new_value,
-                                                    std::memory_order_relaxed);
-   return old_value;
- }
-@@ -87,7 +123,7 @@ template <AtomicTypeForTrivialOperations T>
- inline std::type_identity_t<T> AcquireRelease_CompareAndSwap(
-     T* ptr, std::type_identity_t<T> old_value,
-     std::type_identity_t<T> new_value) {
--  std::atomic_ref<T>(*ptr).compare_exchange_strong(old_value, new_value,
-+  AtomicRef<T>(*ptr).compare_exchange_strong(old_value, new_value,
-                                                    std::memory_order_acq_rel,
-                                                    std::memory_order_acquire);
-   return old_value;
-@@ -97,7 +133,7 @@ template <AtomicTypeForTrivialOperations T>
- inline std::type_identity_t<T> Release_CompareAndSwap(
-     T* ptr, std::type_identity_t<T> old_value,
-     std::type_identity_t<T> new_value) {
--  std::atomic_ref<T>(*ptr).compare_exchange_strong(old_value, new_value,
-+  AtomicRef<T>(*ptr).compare_exchange_strong(old_value, new_value,
-                                                    std::memory_order_release,
-                                                    std::memory_order_relaxed);
-   return old_value;
-@@ -107,7 +143,7 @@ template <AtomicTypeForTrivialOperations T>
- inline std::type_identity_t<T> SeqCst_CompareAndSwap(
-     T* ptr, std::type_identity_t<T> old_value,
-     std::type_identity_t<T> new_value) {
--  std::atomic_ref<T>(*ptr).compare_exchange_strong(old_value, new_value,
-+  AtomicRef<T>(*ptr).compare_exchange_strong(old_value, new_value,
-                                                    std::memory_order_seq_cst,
-                                                    std::memory_order_seq_cst);
-   return old_value;
-@@ -116,60 +152,60 @@ inline std::type_identity_t<T> SeqCst_CompareAndSwap(
- template <AtomicTypeForTrivialOperations T>
- inline std::type_identity_t<T> Relaxed_AtomicExchange(
-     T* ptr, std::type_identity_t<T> new_value) {
--  return std::atomic_ref<T>(*ptr).exchange(new_value,
-+  return AtomicRef<T>(*ptr).exchange(new_value,
-                                            std::memory_order_relaxed);
- }
- 
- template <AtomicTypeForTrivialOperations T>
- inline std::type_identity_t<T> SeqCst_AtomicExchange(
-     T* ptr, std::type_identity_t<T> new_value) {
--  return std::atomic_ref<T>(*ptr).exchange(new_value,
-+  return AtomicRef<T>(*ptr).exchange(new_value,
-                                            std::memory_order_seq_cst);
- }
- 
- template <AtomicTypeForTrivialOperations T>
- inline std::type_identity_t<T> Relaxed_FetchOr(T* ptr,
-                                                std::type_identity_t<T> bits) {
--  return std::atomic_ref<T>(*ptr).fetch_or(bits, std::memory_order_relaxed);
-+  return AtomicRef<T>(*ptr).fetch_or(bits, std::memory_order_relaxed);
- }
- 
- template <AtomicTypeForTrivialOperations T>
- inline std::type_identity_t<T> Relaxed_AtomicIncrement(
-     T* ptr, std::type_identity_t<T> increment) {
--  return increment + std::atomic_ref<T>(*ptr).fetch_add(
-+  return increment + AtomicRef<T>(*ptr).fetch_add(
-                          increment, std::memory_order_relaxed);
- }
+@@ -142,6 +151,12 @@ inline std::type_identity_t<T> Relaxed_AtomicIncrement(
  
  template <AtomicTypeForTrivialOperations T>
  inline void Relaxed_Store(T* ptr, std::type_identity_t<T> value) {
--  std::atomic_ref<T>(*ptr).store(value, std::memory_order_relaxed);
-+  AtomicRef<T>(*ptr).store(value, std::memory_order_relaxed);
++#if defined(__EMSCRIPTEN__)
++  if constexpr (kOrdinaryIsRelaxed<T>) {
++    *const_cast<volatile T*>(ptr) = value;
++    return;
++  }
++#endif
+   std::atomic_ref<T>(*ptr).store(value, std::memory_order_relaxed);
  }
  
- template <AtomicTypeForTrivialOperations T>
- inline void Release_Store(T* ptr, std::type_identity_t<T> value) {
--  std::atomic_ref<T>(*ptr).store(value, std::memory_order_release);
-+  AtomicRef<T>(*ptr).store(value, std::memory_order_release);
- }
- 
- template <AtomicTypeForTrivialOperations T>
- inline void SeqCst_Store(T* ptr, std::type_identity_t<T> value) {
--  std::atomic_ref<T>(*ptr).store(value, std::memory_order_seq_cst);
-+  AtomicRef<T>(*ptr).store(value, std::memory_order_seq_cst);
- }
+@@ -157,6 +172,11 @@ inline void SeqCst_Store(T* ptr, std::type_identity_t<T> value) {
  
  template <AtomicTypeForTrivialOperations T>
  inline T Relaxed_Load(const T* ptr) {
--  return std::atomic_ref<T>(*const_cast<T*>(ptr))
-+  return AtomicRef<T>(*const_cast<T*>(ptr))
++#if defined(__EMSCRIPTEN__)
++  if constexpr (kOrdinaryIsRelaxed<T>) {
++    return *const_cast<const volatile T*>(ptr);
++  }
++#endif
+   return std::atomic_ref<T>(*const_cast<T*>(ptr))
        .load(std::memory_order_relaxed);
  }
- 
- template <AtomicTypeForTrivialOperations T>
- inline T Acquire_Load(const T* ptr) {
--  return std::atomic_ref<T>(*const_cast<T*>(ptr))
-+  return AtomicRef<T>(*const_cast<T*>(ptr))
-       .load(std::memory_order_acquire);
- }
- 
- template <AtomicTypeForTrivialOperations T>
- inline T SeqCst_Load(const T* ptr) {
--  return std::atomic_ref<T>(*const_cast<T*>(ptr))
-+  return AtomicRef<T>(*const_cast<T*>(ptr))
-       .load(std::memory_order_seq_cst);
- }
- 
 diff --git b/v8/src/base/debug/stack_trace_emscripten.cc b/v8/src/base/debug/stack_trace_emscripten.cc
 new file mode 100644
 index 0000000..4496139
@@ -13400,7 +13464,7 @@ index 67cfca8..5a4c265 100644
                                          compilation_details);
  
 diff --git a/v8/src/execution/arm/simulator-arm.cc b/v8/src/execution/arm/simulator-arm.cc
-index 2ca9199..8d4ca6b 100644
+index 2ca9199..a0a0236 100644
 --- a/v8/src/execution/arm/simulator-arm.cc
 +++ b/v8/src/execution/arm/simulator-arm.cc
 @@ -4,10 +4,17 @@
@@ -13421,7 +13485,7 @@ index 2ca9199..8d4ca6b 100644
  #include <stdarg.h>
  #include <stdlib.h>
  
-@@ -1714,6 +1721,172 @@ using SimulatorRuntimeDirectGetterCall = int32_t (*)(int32_t arg0,
+@@ -1714,6 +1721,173 @@ using SimulatorRuntimeDirectGetterCall = int32_t (*)(int32_t arg0,
  using SimulatorRuntimeDirectSetterCall = int32_t (*)(int32_t arg0, int32_t arg1,
                                                       int32_t arg2);
  
@@ -13563,8 +13627,9 @@ index 2ca9199..8d4ca6b 100644
 +
 +int64_t CallHostFunction(intptr_t function, const int32_t* args) {
 +  // Function pointers are indices into the module's table: small and dense.
-+  static HostCaller* callers = nullptr;
-+  static size_t capacity = 0;
++  // Each thread's own, as it grows.
++  static constinit thread_local HostCaller* callers = nullptr;
++  static constinit thread_local size_t capacity = 0;
 +  const size_t index = static_cast<size_t>(function);
 +  if (V8_UNLIKELY(index >= capacity)) {
 +    size_t grown = std::max<size_t>(index + 1, capacity * 2);
@@ -13594,7 +13659,7 @@ index 2ca9199..8d4ca6b 100644
  // Separate for fine-grained UBSan blocklisting. Casting any given C++
  // function to {SimulatorRuntimeCall} is undefined behavior; but since
  // the target function can indeed be any function that's exposed via
-@@ -1725,11 +1898,18 @@ int64_t UnsafeGenericFunctionCall(intptr_t function, int32_t arg0, int32_t arg1,
+@@ -1725,11 +1899,18 @@ int64_t UnsafeGenericFunctionCall(intptr_t function, int32_t arg0, int32_t arg1,
                                    int32_t arg11, int32_t arg12, int32_t arg13,
                                    int32_t arg14, int32_t arg15, int32_t arg16,
                                    int32_t arg17, int32_t arg18, int32_t arg19) {
@@ -13613,13 +13678,13 @@ index 2ca9199..8d4ca6b 100644
  }
  
  // Software interrupt instructions are used by the simulator to call into the
-@@ -1738,6 +1918,14 @@ void Simulator::SoftwareInterrupt(Instruction* instr) {
+@@ -1738,6 +1919,14 @@ void Simulator::SoftwareInterrupt(Instruction* instr) {
    int svc = instr->SvcValue();
    switch (svc) {
      case kCallRtRedirected: {
 +#if defined(__EMSCRIPTEN__)
 +      // Some of the calls, as there are too many to look at the clock for each.
-+      static unsigned calls = 0;
++      static constinit thread_local unsigned calls = 0;
 +      std::optional<::manganese::Timed> timed;
 +      if (manganese_timing_on && !(++calls & 63)) {
 +        timed.emplace(::manganese::Work::kNative);
@@ -13628,7 +13693,7 @@ index 2ca9199..8d4ca6b 100644
        // Check if stack is aligned. Error if not aligned is reported below to
        // include information on the function called.
        bool stack_aligned =
-@@ -1819,9 +2007,15 @@ void Simulator::SoftwareInterrupt(Instruction* instr) {
+@@ -1819,9 +2008,15 @@ void Simulator::SoftwareInterrupt(Instruction* instr) {
          CHECK(stack_aligned);
          switch (redirection->type()) {
            case ExternalReference::BUILTIN_COMPARE_CALL: {
@@ -13644,7 +13709,7 @@ index 2ca9199..8d4ca6b 100644
  #ifdef DEBUG
              TrashCallerSaveRegisters();
  #endif
-@@ -1919,6 +2113,11 @@ void Simulator::SoftwareInterrupt(Instruction* instr) {
+@@ -1919,6 +2114,11 @@ void Simulator::SoftwareInterrupt(Instruction* instr) {
            PrintF("\n");
          }
          CHECK(stack_aligned);
@@ -13656,7 +13721,7 @@ index 2ca9199..8d4ca6b 100644
          SimulatorRuntimeDirectApiCall target =
              reinterpret_cast<SimulatorRuntimeDirectApiCall>(external);
          target(arg0);
-@@ -1937,9 +2136,17 @@ void Simulator::SoftwareInterrupt(Instruction* instr) {
+@@ -1937,9 +2137,17 @@ void Simulator::SoftwareInterrupt(Instruction* instr) {
            PrintF("\n");
          }
          CHECK(stack_aligned);
@@ -13674,7 +13739,7 @@ index 2ca9199..8d4ca6b 100644
  #ifdef DEBUG
          TrashCallerSaveRegisters();
  #endif
-@@ -1961,9 +2168,14 @@ void Simulator::SoftwareInterrupt(Instruction* instr) {
+@@ -1961,9 +2169,14 @@ void Simulator::SoftwareInterrupt(Instruction* instr) {
            PrintF("\n");
          }
          CHECK(stack_aligned);
@@ -13689,7 +13754,7 @@ index 2ca9199..8d4ca6b 100644
  #ifdef DEBUG
          TrashCallerSaveRegisters();
  #endif
-@@ -6245,9 +6457,11 @@ void Simulator::DecodeSpecialCondition(Instruction* instr) {
+@@ -6245,9 +6458,11 @@ void Simulator::DecodeSpecialCondition(Instruction* instr) {
  
  // Executes the current instruction.
  void Simulator::InstructionDecode(Instruction* instr) {
@@ -13701,7 +13766,7 @@ index 2ca9199..8d4ca6b 100644
    pc_modified_ = false;
    if (InstructionTracingEnabled()) {
      disasm::NameConverter converter;
-@@ -6301,7 +6515,333 @@ void Simulator::InstructionDecode(Instruction* instr) {
+@@ -6301,7 +6516,333 @@ void Simulator::InstructionDecode(Instruction* instr) {
    }
  }
  
@@ -14035,7 +14100,7 @@ index 2ca9199..8d4ca6b 100644
    // Get the PC to simulate. Cannot use the accessor here as we need the
    // raw PC value and not the one used as input to arithmetic instructions.
    int program_counter = get_pc();
-@@ -6333,6 +6873,9 @@ void Simulator::Execute() {
+@@ -6333,6 +6874,9 @@ void Simulator::Execute() {
  }
  
  void Simulator::CallInternal(Address entry) {
@@ -14244,7 +14309,7 @@ index 827a2e4..e446d4e 100644
      StatsCollector::DisabledScope stack_stats_scope(
          heap().stats_collector(), StatsCollector::kMarkVisitStack);
 diff --git a/v8/src/heap/cppgc-js/cpp-heap.cc b/v8/src/heap/cppgc-js/cpp-heap.cc
-index 120bcce..1a8a6c1 100644
+index 120bcce..f752553 100644
 --- a/v8/src/heap/cppgc-js/cpp-heap.cc
 +++ b/v8/src/heap/cppgc-js/cpp-heap.cc
 @@ -4,6 +4,7 @@
@@ -14269,13 +14334,13 @@ index 120bcce..1a8a6c1 100644
  
 +#if defined(__EMSCRIPTEN__)
 +// See include/manganese-heap.h.
-+bool manganese_collect_wanted = false;
++constinit thread_local bool manganese_collect_wanted = false;
 +
 +namespace {
-+// Of the one heap there is: what had been allocated at the last collection, and
++// Of this thread's heap: what had been allocated at the last collection, and
 +// the last script that had been entered when all objects were remembered.
-+uint64_t allocated_at_collection = 0;
-+uint64_t remembered_at = 0;
++constinit thread_local uint64_t allocated_at_collection = 0;
++constinit thread_local uint64_t remembered_at = 0;
 +
 +}  // namespace
 +#endif
@@ -14283,8 +14348,8 @@ index 120bcce..1a8a6c1 100644
 +// For the embedder, which collects this heap between tasks: bytes allocated
 +// since it last was, and what was in use then.
 +extern "C" {
-+size_t manganese_cpp_heap_allocated = 0;
-+size_t manganese_cpp_heap_marked = 0;
++constinit thread_local size_t manganese_cpp_heap_allocated = 0;
++constinit thread_local size_t manganese_cpp_heap_marked = 0;
 +}
 +#endif  // V8_HOST_ARCH_WASM32
 +
