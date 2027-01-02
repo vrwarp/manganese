@@ -148,6 +148,8 @@ executable("engine") {
     "video_layer.h",
     "runtime.cc",
     "runtime.h",
+    "shared_workers.cc",
+    "shared_workers.h",
     "sharing.cc",
     "sharing.h",
     "site.cc",

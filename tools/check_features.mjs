@@ -1448,6 +1448,49 @@ const checks = {
             /WebGPU device lost/.test(one.value ?? one.textContent))));
     return app;
   },
+  // One worker for a site's tabs and frames, for as long as there are any.
+  async sharedworker(name) {
+    const common = `<script>
+      const ask = (name = 'one', options) => new Promise((done) => {
+        const worker = new SharedWorker('/shared.js', { name, ...options });
+        worker.onerror = () => done('error');
+        worker.port.onmessage = ({ data }) => done(data);
+      });</script>`;
+    const app = await App.open(name, {
+      '/shared.js': ['text/javascript', `let count = 0;
+        onconnect = async ({ ports: [port] }) => {
+          const number = ++count;
+          port.postMessage(self.name + number + await (await fetch('/data')).text());
+        };`],
+      '/data': ['text/plain', ' data'],
+      '/frame': `${common}<script>ask().then((said) => parent.postMessage(said));</script>`,
+      '/second': `${common}${READY}<script>
+        ask().then((said) => console.log('T second ' + said));</script>`,
+      '/': `<body style="margin:0">${common}
+        <a href=/second target=_blank ${BUTTON}>second</a><iframe id=f></iframe>
+        ${READY}<script>onload = async () => {
+          if (!self.SharedWorker) return console.log('T first none');
+          const said = [await ask(), await ask(), await ask('two'),
+                        await ask('one', { type: 'module' })];
+          f.src = '/frame';
+          said.push(await new Promise((done) => onmessage = ({ data }) => done(data)));
+          console.log('T first ' + said);
+        };</script>` });
+    const first = await app.hears('first ');
+    if (options['no-threads']) {
+      equal(first, 'first none', 'it');
+      return app;
+    }
+    equal(first, 'first one1 data,one2 data,two1 data,error,one3 data', 'it');
+    await app.click(50, 20);
+    equal(await app.hears('second '), 'second one4 data', 'another tab');
+    // It outlives the page that started it, and ends with the last.
+    await app.page.locator('#tabs .tab').first().locator('button').last().click();
+    await app.rest(1000);
+    await app.page.locator('#reload').click();
+    equal(await app.hears('second '), 'second one1 data', 'after all have gone');
+    return app;
+  },
   // Files are kept for as long as the site says, also for another engine.
   async kept(name) {
     const asked = {};

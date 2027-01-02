@@ -118,8 +118,8 @@ Chromium.
 - Two windows of manganese are two browsers: `BroadcastChannel` and
   `navigator.locks` reach the tabs of one.
 - Web workers need shared memory, which the published page has from its second
-  visit on. No shared workers, and no
-  more than 32 at once. Service workers answer for pages, but not for those
+  visit on. Shared workers are
+  for all tabs of a site. No more than 32 workers run at once. Service workers answer for pages, but not for those
   within another site's page nor for web workers, and get no push messages.
 - Tabs share one thread, so a busy page stalls all of them, and all are in one
   process. Pop-ups, which are windows that a page gives a size, lie over the page

@@ -10,6 +10,7 @@
 
 #include "base/containers/span.h"
 
+#include "third_party/blink/renderer/manganese/workers.h"
 #include "third_party/blink/renderer/platform/bindings/v8_binding.h"
 #include "v8/include/v8-context.h"
 #include "v8/include/v8-object.h"
@@ -100,6 +101,10 @@ void HideWhatIsMissing(v8::Local<v8::Context> context) {
   } else {
     constexpr const char* kSaysSo[] = {"canConstructInDedicatedWorker"};
     Remove(context, ObjectIn(context, global, "MediaSource"), kSaysSo);
+    if (!ManganeseHasThreads()) {
+      constexpr const char* kOnThreads[] = {"SharedWorker"};
+      Remove(context, global, kOnThreads);
+    }
   }
   v8::Local<v8::Object> navigator =
       ObjectIn(context, global, is_page ? "Navigator" : "WorkerNavigator");

@@ -23,6 +23,7 @@ class MessagePump;
 }
 
 namespace blink {
+class LocalDOMWindow;
 class WebDedicatedWorker;
 class WebDedicatedWorkerHostFactoryClient;
 class WebLocalFrame;
@@ -78,6 +79,14 @@ CreateServiceWorkerFetchContext(const Site& site,
                                 scoped_refptr<KeptScripts> scripts);
 mojo::PendingRemote<blink::mojom::BrowserInterfaceBroker>
 CreateServiceWorkerBroker(const Site& site);
+
+// The same for a shared worker that `window` is the first to ask for, and which
+// may outlive it. `with_cookies`: also of those for its own site's pages only.
+scoped_refptr<blink::WebWorkerFetchContext> CreateSharedWorkerFetchContext(
+    blink::LocalDOMWindow* window,
+    bool with_cookies);
+mojo::PendingRemote<blink::mojom::BrowserInterfaceBroker>
+CreateSharedWorkerBroker(const Site& site);
 
 // Runs `start`, which is to start a thread, once the browser has one ready for
 // it. On the main thread.

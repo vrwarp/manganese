@@ -866,6 +866,23 @@ CreateServiceWorkerBroker(const Site& site) {
   return BrokerFor(AccessFor(site, WebSocketBinderFor(site)));
 }
 
+mojo::PendingRemote<blink::mojom::BrowserInterfaceBroker>
+CreateSharedWorkerBroker(const Site& site) {
+  return CreateServiceWorkerBroker(site);
+}
+
+scoped_refptr<blink::WebWorkerFetchContext> CreateSharedWorkerFetchContext(
+    blink::LocalDOMWindow* window,
+    bool with_cookies) {
+  const Site site = Site::Of(window);
+  const blink::SecurityOrigin* top =
+      window->GetFrame()->Top()->GetSecurityContext()->GetSecurityOrigin();
+  return base::MakeRefCounted<WorkerFetchContext>(
+      with_cookies ? window->document()->SiteForCookies()
+                   : net::SiteForCookies(),
+      top->ToUrlOrigin(), AccessFor(site, WebSocketBinderFor(site)));
+}
+
 void WithThread(base::OnceClosure start) {
   if (!MainRunner()) {
     MainRunner() = base::SingleThreadTaskRunner::GetCurrentDefault();

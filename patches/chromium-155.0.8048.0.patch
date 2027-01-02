@@ -6093,6 +6093,33 @@ index 15b3286..04fad47 100644
    String compliant_url = TrustedTypesCheckForScriptURL(
        url, context, trusted_types_names::kWorker,
        trusted_types_names::kConstructor, exception_state);
+diff --git a/third_party/blink/renderer/core/workers/shared_worker_client_holder.cc b/third_party/blink/renderer/core/workers/shared_worker_client_holder.cc
+index 0691cc7..4066a84 100644
+--- a/third_party/blink/renderer/core/workers/shared_worker_client_holder.cc
++++ b/third_party/blink/renderer/core/workers/shared_worker_client_holder.cc
+@@ -51,6 +51,7 @@
+ #include "third_party/blink/renderer/core/frame/csp/content_security_policy.h"
+ #include "third_party/blink/renderer/core/script/script.h"
+ #include "third_party/blink/renderer/core/workers/shared_worker.h"
++#include "third_party/blink/renderer/core/frame/manganese_binder_hook.h"
+ #include "third_party/blink/renderer/core/workers/shared_worker_client.h"
+ #include "third_party/blink/renderer/platform/loader/fetch/fetch_client_settings_object_snapshot.h"
+ #include "third_party/blink/renderer/platform/loader/fetch/resource_fetcher.h"
+@@ -79,8 +80,14 @@ SharedWorkerClientHolder::SharedWorkerClientHolder(LocalDOMWindow& window)
+       client_receivers_(&window),
+       task_runner_(window.GetTaskRunner(blink::TaskType::kDOMManipulation)) {
+   DCHECK(IsMainThread());
++#if defined(__EMSCRIPTEN__)
++  mojo::GenericPendingReceiver receiver(
++      connector_.BindNewPipeAndPassReceiver(task_runner_));
++  BindForManganese(&window, receiver);
++#else
+   window.GetBrowserInterfaceBroker().GetInterface(
+       connector_.BindNewPipeAndPassReceiver(task_runner_));
++#endif
+ }
+ 
+ void SharedWorkerClientHolder::Connect(
 diff --git a/third_party/blink/renderer/modules/accessibility/BUILD.gn b/third_party/blink/renderer/modules/accessibility/BUILD.gn
 index 12a864b..9ae848b 100644
 --- a/third_party/blink/renderer/modules/accessibility/BUILD.gn
