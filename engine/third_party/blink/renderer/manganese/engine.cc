@@ -14,6 +14,8 @@
 #include <stdint.h>
 
 #include "manganese/translator/translated-code.h"
+#include "base/functional/bind.h"
+#include "base/task/single_thread_task_runner.h"
 #include "base/timer/timer.h"
 #include "base/memory/discardable_memory_allocator.h"
 #include "base/containers/span.h"
@@ -723,8 +725,7 @@ EM_JS(void, manganese_js_want_font, (int number), {
 EMSCRIPTEN_KEEPALIVE int manganese_declare_font(int number,
                                                 const uint8_t* bytes,
                                                 int length) {
-  manganese::SetFontWantedCallback(
-      [](int wanted) { manganese_js_want_font(wanted); });
+  manganese::SetFontWantedCallback(&manganese_js_want_font);
   // SAFETY: as above.
   return manganese::DeclareHostFont(
       number, 0,

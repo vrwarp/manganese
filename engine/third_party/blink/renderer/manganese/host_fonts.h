@@ -9,6 +9,8 @@
 
 #include <vector>
 
+#include "base/task/single_thread_task_runner.h"
+#include "base/memory/scoped_refptr.h"
 #include "base/containers/span.h"
 #include "third_party/skia/include/core/SkFontMgr.h"
 #include "third_party/skia/include/core/SkRefCnt.h"
@@ -62,7 +64,10 @@ bool LoadHostFont(int slot, base::span<const uint8_t> bytes);
 // Forgets a declared font the host could not load.
 void DropHostFont(int slot);
 
-// To be told at once of each, in the middle of a layout.
+void InitializeHostFonts(
+    scoped_refptr<base::SingleThreadTaskRunner> main_task_runner);
+
+// To be told of each, in a task of the main thread.
 void SetFontWantedCallback(void (*callback)(int slot));
 
 // The slots the documents laid out since the last clear used and that are not

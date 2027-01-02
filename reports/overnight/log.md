@@ -208,3 +208,7 @@ To it come the pieces that a page needs (9 for Hacker News, 52 for YouTube: 20 t
 
 - **Large files that pages made (8 MB and more) go to the browser's storage when nothing used them for 15 seconds**, and come back when something does, as Chrome has them on the disk. A page's file of 40 MB leaves memory and is read back without a wrong byte, alone and as a part of another (`blob-files.js`, check `blobfiles`).
 
+### 27. A bug of tonight's that is live in d32aff79 (6:40)
+
+- A page's worker that draws text with an emoji or a symbol ends the engine: a font is asked for from a thread that cannot ask. Found by the other session's check of fonts in workers. Mended: the main thread asks. In the next release.
+

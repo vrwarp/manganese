@@ -47,6 +47,7 @@
 #include "third_party/blink/renderer/manganese/cookies.h"
 #include "third_party/blink/renderer/manganese/downloads.h"
 #include "third_party/blink/renderer/manganese/file_chooser.h"
+#include "third_party/blink/renderer/manganese/host_fonts.h"
 #include "third_party/blink/renderer/manganese/file_system.h"
 #include "third_party/blink/renderer/manganese/indexed_db.h"
 #include "third_party/blink/renderer/manganese/location.h"
@@ -588,6 +589,7 @@ void InitializeBrowserInterfaces() {
       mojom::PermissionService::Name_,
       base::BindRepeating(&BindPermissionService));
   InitializeBlobStore(MainTaskRunner());
+  InitializeHostFonts(MainTaskRunner());
   InitializeCookies();
   InitializeDownloads();
   InitializeFileChooser(MainTaskRunner());

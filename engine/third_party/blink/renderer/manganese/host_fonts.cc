@@ -16,6 +16,8 @@
 #include <utility>
 #include <vector>
 
+#include "base/task/single_thread_task_runner.h"
+#include "base/functional/bind.h"
 #include "base/no_destructor.h"
 #include "base/strings/string_util.h"
 #include "third_party/blink/renderer/platform/fonts/font_cache.h"
@@ -37,6 +39,11 @@ namespace manganese {
 namespace {
 
 void (*g_font_wanted)(int slot) = nullptr;
+
+scoped_refptr<base::SingleThreadTaskRunner>& MainRunner() {
+  static base::NoDestructor<scoped_refptr<base::SingleThreadTaskRunner>> runner;
+  return *runner;
+}
 
 // Families fontconfig's default configuration prefers for text that names none,
 // best first: the sans-serif lists of its 60-latin.conf and 65-nonlatin.conf.
@@ -481,8 +488,9 @@ class Manager final : public SkFontMgr {
   void Want(int slot) const {
     if (std::ranges::find(wanted_, slot) == wanted_.end()) {
       wanted_.push_back(slot);
-      if (g_font_wanted) {
-        g_font_wanted(slot);
+      // A worker may draw with it too, and cannot ask the host itself.
+      if (g_font_wanted && MainRunner()) {
+        MainRunner()->PostTask(FROM_HERE, base::BindOnce(g_font_wanted, slot));
       }
     }
   }
@@ -801,6 +809,11 @@ bool LoadHostFont(int slot, base::span<const uint8_t> bytes) {
 void DropHostFont(int slot) {
   GetManager().Drop(slot);
   FontsChanged();
+}
+
+void InitializeHostFonts(
+    scoped_refptr<base::SingleThreadTaskRunner> main_task_runner) {
+  MainRunner() = std::move(main_task_runner);
 }
 
 void SetFontWantedCallback(void (*callback)(int slot)) {
