@@ -466,8 +466,11 @@ function sendMove() {
 
 // Timers come late more often than early.
 const SLACK = 1.5;
-const frameDue = () =>
-    lastFrame + (answering ? refreshes : ANIMATING) * REFRESH - SLACK;
+// Until when the page goes first: a frame that took long is followed by as long a
+// time for its scripts, or one that is busy loading would do little but draw.
+let pageFirst = 0;
+const frameDue = () => Math.max(answering ? 0 : pageFirst,
+    lastFrame + (answering ? refreshes : ANIMATING) * REFRESH - SLACK);
 
 let ticking = false;
 async function tick() {
@@ -519,6 +522,8 @@ async function tickOnce() {
     const start = late < 100 ? now - late % (ANIMATING * REFRESH) : now;
     if (begin) answering = false;
     const pixels = await engine._manganese_frame(begin ? 1 : 0) >>> 0;
+    const drawn = performance.now();
+    pageFirst = drawn + (drawn - now);
     if (begin) {
       begun = pixels > 0;
       if (begun) lastFrame = start;
