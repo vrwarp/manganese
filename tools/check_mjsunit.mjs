@@ -46,19 +46,13 @@ const names = readdirSync(tests, { recursive: true })
         (!filters.length || filters.some((filter) => name.includes(filter))))
     .sort().filter((_, i) => i % options.every === Number(options.offset));
 
-function run(name, translated) {
-  const file = path.join(tests, name);
-  const source = readFileSync(file, 'utf8');
-  const flags = [...source.matchAll(/^\/\/ Flags:(.*)$/gm)]
-      .flatMap(([, text]) => text.trim().split(/\s+/)).filter(Boolean);
-  const files = [...source.matchAll(/^\/\/ Files:(.*)$/gm)]
-      .flatMap(([, text]) => text.trim().split(/\s+/)).filter(Boolean)
-      .map((one) => path.resolve(tests, '../..', one));
-  const module = /^\/\/ MODULE$/m.test(source) ? ['--module'] : [];
-  const args = ['--stack-size=65500', shell, '--test', '--single-threaded', ...flags,
-    ...files, path.resolve(tests, 'mjsunit.js'), ...module, path.resolve(file)];
+// The shell's file only has a function that makes one.
+const START = 'import(process.argv[1]).then(({ default: make }) => ' +
+    'make({ arguments: process.argv.slice(2) }))';
+function start(args, translated) {
   return new Promise((resolve) => {
-    const child = spawn(process.execPath, args, {
+    const child = spawn(process.execPath, ['--stack-size=3900', '--input-type=module',
+      '-e', START, '--', path.resolve(shell), '--single-threaded', ...args], {
       cwd: path.resolve(tests, '../..'), stdio: ['ignore', 'pipe', 'pipe'],
       env: { ...process.env, MANGANESE_TRANSLATED: translated ? '1' : '' } });
     let said = '', late = false;
@@ -73,6 +67,30 @@ function run(name, translated) {
                 said });
     });
   });
+}
+
+function run(name, translated) {
+  const file = path.join(tests, name);
+  const source = readFileSync(file, 'utf8');
+  const flags = [...source.matchAll(/^\/\/ Flags:(.*)$/gm)]
+      .flatMap(([, text]) => text.trim().split(/\s+/)).filter(Boolean);
+  const files = [...source.matchAll(/^\/\/ Files:(.*)$/gm)]
+      .flatMap(([, text]) => text.trim().split(/\s+/)).filter(Boolean)
+      .map((one) => path.resolve(tests, '../..', one));
+  const module = /^\/\/ MODULE$/m.test(source) ? ['--module'] : [];
+  return start(['--test', ...flags, ...files, path.resolve(tests, 'mjsunit.js'),
+                ...module, path.resolve(file)], translated);
+}
+
+// Whether tests can pass and fail here at all.
+for (const translated of [false, true]) {
+  const good = await start(['-e', 'print("here", [3, 1].map((x) => x / 2))'], translated);
+  const bad = await start(['-e', 'throw new Error("on purpose")'], translated);
+  if (good.result !== 'pass' || !good.said.includes('here 1.5,0.5') ||
+      bad.result === 'pass' || !bad.said.includes('on purpose')) {
+    console.error(`The shell does not work: ${good.result} ${good.said}\n${bad.result} ${bad.said}`);
+    process.exit(2);
+  }
 }
 
 const results = {}, different = [];
