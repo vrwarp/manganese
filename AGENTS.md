@@ -22,11 +22,12 @@ building the engine".
 Edit engine code in the Chromium tree, never in `engine/` or `patches/`:
 `tools/export_patches.sh` writes those from the tree and replaces what is there.
 
-The engine is Blink's renderer and V8 in one Worker, on one thread, with no
-browser process. Where to look, in `third_party/blink/renderer/manganese/`:
+The engine is Blink's renderer and V8 in one Worker, with no browser process, and
+on one thread but for the pages' own workers. Where to look, in `third_party/blink/renderer/manganese/`:
 `engine.cc` (what the page calls), `tab.cc` and `frame_client.cc` (views, frames,
 navigation), `browser_interfaces.cc` (what a browser process would answer),
-`fetch_loader.cc` (the network), `compositor.cc`. In `shell/`: `shell.js` (the
+`fetch_loader.cc` (the network), `compositor.cc`, `workers.cc` (web workers,
+each on a thread of its own). In `shell/`: `shell.js` (the
 page), `engine-worker.js` (the Worker), `calls.js` (how the Worker calls the
 engine, which every such call goes through).
 
@@ -116,17 +117,22 @@ difference over by hand.
   has read them does not write that code. Parts of `reports/` and `research_notes/`
   describe them; "JavaScript engine brief.md" in `reports/` says which, and is where
   that work starts.
-- The engine is linked for threads, but none is started yet, and it has to go on
-  working without: `shell/unshare.js` runs the same file where memory cannot be
+- Each web worker runs on a thread of its own, with its own V8 isolate and Blink
+  heap. Nothing else uses threads yet, and the engine has to go on working without: `shell/unshare.js` runs the same file where memory cannot be
   shared. What the host takes out of `HEAPU8` it has to copy (`slice()`), since
   many of the browser's functions refuse shared memory.
-  Before starting a thread, read "Where it stands" in `reports/Compositor and
+  Before starting another kind of thread, read "Where it stands" in `reports/Compositor and
   threads plan.md`.
 - Atomic instructions are slow here, so what is in the heap of a V8 isolate or of
   Blink is accessed without (`in_heap` in `v8/src/base/atomic-utils.h`): a heap
   has one thread. What threads share needs real ones, and a global of ours that
   each thread needs for itself has to be `thread_local`.
-- There is one thread. What waits for a thread pool, a browser process or a GPU
+- Only the main thread reaches the host: `EM_JS` functions called on another see a
+  `Module` without `host`. Workers ask for the rest through a broker (`Access` in
+  `workers.cc`), which goes by what page they are from, not by what they say.
+- A browser starts a thread only once the main one is back in its event loop, so
+  never wait there for one that has not started (`ThreadPreparation`).
+- A page has its one thread, and there is no pool. What waits for a thread pool, a browser process or a GPU
   process waits for ever, or fails a `CHECK`. Look for how others were answered.
 - Exports (`EMSCRIPTEN_KEEPALIVE`) return promises in the Worker, as the engine
   can be suspended in the middle: `await` them, and free what they were given with
