@@ -132,8 +132,10 @@ bool IsGpuBehind(void (*ready)()) {
 
 // Called by the host on the compositor's thread, while that is suspended.
 extern "C" EMSCRIPTEN_KEEPALIVE void manganese_gpu_ready() {
+  // As a task: one may be suspended now.
   if (auto ready = std::exchange(g_when_ready, nullptr)) {
-    ready();
+    base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE, base::BindOnce(ready));
   }
 }
 

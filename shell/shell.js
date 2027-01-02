@@ -52,11 +52,19 @@ const isStatic = document.documentElement.dataset.site === 'static';
 const STORAGE = 'site:';
 
 let ready = false;
+let line;  // To the compositor's own thread, if there is one: see below.
 let momentum = null;  // Of a touchpad's scrolling, where it is ours to add.
 
 const worker = new Worker('engine-worker.js', { type: 'module' });
 // Through the clipboard, which keeps input behind a paste it is gathering.
-const send = (type, values = {}) => clipboard.send({ type, ...values });
+const send = (type, values = {}) => {
+  // What scrolls goes by way of the compositor's thread, which may do it at once.
+  if (ready && line && (type === 'touch' || type === 'wheel')) {
+    line.port1.postMessage({ type, scale, ...values });
+  } else {
+    clipboard.send({ type, ...values });
+  }
+};
 const status = (text) => { $('status').textContent = text; };
 // `keys`, and the fields for this browser's AutoFill.
 const typing = $('fields');
@@ -1032,7 +1040,7 @@ const device = drawsHere && await openDevice(
     ({ message }) => void report(`WebGPU: ${message}`));
 // The compositor on a thread of its own, if there can be one, which then makes
 // the calls to the GPU. It has its own line to this page.
-const line = compositor && compositorThread &&
+line = compositor && compositorThread &&
     parameters.get('threads') !== '0' && crossOriginIsolated &&
     WebAssembly.Suspending && Atomics.waitAsync && new MessageChannel();
 const drawer = line ? line.port1 : worker;

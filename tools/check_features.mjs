@@ -89,7 +89,8 @@ class App {
     page.on('console', (message) => {
       const text = message.text();
       if (text.startsWith('T ')) app.said.push(text.slice(2).replace(/ \(http.*/, ''));
-      else if (/FATAL|RangeError|RuntimeError|is not a function/.test(text)) {
+      // The last is Skia's, of a frame that it did not draw.
+      else if (/FATAL|RangeError|RuntimeError|is not a function|graphite.*(Cannot sample|ERROR)/.test(text)) {
         app.problems.push(text.slice(0, 300));
       }
     });
@@ -382,6 +383,95 @@ const checks = {
       throw new Error(`${shots.size} different frames while the page was busy`);
     }
     await app.hears('done', 20000);
+    return app;
+  },
+
+  // A page scrolls by wheel and by finger while its JavaScript runs, and then
+  // knows where it is. One that prevents it stays where it was.
+  async scroll(name) {
+    const app = await App.open(name, {
+      '/': `<body style="margin:0"><div style="height:20000px;background:
+          repeating-linear-gradient(red 0 90px, blue 190px 333px)">
+          ${Array.from({ length: 900 }, (_, i) =>
+              `<p style="margin:0;height:20px">${i} ${String.fromCharCode(
+                  0x4e00 + 7 * i, 0x5e00 + 3 * i, 65 + i % 26)}</p>`).join('')}
+          </div>
+          <div id="stay" style="position:fixed;left:600px;top:0;width:200px;
+          height:600px;background:gray"></div><script>
+          let heard = 0;
+          addEventListener('wheel', () => ++heard, { passive: true });
+          for (const type of ['wheel', 'touchstart', 'touchmove']) {
+            stay.addEventListener(type, (e) => e.preventDefault(),
+                                  { passive: false });
+          }
+          const say = (text) => console.log('T ' + text + ' at ' +
+              Math.round(scrollY) + ' heard ' + heard);
+          onkeydown = ({ key }) => {
+            if (key === 's') return say('now');
+            say('blocking');
+            const end = performance.now() + 3000;
+            while (performance.now() < end);
+            setTimeout(() => say('done'), 700);
+          };</script>${READY}`,
+    }, { hash: '&compositor=1&compositor-thread=1',
+         context: { hasTouch: true, deviceScaleFactor: 2 } });
+    const { page } = app;
+    const moves = !options['no-threads'];
+    const box = await page.locator('#page').boundingBox();
+    const shot = async () => (await page.screenshot({ clip: {
+      x: box.x + 50, y: box.y, width: 20, height: 500 } })).toString('base64');
+    const client = await page.context().newCDPSession(page);
+    const touch = (type, x, y) => client.send('Input.dispatchTouchEvent', {
+      type, touchPoints: type === 'touchEnd' ? [] : [{ x, y }] });
+    const drag = async (x) => {
+      await touch('touchStart', x, box.y + 500);
+      for (let y = 480; y >= 200; y -= 20) {
+        await touch('touchMove', x, box.y + y);
+        await app.rest(16);
+      }
+      await app.rest(120);  // No fling.
+      await touch('touchEnd');
+    };
+    const position = async (said) =>
+        Number(/ at (\d+)/.exec(await app.hears(said, 20000))[1]);
+    await app.click(300, 300);
+    for (const way of ['wheel', 'finger']) {
+      await page.keyboard.press('s');
+      const from = await position('now');
+      await page.keyboard.press('b');
+      await app.hears('blocking');
+      const before = await shot();
+      if (way === 'finger') {
+        await drag(box.x + 300);
+      } else {
+        await page.mouse.move(box.x + 300, box.y + 300);
+        for (let i = 0; i < 5; ++i) {
+          // Twice as far: with a pixel ratio of 2, Playwright's events say half.
+          await page.mouse.wheel(0, 100);
+          await app.rest(30);
+        }
+      }
+      await app.rest(300);
+      if (app.said.some((one) => one.startsWith('done'))) {
+        throw new Error('the page was done too soon');
+      }
+      if (moves && await shot() === before) {
+        throw new Error(`no scrolling by ${way} while the page was busy`);
+      }
+      const moved = await position('done') - from;
+      if (moved < 200 || moved > 320) {
+        throw new Error(`the page says ${way} scrolled it by ${moved}`);
+      }
+    }
+    await page.keyboard.press('s');
+    const from = await position('now');
+    await page.mouse.move(box.x + 700, box.y + 300);
+    await page.mouse.wheel(0, 200);
+    await drag(box.x + 700);
+    await app.rest(500);
+    await page.keyboard.press('s');
+    const to = await position('now');
+    if (to !== from) throw new Error(`a prevented scroll went ${to - from}`);
     return app;
   },
 

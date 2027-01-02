@@ -32,6 +32,7 @@
 #include "gpu/command_buffer/client/client_shared_image.h"
 #include "gpu/command_buffer/client/shared_image_interface.h"
 #include "gpu/command_buffer/common/shared_image_capabilities.h"
+#include "third_party/blink/renderer/manganese/compositor_input.h"
 #include "third_party/blink/renderer/manganese/compositor_thread.h"
 #include "third_party/blink/renderer/manganese/frame_renderer.h"
 #include "third_party/blink/renderer/manganese/gpu_presenter.h"
@@ -227,6 +228,8 @@ class Tiles final : public cc::RasterBufferProvider {
       SkAutoCanvasRestore restore(canvas, /*doSave=*/true);
       source->PlaybackToCanvas(canvas, size, full_rect, full_rect,
                                transform, settings);
+      restore.restore();
+      FinishGpuSurface(surface.get());
     }
     bool SupportsBackgroundThreadPriority() const override { return false; }
 
@@ -382,7 +385,15 @@ class FrameSink final : public cc::LayerTreeFrameSink,
       if (shown.tab) {
         manganese_js_tab_shown(shown.tab);
       }
-      if (renderer_.Draw(frame)) {
+      const FrameRenderer::Result result = renderer_.Draw(frame);
+      if (result == FrameRenderer::Result::kFailed) {
+        // The compositor then asks for another of these, and draws all its tiles
+        // again. Not from within its own call.
+        base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+            FROM_HERE,
+            base::BindOnce(&FrameSink::Lose, weak_factory_.GetWeakPtr()));
+      }
+      if (result != FrameRenderer::Result::kNoCanvas) {
         drawn_ = true;
         if (CompositorThreadRunner()) {
           YieldToBrowser();  // Which shows it only then.
@@ -413,6 +424,7 @@ class FrameSink final : public cc::LayerTreeFrameSink,
   }
 
  private:
+  void Lose() { client_->DidLoseLayerTreeFrameSink(); }
   void Finish(uint32_t token, std::vector<viz::ReturnedResource> returned) {
     client_->ReclaimResources(std::move(returned));
     client_->DidReceiveCompositorFrameAck();
@@ -455,7 +467,9 @@ void Clock::Tick() {
                                      Interval()
                                : next_;
   next_ = due + Interval();
-  if (BeginFrames(due)) {
+  // First, for this frame to have it.
+  const bool scrolls = ScrollForFrame(due);
+  if (BeginFrames(due) || scrolls) {
     Wait();
   } else {
     running_ = false;
@@ -472,6 +486,10 @@ void SetSurface(const viz::LocalSurfaceId& id, int tab, bool shown) {
 void ForgetSurface(const viz::LocalSurfaceId& id) {
   base::AutoLock hold(SurfacesLock());
   Surfaces().erase(id.embed_token());
+}
+
+void WantFrames() {
+  Clock::Get().Start();
 }
 
 void UseCompositor() {

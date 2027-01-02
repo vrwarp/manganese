@@ -49,6 +49,9 @@ EM_JS(void, manganese_js_frame_drawn, (), {
   Module["host"]["frameDrawn"]?.();
 });
 extern "C" WGPUDevice emscripten_webgpu_get_device(void);
+namespace skgpu::graphite {
+void Flush(SkSurface* surface);  // Not in a header that is for others.
+}
 
 namespace manganese {
 
@@ -199,17 +202,20 @@ SkCanvas* BeginGpuFrame(int width, int height) {
   return g_gpu->surface->getCanvas();
 }
 
-void EndGpuFrame() {
+bool EndGpuFrame() {
+  bool drawn = false;
   if (std::unique_ptr<graphite::Recording> recording =
           g_gpu->recorder->snap()) {
     graphite::InsertRecordingInfo info;
     info.fRecording = recording.get();
-    g_gpu->context->insertRecording(info);
+    drawn = g_gpu->context->insertRecording(info) ==
+            graphite::InsertStatus::kSuccess;
     g_gpu->context->submit();
   }
   g_gpu->surface = nullptr;
   g_gpu->texture = nullptr;
   manganese_js_frame_drawn();
+  return drawn;
 }
 
 sk_sp<SkSurface> MakeGpuSurface(int width, int height) {
@@ -222,6 +228,10 @@ sk_sp<SkSurface> MakeGpuSurface(int width, int height) {
       SkImageInfo::Make(width, height, kRGBA_8888_SkColorType,
                         kPremul_SkAlphaType, SkColorSpace::MakeSRGB()),
       skgpu::Mipmapped::kNo, &props);
+}
+
+void FinishGpuSurface(SkSurface* surface) {
+  graphite::Flush(surface);
 }
 
 sk_sp<SkImage> ImageOfGpuSurface(const sk_sp<SkSurface>& surface) {

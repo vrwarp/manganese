@@ -16,6 +16,24 @@ struct WebPreferences;
 
 namespace manganese {
 
+// A sample of one pointer, as the host sends it: this many doubles. Positions
+// and sizes are in the host's CSS pixels.
+enum Field {
+  kId,
+  kPen,
+  kX,
+  kY,
+  kPressure,
+  kTiltX,
+  kTiltY,
+  kTwist,
+  kWidth,
+  kHeight,
+  kTime,  // Milliseconds, on the host's clock.
+  kFields
+};
+enum class TouchKind { kDown, kMove, kUp, kCancel, kHover };
+
 // Says of the host's pointers and touch screen what manganese_touch_configure()
 // was told, so that sites lay out as on that hardware.
 void ApplyTouchPreferences(blink::web_pref::WebPreferences* preferences);

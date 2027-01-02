@@ -43,6 +43,7 @@
 #include "third_party/blink/renderer/core/layout/layout_box.h"
 #include "third_party/blink/renderer/core/page/page.h"
 #include "third_party/blink/renderer/core/paint/paint_layer_scrollable_area.h"
+#include "third_party/blink/renderer/manganese/compositor_input.h"
 #include "third_party/blink/renderer/manganese/page_drag.h"
 #include "third_party/blink/renderer/manganese/tab.h"
 #include "third_party/blink/renderer/platform/heap/persistent.h"
@@ -68,23 +69,6 @@ using Type = blink::WebInputEvent::Type;
 using Action = ui::MotionEvent::Action;
 using cc::TouchAction;
 
-// A sample of one pointer, as the host sends it: this many doubles. Positions
-// and sizes are in the host's CSS pixels.
-enum Field {
-  kId,
-  kPen,
-  kX,
-  kY,
-  kPressure,
-  kTiltX,
-  kTiltY,
-  kTwist,
-  kWidth,
-  kHeight,
-  kTime,  // Milliseconds, on the host's clock.
-  kFields
-};
-enum class Kind { kDown, kMove, kUp, kCancel, kHover };
 // The ids a velocity tracker can keep apart.
 constexpr int kMaxPointers = 16;
 
@@ -202,24 +186,30 @@ class Touch final : public ui::GestureProviderClient {
   }
 
   // Returns whether a tap was made of it.
-  bool Handle(Kind kind, base::span<const double> data, float scale) {
+  // `flags` are CompositorInputFlags.
+  bool Handle(TouchKind kind,
+              base::span<const double> data,
+              float scale,
+              int flags) {
     scale_ = scale;
+    scrolled_elsewhere_ = flags & kScrolledHere;
     tapped_ = false;
     if (data.size() < kFields) {
       return false;
     }
     switch (kind) {
-      case Kind::kDown:
+      case TouchKind::kDown:
         Down(data);
+        stopping_fling_ |= !!(flags & kStoppedFling);
         break;
-      case Kind::kMove:
+      case TouchKind::kMove:
         Move(data);
         break;
-      case Kind::kUp:
-      case Kind::kCancel:
-        Lift(data, kind == Kind::kCancel);
+      case TouchKind::kUp:
+      case TouchKind::kCancel:
+        Lift(data, kind == TouchKind::kCancel);
         break;
-      case Kind::kHover:
+      case TouchKind::kHover:
         Hover(data);
         break;
     }
@@ -633,7 +623,8 @@ class Touch final : public ui::GestureProviderClient {
   }
 
   void ScrollBy(const gfx::Vector2dF& delta) {
-    if (!scrolling_ || scroll_refused_ || !LaidOutWidget()) {
+    if (!scrolling_ || scroll_refused_ || scrolled_elsewhere_ ||
+        !LaidOutWidget()) {
       return;
     }
     if (blink::ScrollableArea* area = scroller_.Area()) {
@@ -642,7 +633,7 @@ class Touch final : public ui::GestureProviderClient {
   }
 
   void ScrollEnd() {
-    if (scrolling_ && LaidOutWidget()) {
+    if (scrolling_ && !scrolled_elsewhere_ && LaidOutWidget()) {
       if (blink::ScrollableArea* area = scroller_.Area()) {
         area->SnapAtCurrentPosition(true, true,
                                     cc::ScrollSourceType::kNone);
@@ -652,6 +643,10 @@ class Touch final : public ui::GestureProviderClient {
   }
 
   void Fling(const gfx::Vector2dF& velocity) {
+    if (scrolled_elsewhere_) {
+      scrolling_ = false;
+      return;
+    }
     if (!scrolling_ || scroll_refused_ || !LaidOutWidget()) {
       return;
     }
@@ -725,6 +720,7 @@ class Touch final : public ui::GestureProviderClient {
   bool tapped_ = false;
   bool scrolling_ = false;
   bool scroll_refused_ = false;
+  bool scrolled_elsewhere_ = false;  // By the compositor: compositor_input.h.
   bool pinching_ = false;
   gfx::PointF pinch_center_;
   bool stopping_fling_ = false;
@@ -855,17 +851,19 @@ EMSCRIPTEN_KEEPALIVE void manganese_touch_configure(int max_touch_points,
 
 // `kind`: 0 down, 1 move, 2 up, 3 cancel, 4 pen hover. `data` holds `count`
 // samples of manganese::kFields doubles, with positions in CSS pixels, which
-// `scale` makes Blink's. Returns 1 if the touch made a tap.
+// `scale` makes Blink's. `flags` say what the compositor's thread did with it:
+// see compositor_input.h. Returns 1 if the touch made a tap.
 EMSCRIPTEN_KEEPALIVE int manganese_touch(int kind,
                                          const double* data,
                                          int count,
-                                         float scale) {
+                                         float scale,
+                                         int flags) {
   // SAFETY: the host passes a buffer it allocated with this many samples.
   return manganese::Touch::Get().Handle(
-      static_cast<manganese::Kind>(kind),
+      static_cast<manganese::TouchKind>(kind),
       UNSAFE_BUFFERS(base::span(
           data, static_cast<size_t>(count) * manganese::kFields)),
-      scale);
+      scale, flags);
 }
 
 }  // extern "C"

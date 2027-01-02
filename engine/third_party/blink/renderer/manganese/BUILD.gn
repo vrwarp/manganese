@@ -81,6 +81,8 @@ executable("engine") {
     "browser_interfaces.h",
     "compositor.cc",
     "compositor.h",
+    "compositor_input.cc",
+    "compositor_input.h",
     "compositor_thread.cc",
     "compositor_thread.h",
     "clipboard.cc",
