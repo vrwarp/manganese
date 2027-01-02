@@ -872,6 +872,35 @@ const checks = {
     return app;
   },
 
+  // The same in a web worker, with a canvas of its own: only the main thread can ask
+  // for a font.
+  async workerfont(name) {
+    const app = await App.open(name, {
+      '/': `<meta charset="utf-8"><script>
+          const worker = new Worker('/worker.js');
+          worker.onmessage = ({ data }) => console.log('T ' + data);
+          </script>${READY}`,
+      '/worker.js': ['text/javascript', `(async () => {
+          const context = new OffscreenCanvas(100, 100).getContext('2d');
+          for (let i = 0; i < 60; ++i) {
+            context.clearRect(0, 0, 100, 100);
+            context.font = '60px Arial';
+            context.fillText('\u{1f600}', 5, 70);
+            const { data } = context.getImageData(0, 0, 100, 100);
+            let color = 0;
+            for (let j = 0; j < data.length; j += 4) {
+              if (data[j] - data[j + 2] > 90) ++color;
+            }
+            if (color > 500) return postMessage('drew it');
+            await new Promise((resolve) => setTimeout(resolve, 200));
+          }
+          postMessage('drew nothing');
+        })()`],
+    });
+    equal(await app.hears('drew'), 'drew it', 'emoji');
+    return app;
+  },
+
   // Files that a page makes are collected, though to Blink each is a small object.
   async blobs(name) {
     const app = await App.open(name, {

@@ -291,3 +291,11 @@ GPU: they compare builds, and say little about an iPad.
   a pool for pages. When a tab sleeps goes by its rule, which the owner agreed to.
   So Google's results still stop the live version until the next release, which has
   all of this, the network thread and PDFs.
+- 14:18 The two sessions' engines, merged and built: 17 checks of what either of us
+  did tonight pass together. Being optimized and split, then checked in full.
+- 14:25 **Idea 17, a second tour, with harder sites: holds, and paid off at once.** 14
+  more (shops, travel, banks, chat): one stopped the merged engine, PayPal. A web
+  worker drew a symbol that only the large emoji font has, and that font is asked for
+  by the main thread alone. It came with the fonts that are fetched when needed, **so
+  the version that is live has it too**. Fixed: the worker hands the wish over. New
+  check `workerfont` fails without it. Chase refuses this data center ("Access Denied").
