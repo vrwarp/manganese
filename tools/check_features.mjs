@@ -847,16 +847,18 @@ const checks = {
     const wanted = 'sums k010983.75,k111201.25,NaN,0,3';
     const here = await app.hears('sums');
     equal(here, wanted, 'what scripts come to');
-    const before = await app.page.locator('#translated').isChecked();
     await app.page.click('#settings-button');
     await app.page.click('#tab-developer');
+    equal(await app.page.locator('#translated').isChecked(),
+          !options['no-translated'], 'the setting at first');
     await app.page.click('label[for=translated]');
     await app.page.click('#settings-save');
     equal(await app.hears('sums', 40000), wanted, 'the same once switched');
     await app.page.click('#settings-button');
     // The address has the last word, as in runs of this with --no-translated.
-    equal(await app.page.locator('#translated').isChecked(),
-          options['no-translated'] ? false : !before, 'the setting');
+    equal(await app.page.locator('#translated').isChecked(), false, 'the setting');
+    equal(await app.page.evaluate(() => localStorage.getItem('manganese:translated')),
+          options['no-translated'] ? 'on' : 'off', 'what is kept of it');
     return app;
   },
   // Scripts of a page and of four workers at once, each on a thread of its own.
