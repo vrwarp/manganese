@@ -10,6 +10,7 @@
 //
 //   --page-gpu      draw from the page, as in Safari
 //   --compositor    draw through Chromium's compositor
+//   --compositor-thread  the same, on a thread of its own
 //   --no-threads    without shared memory, as where browsers give none
 //   --shots DIR     screenshots of the end of each check
 //
@@ -30,6 +31,7 @@ const { values: options, positionals } = parseArgs({
     'page-gpu': { type: 'boolean', default: false },
     compositor: { type: 'boolean', default: false },
     'no-threads': { type: 'boolean', default: false },
+    'compositor-thread': { type: 'boolean', default: false },
     shots: { type: 'string' },
   },
 });
@@ -92,6 +94,7 @@ class App {
     await page.goto(`http://127.0.0.1:${port}/#scale=${scale}${hash}` +
         (options['page-gpu'] ? '&gpu=page' : '') +
         (options.compositor ? '&compositor=1' : '') +
+        (options['compositor-thread'] ? '&compositor=1&compositor-thread=1' : '') +
         (options['no-threads'] ? '&threads=0' : '') +
         `&url=${encodeURIComponent(app.url('/'))}`);
     await app.hears('ready', 40000);
@@ -334,6 +337,41 @@ const checks = {
     await app.rest(4000);  // Idle, so the engine collects.
     await page.click('#back');
     await app.hears('has kept');
+    return app;
+  },
+
+  // The compositor's own thread goes on while a page's JavaScript runs.
+  async busy(name) {
+    const app = await App.open(name, {
+      '/': `<style>@keyframes a { to { transform: translateX(600px) } }
+          div { width: 200px; height: 200px; background: rgb(220,0,0);
+          will-change: transform; animation: a 1.5s linear infinite alternate }
+          </style><div></div><script>onclick = () => {
+            console.log('T blocking');
+            const end = performance.now() + 4000;
+            while (performance.now() < end);
+            console.log('T done');
+          };</script>${READY}`,
+    }, { hash: '&compositor=1&compositor-thread=1' });
+    const { page } = app;
+    await app.rest(1500);
+    await app.click(500, 500);
+    await app.hears('blocking');
+    await app.rest(300);
+    const box = await page.locator('#page').boundingBox();
+    const shots = new Set();
+    for (let i = 0; i < 6; ++i) {
+      const shot = await page.screenshot({ clip: {
+        x: box.x, y: box.y, width: 800, height: 200 } });
+      shots.add(shot.toString('base64'));
+      await app.rest(150);
+    }
+    if (app.said.includes('done')) throw new Error('the page was done too soon');
+    // Without shared memory there is no such thread, and it stands still.
+    if (!options['no-threads'] && shots.size < 4) {
+      throw new Error(`${shots.size} different frames while the page was busy`);
+    }
+    await app.hears('done', 20000);
     return app;
   },
 
