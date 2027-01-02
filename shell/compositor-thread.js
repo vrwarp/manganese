@@ -7,8 +7,9 @@
 // port to the page, so that it goes on while the engine's own Worker is busy.
 // See compositor_thread.h in the engine, whose threads.js imports this.
 
-import { openDevice } from './gpu-device.js';
+import { gpuMemory, openDevice } from './gpu-device.js';
 import { receive, remoteDevice } from './gpu-remote.js';
+import { createPace } from './pace.js';
 
 // `exports` returns the engine's functions, which are there once it runs.
 export async function serve({ port, canvases, gpu }, Module, exports) {
@@ -21,6 +22,7 @@ export async function serve({ port, canvases, gpu }, Module, exports) {
   let inFlight = 0;  // Frames that the GPU has not finished.
   let waiting = false;  // The engine, for it to do so.
   let gpuTime = null;
+  let pace = null;  // While the timing report is recorded.
   let began = 0;
   let frame;  // A video's, which is being copied.
   let remote, device;
@@ -68,21 +70,32 @@ export async function serve({ port, canvases, gpu }, Module, exports) {
       const submitted = performance.now();
       const done = queue.onSubmittedWorkDone().finally(() => {
         gpuTime = performance.now() - submitted;
+        pace?.add('gpu', gpuTime);
       });
-      Promise.allSettled([done, remote?.shown()]).then(() => {
+      const shown = remote?.shown();
+      if (pace) {
+        pace.frame(began, submitted);
+        shown?.then(() => pace?.add('shown', performance.now() - submitted));
+      }
+      Promise.allSettled([done, shown]).then(() => {
         --inFlight;
         if (!waiting) return;
         waiting = false;
         exports().ready();
       });
-      post({ type: 'frame', time: submitted - began, gpu: gpuTime, popupDrawn });
+      post({ type: 'frame', time: submitted - began, gpu: gpuTime, popupDrawn,
+             gpuMemory: remote ? undefined : gpuMemory(device) });
       popupDrawn = false;
     },
     inputDone(flags) {
       postMessage({ input: { ...inputs.shift(), flags } });
     },
     // Past two, drawing more would only add delay.
-    gpuBehind() { return waiting = inFlight >= 2; },
+    gpuBehind() {
+      waiting = inFlight >= 2;
+      pace?.tick(performance.now(), waiting);
+      return waiting;
+    },
     sentUpload(texture) {
       const failed = ({ message }) => {
         console.warn(`A video frame was not drawn: ${message}`);
@@ -115,8 +128,16 @@ export async function serve({ port, canvases, gpu }, Module, exports) {
                  scale);
     engine.free(pointer);
   }
+  // This thread's part of the timing report.
+  function timing(on) {
+    const json = exports().timing(on ? 1 : 0);
+    const frames = pace?.report();
+    pace = on ? createPace() : null;
+    if (!on) post({ type: 'threadTiming', json, frames });
+  }
   port.onmessage = ({ data }) => {
     if (data.type === 'gpu') receive(data);
+    else if (data.type === 'timing') timing(data.on);
     else input(data);
   };
   addEventListener('message', ({ data }) => {

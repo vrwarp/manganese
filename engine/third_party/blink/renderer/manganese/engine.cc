@@ -13,6 +13,7 @@
 #include <malloc.h>
 #include <stdint.h>
 
+#include "base/memory/discardable_memory_allocator.h"
 #include "base/containers/span.h"
 #include "base/no_destructor.h"
 #include "base/run_loop.h"
@@ -59,7 +60,9 @@
 #include "third_party/blink/renderer/platform/graphics/paint/paint_record_builder.h"
 #include "third_party/abseil-cpp/absl/strings/str_format.h"
 #include "third_party/blink/renderer/platform/heap/process_heap.h"
+#include "third_party/blink/renderer/platform/graphics/image_decoding_store.h"
 #include "third_party/blink/renderer/platform/heap/thread_state.h"
+#include "third_party/blink/renderer/platform/loader/fetch/memory_cache.h"
 #include "third_party/blink/renderer/platform/wtf/allocator/partitions.h"
 #include "v8/include/manganese-timing.h"
 #include "v8/include/v8-isolate.h"
@@ -714,10 +717,15 @@ EMSCRIPTEN_KEEPALIVE const char* manganese_memory() {
   v8::HeapStatistics script;
   v8::Isolate::GetCurrent()->GetHeapStatistics(&script);
   const struct mallinfo all = mallinfo();
+  const blink::MemoryCache::Statistics files =
+      blink::MemoryCache::Get()->GetStatistics();
+  const manganese::GpuMemory& graphics = manganese::GetGpuMemory();
   *json = absl::StrFormat(
       R"({"script":%d,"scriptHeld":%d,"scriptOutside":%d,"page":%d,)"
       R"("pageHeld":%d,"buffers":%d,"malloc":%d,"mallocHeld":%d,)"
-      R"("contexts":%d,"detached":%d,"collections":%d})",
+      R"("contexts":%d,"detached":%d,"collections":%d,)"
+      R"("decoded":%d,"decoders":%d,"pictureFiles":%d,"otherFiles":%d,)"
+      R"("tiles":%d,"uploaded":%d,"skia":%d})",
       script.used_heap_size(), script.total_physical_size(),
       script.external_memory(), blink::ProcessHeap::TotalAllocatedObjectSize(),
       blink::ProcessHeap::TotalAllocatedSpace(),
@@ -725,7 +733,14 @@ EMSCRIPTEN_KEEPALIVE const char* manganese_memory() {
       static_cast<size_t>(static_cast<uint32_t>(all.uordblks)),
       static_cast<size_t>(static_cast<uint32_t>(all.arena)),
       script.number_of_native_contexts(), script.number_of_detached_contexts(),
-      manganese::CollectionsOfDroppedFrames());
+      manganese::CollectionsOfDroppedFrames(),
+      base::DiscardableMemoryAllocator::GetInstance()->GetBytesAllocated(),
+      blink::ImageDecodingStore::Instance().MemoryUsageInBytes(),
+      // As they came, not what they would take as pixels.
+      files.images.encoded_size,
+      files.css_style_sheets.size + files.scripts.size +
+          files.xsl_style_sheets.size + files.fonts.size + files.other.size,
+      graphics.tiles.load(), graphics.uploaded.load(), graphics.skia.load());
   return json->c_str();
 }
 

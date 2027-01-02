@@ -386,6 +386,60 @@ const checks = {
     return app;
   },
 
+  // The memory report says what there is, and sees a picture come and go.
+  async memory(name) {
+    const app = await App.open(name, {
+      '/': `<body>Hello<script>
+        const canvas = new OffscreenCanvas(3000, 2000);
+        const context = canvas.getContext('2d');
+        for (let i = 0; i < 300; ++i) {
+          context.fillStyle = 'hsl(' + i * 7 + ' 90% 50%)';
+          context.fillRect(i * 10, i * 6 % 2000, 500, 300);
+        }
+        onkeydown = async () => {
+          const image = new Image();
+          image.src = URL.createObjectURL(await canvas.convertToBlob());
+          await image.decode();
+          document.body.replaceChildren(image);
+          requestAnimationFrame(() => setTimeout(() => console.log('T shown'), 500));
+        };</script>${READY}`,
+    });
+    const { page } = app;
+    const report = async () => {
+      await page.locator('#settings-button').click();
+      await page.locator('#tab-developer').click();
+      await page.locator('#memory-show').click();
+      const area = page.locator('textarea[aria-label="Memory report"]');
+      await area.waitFor();
+      const text = await area.inputValue();
+      await page.locator('dialog[open] button:has-text("Close")').click();
+      return (name) => {
+        const found = new RegExp(`^ *${name} +([\\d.]+)`, 'm').exec(text);
+        if (!found) throw new Error(`no ${name} in the report:\n${text}`);
+        return Number(found[1]);
+      };
+    };
+    const before = await report();
+    if (before('Engine, in all') < 200 || before('in use') < 20 ||
+        before('scripts') <= 0 || before('pages') <= 0) {
+      throw new Error('the engine has too little');
+    }
+    if (before('Graphics') < 1 || before('textures') < 1) {
+      throw new Error('the GPU has nothing');
+    }
+    await app.click(300, 400);
+    await page.keyboard.press('a');
+    await app.hears('shown');
+    const after = await report();
+    // 24 MB, as pixels.
+    if (after('Graphics') - before('Graphics') < 20 &&
+        after('uploaded pictures') - before('uploaded pictures') < 20) {
+      throw new Error(`a picture of 24 MB, and the GPU went from ${
+          before('Graphics')} to ${after('Graphics')}`);
+    }
+    return app;
+  },
+
   // A page scrolls by wheel and by finger while its JavaScript runs, and then
   // knows where it is. One that prevents it stays where it was.
   async scroll(name) {
@@ -1337,10 +1391,15 @@ const checks = {
     await app.page.click('#timing-start');
     await app.hears('laid out');
     await app.page.click('text=Stop and show');
-    const report = app.page.locator('dialog.timing textarea');
+    const report = app.page.locator('textarea[aria-label="Timing report"]');
     await report.waitFor();
     const count = Number(/^collect.*?(\d+)$/m.exec(await report.inputValue())[1]);
     if (count > 40) throw new Error(`${count} collections for 100 layouts`);
+    // The compositor's thread has its own part, with the frames.
+    if (options['compositor-thread'] &&
+        !/compositor's thread\nFrames: \d+/.test(await report.inputValue())) {
+      throw new Error('nothing of the compositor in the report');
+    }
     return app;
   },
   // A first visit to the published site: nothing starts until this is answered.
