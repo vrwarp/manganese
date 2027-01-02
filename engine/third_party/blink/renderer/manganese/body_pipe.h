@@ -22,8 +22,8 @@ namespace manganese {
 class BodyPipe {
  public:
   // `written` hears of bytes that have left this object for the pipe. It must
-  // not destroy it.
-  explicit BodyPipe(base::RepeatingCallback<void(size_t)> written);
+  // not destroy it. `length` is the body's, or -1 if that is not known.
+  BodyPipe(int64_t length, base::RepeatingCallback<void(size_t)> written);
   ~BodyPipe();
 
   // The reading end. Once.

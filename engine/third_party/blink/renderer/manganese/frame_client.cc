@@ -149,8 +149,10 @@ class FrameClientImpl final : public FrameClient {
     }
     CancelFetch();
     from_host_ = true;
+    const bool reload =
+        params->frame_load_type == blink::WebFrameLoadType::kReload;
     fetch_ = DocumentFetch::FromHost(
-        url, base::BindOnce(&FrameClientImpl::OnDocument,
+        url, reload, base::BindOnce(&FrameClientImpl::OnDocument,
                             navigation_factory_.GetWeakPtr(),
                             std::move(params), NavigationSource()));
   }
@@ -160,6 +162,7 @@ class FrameClientImpl final : public FrameClient {
     CancelFetch();
     fetch_ = DocumentFetch::FromHistory(
         static_cast<blink::WebLocalFrame*>(frame_), url, source,
+        /*traversal=*/false,
         base::BindOnce(&FrameClientImpl::OnDocument,
                        navigation_factory_.GetWeakPtr(),
                        LinkParams(url, source),
@@ -578,7 +581,7 @@ class FrameClientImpl final : public FrameClient {
       CommitBlocked(std::move(params), state.source);
     } else {
       fetch_ = DocumentFetch::FromHistory(
-          frame_, GURL(state.url), state.source,
+          frame_, GURL(state.url), state.source, /*traversal=*/true,
           base::BindOnce(&FrameClientImpl::OnDocument,
                          navigation_factory_.GetWeakPtr(), std::move(params),
                          state.source));

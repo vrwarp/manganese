@@ -11,6 +11,7 @@
 #include "base/functional/bind.h"
 #include "base/memory/ptr_util.h"
 #include "base/strings/string_util.h"
+#include "net/base/load_flags.h"
 #include "services/network/public/cpp/resource_request.h"
 #include "services/network/public/cpp/resource_request_body.h"
 #include "third_party/blink/public/platform/web_url_request.h"
@@ -72,6 +73,12 @@ std::unique_ptr<DocumentFetch> DocumentFetch::FromPage(
   if (resubmission) {
     context.method = "GET";
   }
+  if (info.frame_load_type == blink::WebFrameLoadType::kReload) {
+    context.load_flags = net::LOAD_VALIDATE_CACHE;
+  } else if (info.frame_load_type ==
+             blink::WebFrameLoadType::kReloadBypassingCache) {
+    context.load_flags = net::LOAD_BYPASS_CACHE;
+  }
   if (request.RequestorOrigin()) {
     context.initiator = request.RequestorOrigin()->ToUrlOrigin();
   }
@@ -111,12 +118,16 @@ std::unique_ptr<DocumentFetch> DocumentFetch::FromHistory(
     blink::WebLocalFrame* frame,
     const GURL& url,
     const NavigationSource& source,
+    bool traversal,
     HostFetchCallback callback) {
   auto fetch = base::WrapUnique(new DocumentFetch(std::move(callback)));
   if (source.initiator_origin) {
     fetch->context_.initiator = source.initiator_origin->ToUrlOrigin();
   }
   fetch->context_.referrer = GURL(source.referrer);
+  // As it was, if that is still here.
+  fetch->context_.load_flags =
+      traversal ? net::LOAD_SKIP_CACHE_VALIDATION : 0;
   fetch->SetFrame(frame);
   fetch->Start(url, kAccept, std::string());
   return fetch;
@@ -124,9 +135,11 @@ std::unique_ptr<DocumentFetch> DocumentFetch::FromHistory(
 
 std::unique_ptr<DocumentFetch> DocumentFetch::FromHost(
     const GURL& url,
+    bool reload,
     HostFetchCallback callback) {
   auto fetch = base::WrapUnique(new DocumentFetch(std::move(callback)));
   fetch->context_.user_activated = true;
+  fetch->context_.load_flags = reload ? net::LOAD_VALIDATE_CACHE : 0;
   fetch->Start(url, kAccept, std::string());
   return fetch;
 }

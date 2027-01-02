@@ -5,6 +5,7 @@
 #include "mojo/public/cpp/system/data_pipe.h"
 #include "base/strings/strcat.h"
 #include "net/http/http_status_code.h"
+#include "net/base/load_flags.h"
 #include "net/base/schemeful_site.h"
 #include "services/network/public/cpp/is_potentially_trustworthy.h"
 #include "services/network/public/cpp/request_destination.h"
@@ -277,6 +278,37 @@ std::string MetadataHeaders(const RequestContext& context, const GURL& url) {
   return headers;
 }
 
+// For shell/http-cache.js, and not sent: how the answer may be kept, and whose
+// it is then. Each site's page has what it gets to itself, and so does a frame,
+// and a page that another site leads to.
+std::string KeepLine(const RequestContext& context, const GURL& url) {
+  const net::SchemefulSite site(context.top_frame_origin);
+  if (context.method != "GET" || site.opaque()) {
+    return std::string();
+  }
+  const int flags = context.load_flags;
+  const char* mode = flags & net::LOAD_DISABLE_CACHE           ? "no-store"
+                     : flags & net::LOAD_ONLY_FROM_CACHE       ? "only-if-cached"
+                     : flags & net::LOAD_BYPASS_CACHE          ? "reload"
+                     : flags & net::LOAD_SKIP_CACHE_VALIDATION ? "force-cache"
+                     : flags & net::LOAD_VALIDATE_CACHE        ? "no-cache"
+                                                               : "default";
+  const bool navigation =
+      context.mode == network::mojom::RequestMode::kNavigate;
+  const char* part = "";
+  if (navigation && !context.main_frame_navigation) {
+    part = "|frame";
+  } else if (navigation && context.initiator &&
+             net::SchemefulSite(*context.initiator) != net::SchemefulSite(url)) {
+    part = "|led";
+  } else if (context.credentials ==
+             network::mojom::CredentialsMode::kOmit) {
+    part = "|anonymous";
+  }
+  return base::StrCat(
+      {"x-manganese-keep: ", mode, " ", site.Serialize(), part, "\n"});
+}
+
 int SendToHost(const GURL& url,
                const std::string& method,
                const std::string& headers,
@@ -439,6 +471,7 @@ void FetchLoader::LoadAsynchronously(
   context.site_for_cookies = request->site_for_cookies;
   context.initiator = request->request_initiator;
   context.destination = request->destination;
+  context.load_flags = request->load_flags;
   if (top_frame_origin) {
     context.top_frame_origin = top_frame_origin->ToUrlOrigin();
   }
@@ -627,8 +660,9 @@ void FetchLoader::OnHead(HostResponse head, int64_t length) {
     return;
   }
   // A pipe, as from the network service: not every consumer takes a buffer.
-  pipe_ = std::make_unique<BodyPipe>(base::BindRepeating(
-      &FetchLoader::OnBodyWritten, weak_factory_.GetWeakPtr()));
+  pipe_ = std::make_unique<BodyPipe>(
+      length, base::BindRepeating(&FetchLoader::OnBodyWritten,
+                                  weak_factory_.GetWeakPtr()));
   client_->DidReceiveResponse(response, pipe_->TakeConsumer(), std::nullopt);
 }
 
@@ -681,8 +715,11 @@ void FetchLoader::Finish(bool ok) {
 }
 
 void FetchLoader::Fail() {
+  // Blink asks for a font from the cache alone at first. This tells it to ask
+  // again without.
+  const bool missed = request_->load_flags & net::LOAD_ONLY_FROM_CACHE;
   client_->DidFail(
-      blink::WebURLError(net::ERR_FAILED,
+      blink::WebURLError(missed ? net::ERR_CACHE_MISS : net::ERR_FAILED,
                          blink::WebURL(blink::KURL(request_->url))),
       base::TimeTicks::Now(), 0, 0, 0);
 }
@@ -703,8 +740,9 @@ EMSCRIPTEN_KEEPALIVE char* manganese_hop_request(int id,
   manganese::RequestContext& context = it->second.context;
   const std::string headers =
       manganese::RequestHopHeaders(context, GURL(url), method);
-  return strdup(
-      (headers + manganese::MetadataHeaders(context, GURL(url))).c_str());
+  return strdup((headers + manganese::MetadataHeaders(context, GURL(url)) +
+                 manganese::KeepLine(context, GURL(url)))
+                    .c_str());
 }
 
 // And with each hop's answer, Set-Cookie headers included.
