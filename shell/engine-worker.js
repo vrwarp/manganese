@@ -13,6 +13,7 @@ import { gpuMemory, openDevice } from './gpu-device.js';
 import { createPace } from './pace.js';
 import { receive, remoteDevice } from './gpu-remote.js';
 import { clipboardWorker } from './clipboard-worker.js';
+import { HttpCache, NotKept } from './http-cache.js';
 import { HttpClient } from './http.js';
 import { measureStack } from './stack.js';
 import { loadCookies, saveCookies } from './cookie-jar.js';
@@ -38,6 +39,7 @@ let gpuQueue;
 let ownDevice = null;  // Unless the page or the compositor's thread has it.
 let compositorThread;  // Its Worker, if it has one. It then has the GPU.
 let http;  // HttpClient
+const files = new HttpCache();
 let threads = false;  // Whether the engine's memory is shared.
 let packed = false;  // The engine and fonts are stored as .gz files.
 const inFlight = new Map();  // By id: { controller, unread, wake }.
@@ -82,7 +84,7 @@ async function openHttp(relay) {
     throw new Error('dist/roots.pem holds no certificates');
   }
   tls._free(address);
-  return new HttpClient(relay, tls);
+  return new HttpClient(relay, tls, files);
 }
 
 // "Name: value" lines, and back.
@@ -192,7 +194,10 @@ const host = {
       // A trap in the engine is a crash, not a failed request.
       if (error instanceof WebAssembly.RuntimeError) throw error;
       if (!inFlight.delete(id)) return;  // Cancelled.
-      postMessage({ type: 'console', level: 3, text: `${url}: ${error.message}` });
+      if (!(error instanceof NotKept)) {
+        postMessage({ type: 'console', level: 3,
+                      text: `${url}: ${error.message}` });
+      }
       if (headed) engine._manganese_response_end(id, 0);
       else respond(id, 0, url, '', 0);
     }
@@ -670,6 +675,7 @@ const commands = {
   },
   clearCookies() {
     engine._manganese_cookies_clear();
+    files.clear();  // What sites could tell a user by.
   },
   // With the size of where it is shown, which the tab before it may not get.
   // `beside` is the other one that stays to be seen: {id, width, height}.

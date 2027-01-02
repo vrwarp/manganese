@@ -52,7 +52,8 @@ const freePort = async () => {
   return port;
 };
 
-// One run of the app. `pages` maps paths to HTML, or to [type, body]; the page
+// One run of the app. `pages` maps paths to HTML, to [type, body] or to a function
+// that takes the request and the reply; the page
 // at / is opened. Pages say things with console.log('T ...').
 class App {
   static async open(name, pages, { hash = '', flags = [], context = {}, init } = {}) {
@@ -66,6 +67,7 @@ class App {
       if (request.url === '/headers') return reply.end(JSON.stringify(request.headers));
       const page = pages[request.url.split('?')[0]];
       if (!page) return reply.writeHead(404).end();
+      if (typeof page === 'function') return page(request, reply);
       const [type, body] = Array.isArray(page) ? page : ['text/html', page];
       reply.writeHead(200, { 'content-type': type }).end(body);
     });
@@ -1252,6 +1254,60 @@ const checks = {
     await app.until('the report', () => app.page.evaluate(() =>
         [...document.querySelectorAll('#view textarea, #view pre')].some((one) =>
             /WebGPU device lost/.test(one.value ?? one.textContent))));
+    return app;
+  },
+  // Files are kept for as long as the site says, also for another engine.
+  async kept(name) {
+    const asked = {};
+    const count = (make) => (request, response) => {
+      const at = request.url;
+      asked[at] = (asked[at] ?? 0) + 1;
+      make(request, response, asked[at]);
+    };
+    const app = await App.open(name, {
+      '/lasting': count((request, response, n) => {
+        response.setHeader('cache-control', 'max-age=3600, immutable');
+        response.end(`lasting ${n}`);
+      }),
+      '/asks': count((request, response) => {
+        response.setHeader('etag', '"1"');
+        response.setHeader('cache-control', 'no-cache');
+        response.statusCode = request.headers['if-none-match'] === '"1"' ? 304 : 200;
+        response.end(response.statusCode === 200 ? 'asks' : undefined);
+      }),
+      '/never': count((request, response, n) => {
+        response.setHeader('cache-control', 'no-store');
+        response.end(`never ${n}`);
+      }),
+      '/': `${READY}<script>onload = async () => {
+        const get = async (url) => (await fetch(url)).text();
+        // At once, so that the later ones wait for the first.
+        const all = await Promise.all(Array.from({ length: 50 }, () => get('/lasting')));
+        console.log('T kept ' + [new Set(all).size, all[0], await get('/asks'),
+            await get('/asks'), await get('/never'), await get('/never')].join());
+      };</script>` });
+    equal(await app.hears('kept '), 'kept 1,lasting 1,asks,asks,never 1,never 2', 'it');
+    equal(JSON.stringify(asked), '{"/lasting":1,"/asks":2,"/never":2}', 'the server');
+    await app.page.reload();
+    equal(await app.hears('kept ', 40000), 'kept 1,lasting 1,asks,asks,never 3,never 4',
+          'another engine');
+    return app;
+  },
+  // More downloads that wait to be read than there was memory for, or files.
+  async flood(name) {
+    const app = await App.open(name, {
+      '/file': ['text/plain', 'x'.repeat(20000)],
+      '/': `${READY}<script>onload = async () => {
+        const all = [];
+        for (let i = 0; i < 2400; i += 100) {
+          all.push(...await Promise.all(Array.from({ length: 100 },
+              (_, j) => fetch('/file?' + (i + j)))));
+        }
+        let size = 0;
+        for (const one of all) size += (await one.text()).length;
+        console.log('T flood ' + size);
+      };</script>` });
+    equal(await app.hears('flood ', 60000), 'flood 48000000', 'it');
     return app;
   },
   // A site whose service worker keeps it opens without its server, also in another

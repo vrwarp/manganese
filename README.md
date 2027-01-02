@@ -194,7 +194,8 @@ Chromium.
   Safari.
 - YouTube's pages load and search, but whether its videos play depends on
   YouTube accepting where you connect from: from the build machine it refused
-  them. There is no Cache Storage (`caches` is absent).
+  them.
+- Files are kept as HTTP says, up to 300 MB, for each site apart.
 - WebSockets, server-sent events and streamed `fetch` bodies work, over
   HTTP/1.1. WebSockets have no `permessage-deflate`. A Wisp
   client cannot slow a sender, so what a page is slow to read waits in the
