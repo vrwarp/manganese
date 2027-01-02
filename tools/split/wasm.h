@@ -85,7 +85,7 @@ inline void PutSection(Bytes& out, int id, const Bytes& content) {
 }
 
 // What an instruction says besides what it does, if it matters to us.
-enum class Immediate { kNone, kFunction, kGlobal, kType, kSignedType };
+enum class Immediate { kNone, kFunction, kGlobal, kType, kSignedType, kTable };
 
 // Goes over the instructions from `p` to `end`. For one with an index that may
 // have to change, `found` is told its first byte and where the index is.
@@ -113,8 +113,8 @@ inline void Walk(
           immediate = Immediate::kSignedType;
         }
         break;
-      case 0x0c: case 0x0d: case 0x20: case 0x21: case 0x22: case 0x25:
-      case 0x26: case 0x3f: case 0x40:
+      case 0x0c: case 0x0d: case 0x20: case 0x21: case 0x22: case 0x26:
+      case 0x3f: case 0x40:
         ReadU(p);
         break;
       case 0x0e:
@@ -130,6 +130,10 @@ inline void Walk(
         ReadU(p);
         ReadU(p);
         immediate = Immediate::kType;
+        break;
+      case 0x25:
+        ReadU(p);
+        immediate = Immediate::kTable;
         break;
       case 0x1c:
         for (uint64_t n = ReadU(p); n; --n) {

@@ -45,3 +45,10 @@ shrinks. Storage does not count.
 
   So **about 675 MB less, and 850 at the peak**. To it come 25 MB of compressed pieces in the engine's memory and about 0.5–1 MB for each piece that is used. What is left: full checks, and what the look before each call costs in speed.
 
+- A mistake found by the checks: key presses did nothing, as the engine also reads the table to find out a function's type. Such reads look first now as well.
+- Full checks of the split engine: 48 of 48 without threads and 47 of 47 with the compositor's thread; three other modes still running (2:56).
+- Real pages use more functions than our checks: news.ycombinator.com 38,839, and with Wikipedia 55,105, YouTube 70,252, TRELLIS.3 73,837, DuckDuckGo's pictures 74,116 in all.
+
+- All checks pass in all five modes (48, 47, 45, 45, 45). Speed, the jobs of `compare.html` twice with each: 0.985 of the time once warm and 1.03 the first time, which is noise.
+- To be published with the 92,599 functions that our checks and ten real pages use: 333 MB with three threads and 371 at the peak, and not 917 and 1,092. With only what the checks use it is 242, but then real pages load many pieces. Which functions to keep together is for another experiment.
+

@@ -75,6 +75,43 @@ async function load(path, type) {
                       { headers: { 'content-type': type } });
 }
 
+// Only what of the engine is always needed is in its module (tools/split/split.cc).
+// What may be needed goes into its memory, compressed, where all its threads can
+// get it (pieces.js), and its data to where it belongs: for each part, the address
+// and the size come first.
+async function placeRest({ exports }, memory, pieces, data) {
+  const [packed, parts] = await Promise.all([pieces, data].map(async (reply) => {
+    const answer = await reply;
+    if (!answer.ok) throw new Error(`${answer.url}: ${answer.status}`);
+    return new Uint8Array(await answer.arrayBuffer());
+  }));
+  const numbers = new DataView(parts.buffer);
+  let all = new Uint8Array(memory.buffer);
+  for (let at = 0; at < parts.length;) {
+    const size = numbers.getUint32(at + 4, true);
+    const to = numbers.getUint32(at, true);
+    at += 8;
+    if (to) {
+      all.set(parts.subarray(at, at + size), to);
+    } else {
+      // For each place of the function table, in which piece it is, if in one.
+      const missing = exports.manganese_pieces(1) >>> 0;
+      const piece = exports.manganese_pieces(2) >>> 0;
+      for (let i = 0; i < size / 2; ++i) {
+        if (numbers.getUint16(at + i * 2, true) !== 0xffff) all[missing + i] = 1;
+      }
+      all.set(parts.subarray(at, at + size), piece);
+    }
+    at += size;
+  }
+  const address = exports.malloc(packed.length) >>> 0;
+  if (!address) throw new Error('no memory for its pieces');
+  all = new Uint8Array(memory.buffer);  // It may have grown.
+  all.set(packed, address);
+  new DataView(memory.buffer).setUint32(exports.manganese_pieces(0) >>> 0, address,
+                                        true);
+}
+
 async function openHttp(relay) {
   const [tls, roots] = await Promise.all([
     createTls(), fetch(new URL('./dist/roots.pem', import.meta.url))]);
@@ -625,19 +662,26 @@ const commands = {
     let instance;
     threads = crossOriginIsolated && site.threads;
     if (!threads) host.console(1, 'No memory to share between threads here');
+    // As the engine was linked (BUILD.gn): 256 MB at first and 2 GB at most.
+    const memory = new WebAssembly.Memory(
+        { initial: 4096, maximum: 32768, shared: threads });
     engine = await createEngine({
       host,
-      // As the engine was linked (BUILD.gn): 256 MB at first and 2 GB at most.
-      wasmMemory: new WebAssembly.Memory(
-          { initial: 4096, maximum: 32768, shared: threads }),
+      wasmMemory: memory,
       preinitializedWebGPUDevice: device,
       instantiateWasm(imports, done) {
         prepareImports(imports, showDialog);
+        // Without them while working on the engine, unless it was split.
+        const rest = [  // The first is compressed as it is.
+          fetch(new URL('./dist/manganese.pieces', import.meta.url)),
+          load('./dist/manganese.data', 'application/octet-stream')];
+        rest.forEach((one) => one.catch(() => {}));  // Waited for below.
         load('./dist/manganese.wasm', 'application/wasm')
             .then((reply) => WebAssembly.instantiateStreaming(
                 threads ? reply : unshare(reply, imports), imports))
-            .then(({ instance: made, module }) => {
+            .then(async ({ instance: made, module }) => {
               instance = made;
+              if (made.exports.is_split) await placeRest(made, memory, ...rest);
               done(made, module);
             })
             .catch((error) => postMessage({

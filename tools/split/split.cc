@@ -11,7 +11,7 @@
 // there when it is told to load a piece (manganese_load_piece()), and until then
 // their places are empty: even a stub costs much in each of them. So whoever
 // calls sees to it first. Where it is known what is called, that is a check of
-// whether the piece was loaded; where a pointer is called, a look at a table in
+// whether the piece was loaded; where a pointer is called or asked about, a look at a table in
 // memory of what is missing (the engine's pieces.cc). JavaScript is never on the
 // stack while one of these functions runs, as it could not be suspended then.
 //
@@ -157,7 +157,7 @@ bool CallsPointers(uint32_t function) {
   bool result = false;
   Walk(BodyOf(function).code, BodyOf(function).end,
        [&](auto*, int op, Immediate, auto*, auto*) {
-         result |= op == 0x11 || op == 0x13;
+         result |= op == 0x11 || op == 0x13 || op == 0x25;
        });
   return result;
 }
@@ -287,10 +287,15 @@ Bytes PieceOf(const std::vector<uint32_t>& functions) {
       if (immediate == Immediate::kSignedType) {
         Put(body, start, at);
         PutS(body, type(ReadS(p)));
-      } else if (immediate == Immediate::kType) {
+      } else if (immediate == Immediate::kType ||
+                 immediate == Immediate::kTable) {
         Bytes call;
         PutIndirect(call, false, type(m.functions[find]), SlotOf(find));
         PutLook(body, local, call);
+        if (immediate == Immediate::kTable) {
+          Put(body, start, after);
+          return;
+        }
         body.push_back(op);
         PutU(body, type(ReadU(p)));
         Put(body, p, after);
@@ -501,7 +506,7 @@ int main(int argc, char** argv) {
     const uint8_t* done = b.code;
     Walk(b.code, b.end, [&](auto* start, int op, Immediate immediate, auto* at,
                             auto* after) {
-      if (immediate == Immediate::kType) {
+      if (immediate == Immediate::kType || immediate == Immediate::kTable) {
         Put(body, done, start);
         done = start;
         Bytes call = {0x10};
