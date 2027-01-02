@@ -5,6 +5,7 @@
 
 #include "third_party/blink/renderer/manganese/frame_renderer.h"
 
+#include <algorithm>
 #include <optional>
 #include <utility>
 
@@ -25,6 +26,7 @@
 #include "third_party/skia/include/core/SkPath.h"
 #include "third_party/skia/include/core/SkRRect.h"
 #include "third_party/skia/include/core/SkShader.h"
+#include "third_party/skia/include/core/SkSurface.h"
 #include "third_party/skia/include/effects/SkImageFilters.h"
 #include "third_party/skia/include/effects/SkShaderMaskFilter.h"
 #include "ui/gfx/geometry/rect_conversions.h"
@@ -114,9 +116,77 @@ void FrameRenderer::DrawPass(const viz::CompositorRenderPass& pass,
                              SkCanvas* canvas) {
   SkAutoCanvasRestore restore(canvas, /*doSave=*/true);
   canvas->translate(-pass.output_rect.x(), -pass.output_rect.y());
+  std::vector<const viz::DrawQuad*> quads;
   for (auto it = pass.quad_list.BackToFrontBegin();
        it != pass.quad_list.BackToFrontEnd(); ++it) {
-    DrawQuad(**it, canvas);
+    quads.push_back(*it);
+  }
+  for (size_t i = 0; i < quads.size(); ++i) {
+    if (BackdropPass(*quads[i]) && !backdrops_.contains(quads[i])) {
+      TakeBackdrops(quads, i, pass.output_rect.OffsetFromOrigin(), canvas);
+    }
+    DrawQuad(*quads[i], canvas);
+  }
+  backdrops_.clear();
+}
+
+const viz::CompositorRenderPass* FrameRenderer::BackdropPass(
+    const viz::DrawQuad& quad) const {
+  if (quad.material != viz::DrawQuad::Material::kCompositorRenderPass ||
+      quad.visible_rect.IsEmpty() || quad.shared_quad_state->opacity <= 0) {
+    return nullptr;
+  }
+  const auto pass = passes_.find(
+      viz::CompositorRenderPassDrawQuad::MaterialCast(&quad)->render_pass_id);
+  return pass != passes_.end() && !pass->second->backdrop_filters.IsEmpty()
+             ? pass->second
+             : nullptr;
+}
+
+// To read what has been drawn, the GPU has to store the whole screen, and load it
+// again to go on: as much as to draw it. So that is done once for many.
+void FrameRenderer::TakeBackdrops(
+    const std::vector<const viz::DrawQuad*>& quads,
+    size_t index,
+    const gfx::Vector2d& offset,
+    SkCanvas* canvas) {
+  SkSurface* surface = canvas->getSurface();
+  if (!surface) {
+    return;
+  }
+  const gfx::Rect all(surface->width(), surface->height());
+  std::vector<gfx::Rect> drawn;  // By those from `index` on.
+  for (size_t i = index; i < quads.size(); ++i) {
+    const viz::DrawQuad& quad = *quads[i];
+    const viz::SharedQuadState& state = *quad.shared_quad_state;
+    gfx::Rect rect = cc::MathUtil::MapEnclosingClippedRect(
+        state.quad_to_target_transform, quad.visible_rect);
+    if (state.clip_rect) {
+      rect.Intersect(*state.clip_rect);
+    }
+    rect.Offset(-offset);
+    rect.Intersect(all);
+    const viz::CompositorRenderPass* pass = BackdropPass(quad);
+    // Turned ones are rare, and drawn without this.
+    if (pass && !rect.IsEmpty() &&
+        state.quad_to_target_transform.IsPositiveScaleOrTranslation() &&
+        std::ranges::none_of(drawn, [&](const gfx::Rect& other) {
+          return other.Intersects(rect);
+        })) {
+      const SkIRect part = gfx::RectToSkIRect(rect);
+      if (sk_sp<SkImage> image = surface->makeImageSnapshot(part)) {
+        backdrops_[&quad] = {std::move(image), rect};
+      }
+    }
+    if (quad.material == viz::DrawQuad::Material::kCompositorRenderPass) {
+      const auto own = passes_.find(
+          viz::CompositorRenderPassDrawQuad::MaterialCast(&quad)
+              ->render_pass_id);
+      if (own != passes_.end() && own->second->filters.HasFilterThatMovesPixels()) {
+        rect = all;  // A shadow, for instance.
+      }
+    }
+    drawn.push_back(rect);
   }
 }
 
@@ -147,7 +217,9 @@ void FrameRenderer::DrawQuad(const viz::DrawQuad& quad, SkCanvas* canvas) {
       state.blend_mode != SkBlendMode::kSrcOver) {
     paint.setAlphaf(state.opacity);
     paint.setBlendMode(state.blend_mode);
-  } else {
+  } else if (!paint.isAntiAlias()) {
+    // Smoothed edges would have to be mixed with what is there, for which the GPU
+    // stores and loads the whole screen. Opaque, it looks the same by kSrcOver.
     paint.setBlendMode(SkBlendMode::kSrc);
   }
 
@@ -295,6 +367,19 @@ void FrameRenderer::DrawBackdrop(
   }
   SkPaint paint;
   paint.setAlphaf(quad.shared_quad_state->opacity);
+  if (const auto taken = backdrops_.find(&quad); taken != backdrops_.end()) {
+    paint.setImageFilter(filter);
+    // From the canvas's pixels to those of the quad.
+    SkMatrix back;
+    if (canvas->getTotalMatrix().invert(&back)) {
+      canvas->drawImageRect(
+          taken->second.image,
+          back.mapRect(gfx::RectToSkRect(taken->second.rect)),
+          SkSamplingOptions(SkFilterMode::kLinear), &paint);
+      return;
+    }
+    paint.setImageFilter(nullptr);
+  }
   const SkRect layer = gfx::RectToSkRect(bounds);
   canvas->saveLayer(SkCanvas::SaveLayerRec(&layer, &paint, filter.get(), 0));
   canvas->restore();
