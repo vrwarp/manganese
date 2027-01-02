@@ -24,6 +24,7 @@ export async function serve({ port, canvases, gpu }, Module, exports) {
   let began = 0;
   let frame;  // A video's, which is being copied.
   let remote, device;
+  const inputs = [];  // That the engine has yet to answer, in order.
 
   if (gpu) {
     device = remote = remoteDevice(gpu, post);
@@ -77,6 +78,9 @@ export async function serve({ port, canvases, gpu }, Module, exports) {
       post({ type: 'frame', time: submitted - began, gpu: gpuTime, popupDrawn });
       popupDrawn = false;
     },
+    inputDone(flags) {
+      postMessage({ input: { ...inputs.shift(), flags } });
+    },
     // Past two, drawing more would only add delay.
     gpuBehind() { return waiting = inFlight >= 2; },
     sentUpload(texture) {
@@ -96,7 +100,25 @@ export async function serve({ port, canvases, gpu }, Module, exports) {
     },
   };
 
-  port.onmessage = ({ data }) => receive(data);
+  // Touches and the wheel, before the engine's main thread has them: see
+  // compositor_input.h.
+  function input(data) {
+    const { scale } = data;
+    const values = data.type === 'touch' ? data.samples.flat()
+        : [data.x / scale, data.y / scale, data.dx / scale, data.dy / scale,
+           data.modifiers];
+    const engine = exports();
+    const pointer = engine.malloc(values.length * 8);
+    new Float64Array(engine.buffer, pointer >>> 0, values.length).set(values);
+    inputs.push(data);
+    engine.input(data.type === 'touch' ? data.kind : 5, pointer, values.length,
+                 scale);
+    engine.free(pointer);
+  }
+  port.onmessage = ({ data }) => {
+    if (data.type === 'gpu') receive(data);
+    else input(data);
+  };
   addEventListener('message', ({ data }) => {
     if (data.videoFrame) {
       frame = data.videoFrame;

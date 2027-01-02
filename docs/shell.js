@@ -6,7 +6,7 @@ import { keepFastDuringInput } from './display-rate.js';
 import { openDevice } from './gpu-device.js';
 import { servePage } from './gpu-remote.js';
 import { createHome } from './home.js';
-import { keepUpdated } from './updates.js';
+import { keepUpdated, useNextVersion } from './updates.js';
 import { createFields } from './autofill.js';
 import { createKeyboard } from './keyboard.js';
 import { createSettings } from './settings.js';
@@ -52,11 +52,19 @@ const isStatic = document.documentElement.dataset.site === 'static';
 const STORAGE = 'site:';
 
 let ready = false;
+let line;  // To the compositor's own thread, if there is one: see below.
 let momentum = null;  // Of a touchpad's scrolling, where it is ours to add.
 
 const worker = new Worker('engine-worker.js', { type: 'module' });
 // Through the clipboard, which keeps input behind a paste it is gathering.
-const send = (type, values = {}) => clipboard.send({ type, ...values });
+const send = (type, values = {}) => {
+  // What scrolls goes by way of the compositor's thread, which may do it at once.
+  if (ready && line && (type === 'touch' || type === 'wheel')) {
+    line.port1.postMessage({ type, scale, ...values });
+  } else {
+    clipboard.send({ type, ...values });
+  }
+};
 const status = (text) => { $('status').textContent = text; };
 // `keys`, and the fields for this browser's AutoFill.
 const typing = $('fields');
@@ -332,8 +340,9 @@ const crashReport = createCrashReport({
   view: $('view'),
   about: () => ({ page: tabs.active.pending ?? tabs.active.url, scale,
                   size: viewSize(), version: $('version').textContent }),
-  reload() {
+  async reload() {
     tabs.save();
+    await useNextVersion();
     location.reload();
   },
 });
@@ -1031,7 +1040,7 @@ const device = drawsHere && await openDevice(
     ({ message }) => void report(`WebGPU: ${message}`));
 // The compositor on a thread of its own, if there can be one, which then makes
 // the calls to the GPU. It has its own line to this page.
-const line = compositor && compositorThread &&
+line = compositor && compositorThread &&
     parameters.get('threads') !== '0' && crossOriginIsolated &&
     WebAssembly.Suspending && Atomics.waitAsync && new MessageChannel();
 const drawer = line ? line.port1 : worker;
@@ -1050,6 +1059,7 @@ worker.postMessage({
   // For tests: 0 is what browsers that cannot share memory get.
   threads: parameters.get('threads') !== '0',
   touchScreen: touchScreen(), userAgent,
+  timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
   fonts: ['./dist/fonts/Arimo.ttf', './dist/fonts/Arimo-Italic.ttf',
           './dist/fonts/Tinos.ttf', './dist/fonts/Cousine.ttf',
           './dist/fonts/NotoSansSC.ttf', './dist/fonts/NotoColorEmoji.ttf'],

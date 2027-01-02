@@ -16,6 +16,15 @@ function ask(worker, command) {
   });
 }
 
+// Before this window starts again: a version that is ready is used then. Without
+// it a crash would come back with a reload, where the new one has it mended.
+export async function useNextVersion() {
+  const worker = navigator.serviceWorker?.controller;
+  if (!worker) return;
+  await Promise.race([ask(worker, 'next').catch(() => {}),
+                      new Promise((resolve) => setTimeout(resolve, 1500))]);
+}
+
 export async function keepUpdated({ version, button }) {
   if (!navigator.serviceWorker) {
     version.textContent = 'Not kept on this device';

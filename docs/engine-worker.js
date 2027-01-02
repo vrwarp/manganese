@@ -291,6 +291,10 @@ async function openCompositor(port, canvases, gpu) {
   }, [port, ...canvases]);
   const answer = await ready;
   if (answer.compositorReady) compositorThread = worker;
+  // Touches and the wheel come by way of it, as it may scroll by them at once.
+  worker.addEventListener('message', ({ data }) => {
+    if (data.input) onMessage({ data: data.input });
+  });
   return answer;
 }
 
@@ -403,6 +407,7 @@ let moveIsNew = false;  // It came since the last tick.
 const MOVES_END = 20;
 
 function merge(next) {
+  if (move?.flags !== next.flags) return false;
   // A finger's samples all go on, in one event.
   if (next.type === 'touch') {
     if (move?.type !== 'touch') return false;
@@ -612,6 +617,9 @@ const commands = {
     http = await opening;
     startMedia(engine, mediaTypes, gpuQueue);
     await touchCommands.configure(engine, touchScreen);
+    if (site.timeZone) {
+      withString(site.timeZone, (p) => engine._manganese_set_time_zone(p));
+    }
     if (site.userAgent) {
       withString(site.userAgent, (p) => engine._manganese_set_user_agent(p));
     }
@@ -733,8 +741,9 @@ const commands = {
   mouse({ kind, x, y, button, clicks, modifiers }) {
     engine._manganese_mouse(kind, x, y, button, clicks, modifiers);
   },
-  wheel({ x, y, dx, dy, modifiers }) {
-    engine._manganese_wheel(x, y, dx, dy, modifiers);
+  // `flags` say what the compositor's thread has done: compositor_input.h.
+  wheel({ x, y, dx, dy, modifiers, flags = 0 }) {
+    engine._manganese_wheel(x, y, dx, dy, modifiers, flags & 1);
   },
   key({ kind, key, code, keyCode, text, modifiers }) {
     withString(key, (k) => withString(code, (c) => withString(text, (t) =>
@@ -816,7 +825,7 @@ function crash(error, doing) {
                 text: `${error?.name}: ${error?.message}\n${error?.stack}` });
 }
 
-self.onmessage = async ({ data }) => {
+async function onMessage({ data }) {
   if (data.type === 'gpu') return receive(data);
   // Input during startup is dropped.
   if (!started && data.type !== 'start' && data.type !== 'resize') return;
@@ -846,7 +855,8 @@ self.onmessage = async ({ data }) => {
   } catch (error) {
     crash(error, data.type);
   }
-};
+}
+self.onmessage = onMessage;
 self.addEventListener('error', (event) => {
   crash(event.error ?? new Error(event.message), 'script');
 });

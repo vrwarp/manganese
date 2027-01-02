@@ -30,6 +30,9 @@ cc::LayerTreeSettings CompositorSettings(const gfx::Size& size, float scale);
 void SetSurface(const viz::LocalSurfaceId& id, int tab, bool shown);
 void ForgetSurface(const viz::LocalSurfaceId& id);
 
+// On the compositor's own thread: has frames begin, until none is wanted.
+void WantFrames();
+
 // The next two are for the host, without a thread for the compositor.
 
 // Starts a frame if the compositor wants one. Its parts run as tasks.

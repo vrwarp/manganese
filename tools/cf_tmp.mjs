@@ -1,0 +1,1186 @@
+#!/usr/bin/env node
+// Copyright 2027 The Manganese Authors
+// Use of this source code is governed by a BSD-style license that can be
+// found in the LICENSE file.
+
+// Uses manganese as a person would, in headless Chromium, on pages of its own,
+// and says of each feature whether it works:
+//
+//   node tools/check_features.mjs [options] [name ...]
+//
+//   --page-gpu      draw from the page, as in Safari
+//   --compositor    draw through Chromium's compositor
+//   --compositor-thread  the same, on a thread of its own
+//   --no-threads    without shared memory, as where browsers give none
+//   --shots DIR     screenshots of the end of each check
+//
+// Needs dist/ and Playwright. Exits with 1 if something failed.
+
+import { spawn } from 'node:child_process';
+import { mkdirSync, readFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { createRequire } from 'node:module';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { parseArgs } from 'node:util';
+
+const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
+const { values: options, positionals } = parseArgs({
+  allowPositionals: true,
+  options: {
+    'page-gpu': { type: 'boolean', default: false },
+    compositor: { type: 'boolean', default: false },
+    'no-threads': { type: 'boolean', default: false },
+    'compositor-thread': { type: 'boolean', default: false },
+    shots: { type: 'string' },
+  },
+});
+let playwright;
+try {
+  playwright = createRequire(import.meta.url)('playwright');
+} catch {
+  playwright = createRequire('/')('playwright');
+}
+const { chromium } = playwright;
+
+const listen = (server) => new Promise((resolve) =>
+    server.listen(0, () => resolve(server.address().port)));
+const freePort = async () => {
+  const server = createServer();
+  const port = await listen(server);
+  await new Promise((resolve) => server.close(resolve));
+  return port;
+};
+
+// One run of the app. `pages` maps paths to HTML, or to [type, body]; the page
+// at / is opened. Pages say things with console.log('T ...').
+class App {
+  static async open(name, pages, { hash = '', flags = [], context = {}, init } = {}) {
+    const app = new App();
+    app.name = name;
+    app.said = [];
+    app.problems = [];
+    app.requests = [];
+    app.site = createServer((request, reply) => {
+      app.requests.push([request.url, request.headers]);
+      if (request.url === '/headers') return reply.end(JSON.stringify(request.headers));
+      const page = pages[request.url.split('?')[0]];
+      if (!page) return reply.writeHead(404).end();
+      const [type, body] = Array.isArray(page) ? page : ['text/html', page];
+      reply.writeHead(200, { 'content-type': type }).end(body);
+    });
+    app.sitePort = await listen(app.site);
+    const port = await freePort();
+    // It must reach these pages directly, and not by way of a proxy.
+    const env = { ...process.env, HOST: '127.0.0.1', PORT: String(port),
+                  ALLOW_PRIVATE: '1' };
+    delete env.NODE_USE_ENV_PROXY;
+    app.relay = spawn('node', [path.join(ROOT, 'relay/relay.mjs')],
+                      { env, stdio: 'ignore' });
+    await new Promise((resolve) => setTimeout(resolve, 700));
+    app.browser = await chromium.launch({ args: [
+      '--enable-unsafe-webgpu', '--use-webgpu-adapter=swiftshader',
+      '--enable-features=Vulkan', '--use-vulkan=swiftshader',
+      '--use-angle=swiftshader', ...flags] });
+    const page = app.page = await (await app.browser.newContext(
+        { viewport: { width: 1024, height: 768 }, ...context })).newPage();
+    if (init) await page.addInitScript(init);
+    page.on('pageerror', (error) => app.problems.push(error.message));
+    page.on('console', (message) => {
+      const text = message.text();if(/skia/.test(text))console.log('C',text.slice(0,200).trim());
+      if (text.startsWith('T ')) app.said.push(text.slice(2).replace(/ \(http.*/, ''));
+      else if (/FATAL|RangeError|RuntimeError|is not a function/.test(text)) {
+        app.problems.push(text.slice(0, 300));
+      }
+    });
+    const scale = context.deviceScaleFactor ?? 1;
+    await page.goto(`http://127.0.0.1:${port}/#scale=${scale}${hash}` +
+        (options['page-gpu'] ? '&gpu=page' : '') +
+        (options.compositor ? '&compositor=1' : '') +
+        (options['compositor-thread'] ? '&compositor=1&compositor-thread=1' : '') +
+        (options['no-threads'] ? '&threads=0' : '') +
+        `&url=${encodeURIComponent(app.url('/'))}`);
+    await app.hears('ready', 40000);
+    await app.rest(800);  // To be drawn and take input.
+    return app;
+  }
+
+  url(where) { return `http://127.0.0.1:${this.sitePort}${where}`; }
+  rest(ms) { return this.page.waitForTimeout(ms); }
+  async until(what, test, ms = 15000) {
+    for (const end = Date.now() + ms; Date.now() < end; await this.rest(100)) {
+      if (await test()) return;
+    }
+    throw new Error(`no ${what}; the pages said: ${JSON.stringify(this.said)}`);
+  }
+  // Waits for a page to say `text`, and forgets it.
+  // The headers of each request for it.
+  asked(url) {
+    return this.requests.filter(([one]) => one === url).map(([, headers]) => headers);
+  }
+  async hears(text, ms) {
+    let found = -1;
+    await this.until(`"${text}"`, () => {
+      found = this.said.findIndex((one) => one.startsWith(text));
+      return found >= 0;
+    }, ms);
+    return this.said.splice(found, 1)[0];
+  }
+  // At a point of the page in front.
+  async click(x, y, how) {
+    const box = await this.page.locator('#page').boundingBox();
+    await this.page.mouse.click(box.x + x, box.y + y, { delay: 40, ...how });
+  }
+  button(label) { return this.page.locator(`[aria-label="${label}"]:visible`); }
+  async close() {
+    if (options.shots) {
+      mkdirSync(options.shots, { recursive: true });
+      await this.page.screenshot(
+          { path: path.join(options.shots, `${this.name}.png`) }).catch(() => {});
+    }
+    await this.browser.close();
+    this.relay.kill();
+    this.site.close();
+    this.site.closeAllConnections();
+  }
+}
+
+function equal(actual, wanted, what) {
+  if (JSON.stringify(actual) !== JSON.stringify(wanted)) {
+    throw new Error(`${what}: ${JSON.stringify(actual)}, not ${JSON.stringify(wanted)}`);
+  }
+}
+const READY = `<script>addEventListener('load',()=>console.log('T ready'))</script>`;
+const BUTTON = 'style="display:block;width:300px;height:60px"';
+
+const checks = {
+  // Deep recursion in layout, style, paint and script, with less stack than
+  // Safari gives: shell/calls.js.
+  async stack(name) {
+    const app = await App.open(name, { '/': `<body>${READY}<script>
+      addEventListener('load', () => {
+        for (const css of ['padding:1px', 'display:flex', 'display:grid',
+                           'float:left', 'overflow:auto;position:relative']) {
+          let root, at;
+          for (let i = 0; i < 60; ++i) {
+            const box = document.createElement('div');
+            box.style.cssText = css;
+            if (at) at.append(box); else root = box;
+            at = box;
+          }
+          at.append('deepest');
+          document.body.append(root);
+          root.offsetHeight;
+          root.style.width = '300px';
+          if (root.cloneNode(true).textContent !== 'deepest') throw 0;
+        }
+        console.log('T ' + eval('('.repeat(80) + '1' + '+1)'.repeat(80)));
+        let runaway;
+        try { (function f() { f() + 1; })(); } catch (e) { runaway = e.name; }
+        console.log('T ' + runaway);
+      });</script>` }, { hash: '&stack=40',
+      flags: ['--js-flags=--wasm-stack-switching-stack-size=64'] });
+    await app.hears('81');
+    await app.hears('RangeError');
+    return app;
+  },
+
+  // alert(), confirm(), prompt(), and being asked for the location.
+  async dialogs(name) {
+    const app = await App.open(name, { '/': `<body style="margin:0">
+      <button id=b ${BUTTON}>ask</button>${READY}<script>
+      b.onclick = () => {
+        alert('one');
+        console.log('T confirm ' + confirm('two') + ' ' + confirm('three'));
+        console.log('T prompt ' + prompt('four', 'x'));
+        navigator.geolocation.getCurrentPosition(
+            ({ coords }) => console.log('T at ' + coords.latitude),
+            ({ code }) => console.log('T refused ' + code));
+      };</script>` }, { context: { permissions: ['geolocation'],
+        geolocation: { latitude: 37.5, longitude: -122 } } });
+    await app.click(100, 30);
+    const answer = async (label, text) => {
+      const dialog = app.page.locator('dialog.ask');
+      await dialog.waitFor();
+      if (text) await dialog.locator('input[type=text]').fill(text);
+      await dialog.getByRole('button', { name: label, exact: true }).click();
+      await app.rest(300);
+    };
+    await answer('OK');
+    await answer('OK');
+    await answer('Cancel');
+    await app.hears('confirm true false');
+    await answer('OK', 'Zoë 你好');
+    await app.hears('prompt Zoë 你好');
+    await answer('Allow');
+    await app.hears('at 37.5');
+    return app;
+  },
+
+  // The context menu's Inspect selects what was under the pointer, also on a
+  // fine screen, in a page that was scrolled, and in a frame.
+  async inspect(name) {
+    const lines = Array.from({ length: 80 },
+        (_, i) => `<p style="margin:0;height:20px"><a id=l${i} href=/>link ${i}</a></p>`);
+    const app = await App.open(name, {
+      '/': `<body style="margin:0"><div style="height:50vh"></div>${lines.join('')}
+        <iframe src=/frame style="display:block;border:0;width:300px;height:60px">
+        </iframe>${READY}`,
+      '/frame': '<body style="margin:0"><a id=inner href=/ ' +
+          'style="display:block;height:60px">in a frame</a>',
+    }, { context: { deviceScaleFactor: 2 } });
+    const inspects = async (x, y, id) => {
+      await app.click(x, y, { button: 'right' });
+      await app.page.locator('.menu >> text=Inspect').click();
+      const chosen = app.page.frameLocator('#devtools iframe')
+          .locator('.elements-tree-outline li.selected').first();
+      await app.until(`${id} selected`, async () => (await chosen
+          .innerText({ timeout: 300 }).catch(() => '')).includes(`"${id}"`), 20000);
+    };
+    const { height } = await app.page.locator('#page').boundingBox();
+    await app.page.mouse.move(300, 400);
+    // Twice as far: with a pixel ratio of 2, Playwright's events say half.
+    await app.page.mouse.wheel(0, 2 * Math.floor(height / 2));
+    await app.rest(800);
+    await inspects(20, 5 * 20 + 10, 'l5');
+    // The element pointed at in the tree is marked in the page.
+    const marked = { x: 200, y: 47 + 5 * 20, width: 300, height: 160 };
+    const before = await app.page.screenshot({ clip: marked });
+    await app.page.frameLocator('#devtools iframe')
+        .locator('.elements-tree-outline li', { hasText: '<body' }).first().hover();
+    await app.until('highlight', async () =>
+        !before.equals(await app.page.screenshot({ clip: marked })));
+    await app.button('Close developer tools').click();
+    await app.page.mouse.move(300, 400);
+    await app.page.mouse.wheel(0, 9000);
+    await app.rest(800);
+    await inspects(20, height - 30, 'inner');
+    for (const dock of ['Dock to left', 'Float over the page']) {
+      await app.button(dock).click();
+      await app.rest(300);
+    }
+    await app.button('Collapse to a bubble').click();
+    await app.page.locator('.bubble:visible').click();
+    await app.button('Close developer tools').click();
+    equal(await app.page.locator('.bubble:visible').count(), 0, 'bubbles left');
+    return app;
+  },
+
+  // A sign-in window: pinned, used next to the page, and closed by itself.
+  async popups(name) {
+    const app = await App.open(name, {
+      '/': `<body style="margin:0"><button id=b ${BUTTON}>open</button>
+        <button id=c ${BUTTON}>count</button>${READY}<script>
+        b.onclick = () => window.open('/signin', 'w', 'width=420,height=400');
+        c.onclick = () => console.log('T counted');
+        onmessage = ({ data }) => console.log('T got ' + data);</script>`,
+      '/signin': `<title>Sign in</title><body style="margin:0"><input id=i ${BUTTON}>
+        <button id=b ${BUTTON}>done</button>${READY}<script>
+        b.onclick = () => { opener.postMessage(i.value, '*'); close(); };</script>`,
+    });
+    const { page } = app;
+    await app.click(100, 30);
+    await app.hears('ready');
+    await app.rest(600);
+    const box = await page.locator('#popup-screen').boundingBox();
+    equal([Math.round(box.width), Math.round(box.height)], [420, 400], 'size');
+    await page.mouse.click(20, 700);  // Beside it.
+    await page.locator('.bubble:visible').click();
+    await app.rest(500);
+    await app.button('Keep open').click();
+    await app.click(50, 30);
+    await page.keyboard.type('an');
+    await page.mouse.click(100, 47 + 90);  // In the page below, at once.
+    await app.hears('counted');
+    await page.mouse.click(box.x + 50, box.y + 30);
+    await page.keyboard.type('na');
+    await app.rest(300);
+    await page.mouse.click(box.x + 50, box.y + 90);
+    await app.hears('got anna');
+    await app.until('end of the window',
+                    async () => !await page.locator('#popup-window').isVisible());
+    return app;
+  },
+
+  // Several tabs, and the icon of the site.
+  async tabs(name) {
+    const app = await App.open(name, {
+      '/': `<title>First</title><link rel=icon href=/icon.svg><body style="margin:0">
+        <a href=/second target=_blank ${BUTTON}>second</a>${READY}`,
+      '/second': `<title>Second</title>${READY}`,
+      '/icon.svg': ['image/svg+xml', '<svg xmlns="http://www.w3.org/2000/svg" ' +
+          'viewBox="0 0 9 9"><circle cx="4" cy="4" r="4"/></svg>'],
+    });
+    const { page } = app;
+    const titles = () => page.locator('.tab:visible .select').allInnerTexts();
+    await app.click(50, 30);
+    await app.hears('ready');
+    await app.until('title', async () => (await titles()).includes('Second'));
+    equal(await titles(), ['First', 'Second'], 'tabs');
+    await app.until('icons', async () =>
+        await page.locator('.tab:visible img.icon').count() === 2);
+    await page.locator('#strip .new-tab').click();
+    equal(await page.evaluate(() => document.activeElement.id), 'address', 'focus');
+    await page.locator('.tab.active .close').click();
+    await page.locator('.tab.active .close').click();
+    await app.until('first tab', async () => !await page.locator('#strip').isVisible());
+    equal(await page.inputValue('#address'), app.url('/'), 'address');
+    return app;
+  },
+
+  // Going back finds the page's form as it was left, after a collection.
+  async back(name) {
+    const app = await App.open(name, {
+      '/': `<body style="margin:0"><input id=i ${BUTTON}>${READY}<script>
+        onpageshow = () => setTimeout(() => console.log('T has ' + i.value), 300);
+        </script>`,
+      '/next': READY,
+    });
+    const { page } = app;
+    await app.hears('has ');
+    await app.click(50, 30);
+    await page.keyboard.type('kept');
+    await app.rest(300);
+    await page.fill('#address', app.url('/next'));
+    await page.press('#address', 'Enter');
+    await app.hears('ready');
+    await app.rest(4000);  // Idle, so the engine collects.
+    await page.click('#back');
+    await app.hears('has kept');
+    return app;
+  },
+
+  // The compositor's own thread goes on while a page's JavaScript runs.
+  async busy(name) {
+    const app = await App.open(name, {
+      '/': `<style>@keyframes a { to { transform: translateX(600px) } }
+          div { width: 200px; height: 200px; background: rgb(220,0,0);
+          will-change: transform; animation: a 1.5s linear infinite alternate }
+          </style><div></div><script>onclick = () => {
+            console.log('T blocking');
+            const end = performance.now() + 4000;
+            while (performance.now() < end);
+            console.log('T done');
+          };</script>${READY}`,
+    }, { hash: '&compositor=1&compositor-thread=1' });
+    const { page } = app;
+    await app.rest(1500);
+    await app.click(500, 500);
+    await app.hears('blocking');
+    await app.rest(300);
+    const box = await page.locator('#page').boundingBox();
+    const shots = new Set();
+    for (let i = 0; i < 6; ++i) {
+      const shot = await page.screenshot({ clip: {
+        x: box.x, y: box.y, width: 800, height: 200 } });
+      shots.add(shot.toString('base64'));
+      await app.rest(150);
+    }
+    if (app.said.includes('done')) throw new Error('the page was done too soon');
+    // Without shared memory there is no such thread, and it stands still.
+    if (!options['no-threads'] && shots.size < 4) {
+      throw new Error(`${shots.size} different frames while the page was busy`);
+    }
+    await app.hears('done', 20000);
+    return app;
+  },
+
+  // A page scrolls by wheel and by finger while its JavaScript runs, and then
+  // knows where it is. One that prevents it stays where it was.
+  async scroll(name) {
+    const app = await App.open(name, {
+      '/': `<body style="margin:0"><div style="height:20000px;background:
+          repeating-linear-gradient(red 0 90px, blue 190px 333px)"></div>
+          <div id="stay" style="position:fixed;left:600px;top:0;width:200px;
+          height:600px;background:gray"></div><script>
+          let heard = 0;
+          addEventListener('wheel', () => ++heard, { passive: true });
+          for (const type of ['wheel', 'touchstart', 'touchmove']) {
+            stay.addEventListener(type, (e) => e.preventDefault(),
+                                  { passive: false });
+          }
+          const say = (text) => console.log('T ' + text + ' at ' +
+              Math.round(scrollY) + ' heard ' + heard);
+          onkeydown = ({ key }) => {
+            if (key === 's') return say('now');
+            say('blocking');
+            const end = performance.now() + 3000;
+            while (performance.now() < end);
+            setTimeout(() => say('done'), 700);
+          };</script>${READY}`,
+    }, { hash: '&compositor=1&compositor-thread=1',
+         context: { hasTouch: true, deviceScaleFactor: 2 } });
+    const { page } = app;
+    const moves = !options['no-threads'];
+    const box = await page.locator('#page').boundingBox();
+    const shot = async () => (await page.screenshot({ clip: {
+      x: box.x + 50, y: box.y, width: 20, height: 500 } })).toString('base64');
+    const client = await page.context().newCDPSession(page);
+    const touch = (type, x, y) => client.send('Input.dispatchTouchEvent', {
+      type, touchPoints: type === 'touchEnd' ? [] : [{ x, y }] });
+    const drag = async (x) => {
+      await touch('touchStart', x, box.y + 500);
+      for (let y = 480; y >= 200; y -= 20) {
+        await touch('touchMove', x, box.y + y);
+        await app.rest(16);
+      }
+      await app.rest(120);  // No fling.
+      await touch('touchEnd');
+    };
+    const position = async (said) =>
+        Number(/ at (\d+)/.exec(await app.hears(said, 20000))[1]);
+    await app.click(300, 300);
+    for (const way of ['wheel', 'finger']) {
+      await page.keyboard.press('s');
+      const from = await position('now');
+      await page.keyboard.press('b');
+      await app.hears('blocking');
+      const before = await shot();
+      if (way === 'finger') {
+        await drag(box.x + 300);
+      } else {
+        await page.mouse.move(box.x + 300, box.y + 300);
+        for (let i = 0; i < 5; ++i) {
+          // Twice as far: with a pixel ratio of 2, Playwright's events say half.
+          await page.mouse.wheel(0, 100);
+          await app.rest(30);
+        }
+      }
+      await app.rest(300);
+      if (app.said.some((one) => one.startsWith('done'))) {
+        throw new Error('the page was done too soon');
+      }
+      if (moves && await shot() === before) {
+        throw new Error(`no scrolling by ${way} while the page was busy`);
+      }
+      const moved = await position('done') - from;
+      if (moved < 200 || moved > 320) {
+        throw new Error(`the page says ${way} scrolled it by ${moved}`);
+      }
+    }
+    await page.keyboard.press('s');
+    const from = await position('now');
+    await page.mouse.move(box.x + 700, box.y + 300);
+    await page.mouse.wheel(0, 200);
+    await drag(box.x + 700);
+    await app.rest(500);
+    await page.keyboard.press('s');
+    const to = await position('now');
+    if (to !== from) throw new Error(`a prevented scroll went ${to - from}`);
+    return app;
+  },
+
+  // A tab behind another neither draws over it nor makes the GPU work.
+  async behind(name) {
+    const app = await App.open(name, {
+      '/': `<title>Busy</title><style>@keyframes a { to { transform:
+          rotate(1turn) } } div { position: fixed; inset: 0; background:
+          rgb(220,0,0); animation: a 1s linear infinite }</style><div></div>
+          ${READY}`,
+      '/calm': `<title>Calm</title><body style="background:rgb(0,120,0)">${READY}`,
+    }, { hash: '&compositor=1&gpu=page' });
+    const { page } = app;
+    await app.rest(1000);
+    await page.locator('[aria-label="New tab"]:visible').first().click();
+    await page.fill('#address', app.url('/calm'));
+    await page.press('#address', 'Enter');
+    await app.hears('ready');
+    await app.rest(1500);
+    await page.evaluate(() => {
+      window.submitted = 0;
+      const { submit } = GPUQueue.prototype;
+      GPUQueue.prototype.submit = function(...args) {
+        ++submitted;
+        return submit.apply(this, args);
+      };
+    });
+    const box = await page.locator('#page').boundingBox();
+    for (let i = 0; i < 12; ++i) {
+      const shot = await page.screenshot({ clip: {
+        x: box.x + 300, y: box.y + 200, width: 4, height: 4 } });
+      const [r, g] = await page.evaluate(async (url) => {
+        const image = await createImageBitmap(await (await fetch(url)).blob());
+        const context = new OffscreenCanvas(4, 4).getContext('2d');
+        context.drawImage(image, 0, 0);
+        return [...context.getImageData(1, 1, 1, 1).data];
+      }, `data:image/png;base64,${shot.toString('base64')}`);
+      if (r > 60 || g < 90) throw new Error(`the tab behind shows: ${r},${g}`);
+      await app.rest(120);
+    }
+    const count = await page.evaluate(() => submitted);
+    if (count > 10) throw new Error(`${count} frames of a page that is still`);
+    return app;
+  },
+
+  // A video shows, with the compositor and without, and one frame after another
+  // does not fill the memory with pixels.
+  async video(name) {
+    const browser = await chromium.launch();
+    const maker = await browser.newPage();
+    const film = Buffer.from(await maker.evaluate(async () => {
+      const canvas = document.createElement('canvas');
+      canvas.width = 640;
+      canvas.height = 360;
+      const context = canvas.getContext('2d');
+      const recorder = new MediaRecorder(canvas.captureStream(20),
+                                         { mimeType: 'video/webm;codecs=vp8' });
+      const parts = [];
+      recorder.ondataavailable = ({ data }) => parts.push(data);
+      const done = new Promise((resolve) => { recorder.onstop = resolve; });
+      recorder.start();
+      for (let i = 0; i < 20; ++i) {
+        context.fillStyle = `rgb(220,${i},0)`;
+        context.fillRect(0, 0, 640, 360);
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      recorder.stop();
+      await done;
+      return [...new Uint8Array(await new Blob(parts).arrayBuffer())];
+    }));
+    await browser.close();
+    let app;
+    for (const hash of ['&compositor=0&gpu=page', '&compositor=1&gpu=page']) {
+      await app?.close();
+      app = await App.open(name, {
+        '/': `<body style="margin:0"><video src="/film.webm" muted autoplay loop
+            style="width:640px;height:360px;display:block"></video>${READY}`,
+        '/film.webm': ['video/webm', film],
+      }, { hash });
+      const { page } = app;
+      const isRed = async () => {
+        const box = await page.locator('#page').boundingBox();
+        const shot = await page.screenshot({ clip: {
+          x: box.x + 320, y: box.y + 180, width: 4, height: 4 } });
+        const [r, g, b] = await page.evaluate(async (url) => {
+          const image = await createImageBitmap(await (await fetch(url)).blob());
+          const context = new OffscreenCanvas(4, 4).getContext('2d');
+          context.drawImage(image, 0, 0);
+          return [...context.getImageData(1, 1, 1, 1).data];
+        }, `data:image/png;base64,${shot.toString('base64')}`);
+        return r > 150 && g < 80 && b < 80;
+      };
+      await app.until(`video with ${hash}`, isRed, 20000);
+      const sent = () => page.evaluate(() => window.sent);
+      await page.evaluate(() => {
+        window.sent = 0;
+        const { unmap } = GPUBuffer.prototype;
+        GPUBuffer.prototype.unmap = function() {
+          sent += this.size;
+          return unmap.call(this);
+        };
+      });
+      await app.rest(3000);
+      const bytes = await sent();
+      if (bytes > 640 * 360 * 4 * 5) throw new Error(`${bytes} bytes sent with ${hash}`);
+    }
+    return app;
+  },
+
+  // What the engine uploads goes through buffers that it gets back once the GPU
+  // is done. Were they lost, the page would end for want of memory.
+  async buffers(name) {
+    const app = await App.open(name, { '/': `<style>@keyframes a { to {
+      margin-left: 300px } } p { width: 50px; height: 50px; background: teal;
+      animation: a 1s linear infinite }</style><p></p>${READY}` },
+      { hash: '&gpu=page' });
+    await app.rest(1500);
+    const { page } = app;
+    await page.evaluate(() => {
+      window.made = window.submitted = 0;
+      const { createBuffer } = GPUDevice.prototype;
+      GPUDevice.prototype.createBuffer = function(...args) {
+        ++made;
+        return createBuffer.apply(this, args);
+      };
+      const { submit } = GPUQueue.prototype;
+      GPUQueue.prototype.submit = function(...args) {
+        ++submitted;
+        return submit.apply(this, args);
+      };
+    });
+    await app.until('100 frames', () => page.evaluate(() => submitted > 100), 60000);
+    const made = await page.evaluate(() => window.made);
+    if (made > 20) throw new Error(`${made} new buffers for 100 frames`);
+    return app;
+  },
+
+  // A long script whose layouts would fill the memory: what they leave has to go
+  // while it runs, and nothing else. See v8/include/manganese-heap.h.
+  async garbage(name) {
+    const app = await App.open(name, { '/': `<div id=r></div>${READY}<script>
+      r.innerHTML = Array.from({ length: 2000 }, (_, i) =>
+          '<p class=a>row ' + i + ' of <b>some</b> text</p>').join('');
+      let width = 300;
+      const fill = (count) => {
+        for (let i = 0; i < count; ++i) {
+          r.style.width = (width = width % 400 + 101) + 'px';
+          r.offsetHeight;
+        }
+      };
+      const need = (ok, what) => { if (!ok) throw new Error('lost ' + what); };
+      const make = (text) => {
+        const element = document.createElement('i');
+        element.append(text, document.createElement('u'));
+        element.addEventListener('ask', (event) => event.detail.push(text));
+        return element;
+      };
+      const whole = (element, text) => {
+        const detail = [];
+        element.dispatchEvent(new CustomEvent('ask', { detail }));
+        return detail[0] === text && element.firstChild.data === text &&
+            element.lastChild.localName === 'u';
+      };
+      setTimeout(() => {
+        try {
+          // Made before the script's collections, and between them.
+          const old = make('old'), kept = [];
+          for (let i = 0; i < 25; ++i) {
+            kept.push(make('new ' + i));
+            fill(4);
+            need(whole(old, 'old'), 'an old element');
+            kept.forEach((one, k) => need(whole(one, 'new ' + k), 'element ' + k));
+          }
+          console.log('T kept what it holds');
+          // With Blink's own frames below the script that collects.
+          for (let i = 0; i < 6; ++i) {
+            const target = make('target');
+            target.addEventListener('deep', (event) => {
+              fill(8);
+              event.preventDefault();
+              need(event.target === target && event.detail.n === i, 'an event');
+            });
+            need(!target.dispatchEvent(new CustomEvent('deep',
+                { cancelable: true, detail: { n: i } })), 'a canceled event');
+            need(whole(target, 'target'), 'a target');
+          }
+          let seen = 0;
+          document.querySelectorAll('p:nth-child(-n+12)').forEach((row, i) => {
+            fill(6);
+            need(row.textContent === 'row ' + i + ' of some text', 'a row');
+            ++seen;
+          });
+          need(seen === 12 && r.querySelectorAll('p.a b').length === 2000, 'rows');
+          console.log('T kept what Blink holds');
+        } catch (error) {
+          console.log('T ' + error.message);
+        }
+      }, 500);</script>` });
+    await app.until('a minute of layouts', () =>
+        app.said.some((line) => /kept what Blink|lost/.test(line)), 100000);
+    equal(app.said.filter((line) => /kept|lost/.test(line)),
+          ['kept what it holds', 'kept what Blink holds'], 'said');
+    return app;
+  },
+
+  // img.decode(), which the compositor does apart from drawing.
+  // A second window has tabs of its own, and leaves those of the first alone.
+  // By Control, which is what Apple's systems let through too.
+  async windows(name) {
+    const app = await App.open(name, { '/': `<title>first</title>${READY}` },
+        { init: () => {
+          for (const [key, value] of [['vendor', 'Apple Computer, Inc.'],
+                                      ['platform', 'MacIntel']]) {
+            Object.defineProperty(Navigator.prototype, key, { get: () => value });
+          }
+        } });
+    const tabs = (page) => page.locator('#strip [role=tab]').count();
+    await app.page.keyboard.press('Control+t');
+    await app.until('a second tab', async () => await tabs(app.page) === 2);
+    const opens = app.page.context().waitForEvent('page');
+    await app.page.keyboard.press('Control+n');
+    const second = await opens;
+    await second.waitForFunction(() =>
+        /ms|Ready/.test(document.getElementById('status').textContent), null,
+        { timeout: 20000 });
+    const saved = () => app.page.evaluate(() => JSON.stringify(localStorage));
+    await app.rest(1500);
+    const before = await saved();
+    await second.keyboard.press('Control+t');
+    await app.until('two tabs in the second', async () => await tabs(second) === 2);
+    await app.rest(1500);
+    equal(await saved(), before, 'what the first window keeps');
+    equal(await tabs(app.page), 2, 'tabs of the first');
+    await second.keyboard.press('Control+w');
+    await app.until('one tab in the second', async () => await tabs(second) === 1);
+    const closes = second.waitForEvent('close', { timeout: 5000 });
+    await second.keyboard.press('Control+w').catch(() => {});  // It is gone then.
+    await closes;
+    return app;
+  },
+  // A file input, as in WebKit: by a button next to the click, which goes when
+  // the user clicks elsewhere.
+  async files(name) {
+    const app = await App.open(name, { '/': `<body style="margin:0">
+      <input id=f type=file hidden><div style="height:60px"></div>
+      <button id=b ${BUTTON}>choose</button>${READY}<script>
+      b.onclick = () => f.click();
+      f.onchange = () => console.log('T got ' + f.files[0].name);
+      f.oncancel = () => console.log('T canceled');</script>` },
+      { init: () => Object.defineProperty(Navigator.prototype, 'vendor',
+                                          { get: () => 'Apple Computer, Inc.' }) });
+    const file = { name: 'a.txt', mimeType: 'text/plain', buffer: Buffer.from('a') };
+    const opens = () => app.page.waitForEvent('filechooser', { timeout: 4000 });
+    const button = app.page.locator('#choose');
+    await app.click(100, 90);
+    await button.waitFor({ timeout: 4000 });
+    const page = await app.page.locator('#page').boundingBox();
+    const box = await button.boundingBox();
+    if (Math.abs(box.x + box.width / 2 - page.x - 100) > 40 ||
+        Math.abs(box.y - page.y - 90) > 50) {
+      throw new Error(`the button is at ${JSON.stringify(box)}`);
+    }
+    if (options.shots) {
+      await app.page.screenshot({ path: path.join(options.shots, 'files-button.png') });
+    }
+    await app.click(500, 300);  // Elsewhere.
+    await app.hears('canceled');
+    await app.click(100, 90);
+    await button.waitFor({ timeout: 4000 });
+    const chooser = opens();
+    await button.click();
+    await (await chooser).setFiles({ ...file, name: 'b.txt' });
+    await app.hears('got b.txt');
+    return app;
+  },
+  // What sites are told the browser is: pages, and their servers.
+  async agent(name) {
+    const app = await App.open(name, { '/': `${READY}<script>
+      addEventListener('load', () => console.log('T is ' + navigator.userAgent));
+      </script>` });
+    await app.hears('is Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36');
+    let sent;
+    app.site.prependListener('request', (request) => {
+      if (request.url === '/') sent = request.headers['user-agent'];
+    });
+    const set = async (text) => {
+      await app.page.click('#settings-button');
+      await app.page.click('#tab-connection');
+      await app.page.fill('#user-agent', text);
+      await app.page.click('#settings-save');
+    };
+    await set('Tést/1.0 (mine)');
+    await app.hears('is Tst/1.0 (mine)', 40000);
+    equal(sent, 'Tst/1.0 (mine)', 'the header');
+    await app.rest(500);
+    await set('');
+    await app.hears('is Mozilla/5.0 (X11', 40000);
+    return app;
+  },
+  // Shortcuts go by what a layout has on a key. In Dvorak, T is where K is in the
+  // US, N where L is, and W where the comma is; and where T is, there is Y.
+  async layout(name) {
+    const app = await App.open(name, { '/': READY });
+    const tabs = () => app.page.locator('#strip [role=tab]').count();
+    const press = (key, code, keyCode) => app.page.evaluate((init) => {
+      document.activeElement.dispatchEvent(new KeyboardEvent('keydown',
+          { ...init, ctrlKey: true, bubbles: true, cancelable: true }));
+    }, { key, code, keyCode });
+    await press('t', 'KeyK', 84);
+    await app.until('a new tab', async () => await tabs() === 2);
+    await press('y', 'KeyT', 89);
+    await app.rest(300);
+    equal(await tabs(), 2, 'tabs after Y');
+    await press('е', 'KeyT', 0);  // Cyrillic.
+    await app.until('a third tab', async () => await tabs() === 3);
+    await press('w', 'Comma', 87);
+    await app.until('one closed', async () => await tabs() === 2);
+    return app;
+  },
+  // iPadOS opens a list that gets the focus, so none may when the sites' open.
+  async sites(name) {
+    const app = await App.open(name, { '/': READY });
+    await app.page.evaluate(() => {
+      window.focused = [];
+      addEventListener('focusin', ({ target }) => focused.push(target.tagName));
+    });
+    await app.page.click('#settings-button');
+    await app.page.click('#tab-sites-and-privacy');
+    await app.page.click('#sites');
+    await app.page.locator('#site-settings select').first().waitFor();
+    const focused = await app.page.evaluate(() => focused);
+    equal([focused.includes('SELECT'), focused.at(-1)], [false, 'H1'], 'focus');
+    return app;
+  },
+  // The button out of full screen fades, and comes back when it is looked for.
+  async fullscreen(name) {
+    const app = await App.open(name, { '/': `<body style="margin:0">
+      <button id=b ${BUTTON}>full</button>${READY}<script>
+      b.onclick = () => document.documentElement.requestFullscreen();
+      document.onfullscreenchange = () =>
+          console.log('T full ' + !!document.fullscreenElement);</script>` });
+    // As on an iPad, which blurs what is behind its clock unless it finds
+    // something fixed and opaque there.
+    const cdp = await app.page.context().newCDPSession(app.page);
+    await cdp.send('Emulation.setSafeAreaInsetsOverride', { insets: { top: 30 } });
+    const top = () => app.page.evaluate(() => {
+      const element = document.elementFromPoint(innerWidth / 2, 3);
+      const { position, backgroundColor } = getComputedStyle(element);
+      const { width, bottom } = element.getBoundingClientRect();
+      return [element.tagName, position, backgroundColor, width === innerWidth,
+              bottom === document.querySelector('#view').getBoundingClientRect().top];
+    });
+    const before = await top();
+    equal(before, ['HEADER', 'fixed', 'rgb(242, 242, 244)', true, true], 'top');
+    await app.click(50, 30);
+    await app.hears('full true');
+    equal(await top(), ['HEADER', 'fixed', 'rgb(0, 0, 0)', true, true], 'top');
+    const button = app.button('Leave full screen');
+    const opacity = () => button.evaluate((one) => Number(getComputedStyle(one).opacity));
+    await app.until('faded', async () => await opacity() < .2);
+    await app.page.mouse.move(400, 300);
+    await app.until('the button', async () => await opacity() === 1, 1500);
+    await button.click();
+    await app.hears('full false');
+    equal(await top(), before, 'top');
+    return app;
+  },
+  async workers(name) {
+    const js = (body) => ['text/javascript', body];
+    const app = await App.open(name, {
+      '/lib.js': js('self.double = (n) => 2 * n'),
+      '/two.js': js('export const two = 2'),
+      '/module.js': js('import { two } from "/two.js"; postMessage(two)'),
+      '/data': ['text/plain', 'data'],
+      '/classic.js': js(`importScripts('/lib.js');
+        onmessage = async ({ data }) => postMessage(
+            [double(data), await (await fetch('/data')).text()].join());`),
+      '/': `${READY}<script>
+      const next = (w) => new Promise((done, failed) => {
+        w.onmessage = ({ data }) => done(data);
+        w.onerror = ({ message }) => failed(new Error(message));
+      });
+      const from = (body) =>
+          new Worker(URL.createObjectURL(new Blob([body])));
+      const test = async () => {
+        if (location.search) return 'left';
+        let w;
+        try {
+          w = new Worker('/classic.js');
+        } catch ({ name }) {
+          return name;
+        }
+        w.postMessage(21);
+        const all = [await next(w)];
+        all.push(await next(new Worker('/module.js', { type: 'module' })));
+        all.push(await next(from(\`
+            const w = new Worker(URL.createObjectURL(new Blob(['postMessage(7)'])));
+            w.onmessage = ({ data }) => postMessage(data);\`)));
+        all.push(await next(from(\`const o = indexedDB.open('w');
+            o.onsuccess = () => postMessage(o.result.name)\`)));
+        all.push(await next(from(\`let deep = () => deep();
+            try { deep() } catch ({ name }) { postMessage(name) }\`)));
+        // More than may run at once: each goes on only when others have ended.
+        await Promise.all(Array.from({ length: 40 }, async (_, i) => {
+          const one = from('postMessage(0)' + (i % 4 ? '' : '; for (;;);'));
+          await next(one);
+          one.terminate();
+        }));
+        all.push('many');
+        // The page goes while one is busy.
+        await next(from('postMessage(0); for (;;);'));
+        setTimeout(() => location.href = '/?2');
+        return all.join(' ');
+      };
+      onload = () => test().then(
+          (text) => console.log('T workers ' + text),
+          ({ message }) => console.log('T workers failed ' + message));
+      </script>` }, { hash: '&stack=40' });
+    if (options['no-threads']) {
+      await app.hears('workers NotSupportedError');
+    } else {
+      await app.hears('workers 42,data 2 7 w RangeError many', 40000);
+      await app.hears('workers left');
+    }
+    return app;
+  },
+  // What a browser says of itself, as far as this one can.
+  async identity(name) {
+    const app = await App.open(name, { '/': `${READY}<button id=b ${BUTTON}>go</button>
+      <script>
+      const { brands, platform } = navigator.userAgentData;
+      console.log('T is ' + [brands.map((one) => one.brand).includes('Manganese') &&
+          navigator.userAgent.includes(' Manganese/'),
+          platform, navigator.platform,
+          // What is not there has to look so, and not crash.
+          ...['RTCPeerConnection', 'fetchLater', 'PublicKeyCredential',
+              'IdentityCredential', 'queryLocalFonts'].filter((one) => one in window),
+          ...['gpu', 'getBattery', 'keyboard'].filter((one) => one in navigator),
+      ].join() + '.');
+      const answer = (promise) => promise.then(
+          (value) => JSON.stringify(value), ({ name }) => name);
+      onload = async () => console.log('T answers ' + [
+        await answer(navigator.mediaDevices.enumerateDevices()),
+        await answer(navigator.mediaDevices.getUserMedia({ audio: true })),
+        await answer(navigator.requestMediaKeySystemAccess('com.widevine.alpha',
+            [{ videoCapabilities: [{ contentType: 'video/mp4' }] }]))]);
+      // Choosing where sound goes stopped the whole page.
+      const sink = (id) => document.createElement('video').setSinkId(id).then(
+          () => 'fine', ({ name }) => name);
+      Promise.all([sink('default'), sink('x')]).then(
+          (all) => console.log('T sinks ' + all));
+      const seen = async (...request) => {
+        const headers = await (await fetch(...request)).json();
+        return ['site', 'mode', 'dest', 'user'].map((one) =>
+            headers['sec-fetch-' + one]).concat(
+            /"Manganese"/.test(headers['sec-ch-ua'])).join();
+      };
+      b.onclick = async () => console.log('T sent ' + await seen('/headers'));
+      </script>` });
+    // To the end: what should be missing would follow.
+    await app.hears('is true,Linux,Linux x86_64.');
+    await app.hears('sinks fine,NotFoundError');
+    await app.hears('answers [],NotFoundError,NotSupportedError');
+    await app.click(50, 30);
+    await app.hears('sent same-origin,cors,empty,,true');
+    equal(app.asked('/').map((one) => [one['sec-fetch-site'], one['sec-fetch-mode'],
+      one['sec-fetch-dest'], /"Manganese"/.test(one['sec-ch-ua'])]),
+      [['none', 'navigate', 'document', true]], 'the page');
+    return app;
+  },
+  // On an iPad a touchpad's scrolling goes on by itself only if we see to it.
+  async momentum(name) {
+    const app = await App.open(name, { '/': `<body style="height:90000px">${READY}
+      <script>let last = 0, timer;
+      onscroll = () => { clearTimeout(timer); timer = setTimeout(
+          () => console.log('T rests at ' + Math.round(scrollY)), 400); };
+      </script>` }, { hash: '&momentum=1' });
+    await app.page.mouse.move(400, 400);
+    const swipe = (events, step, apart) => app.page.evaluate(
+        async ([events, step, apart]) => {
+          const page = document.querySelector('#page');
+          for (let i = 0; i < events; i++) {
+            page.dispatchEvent(new WheelEvent('wheel', { deltaY: step,
+              clientX: 400, clientY: 400, bubbles: true, cancelable: true }));
+            await new Promise((resolve) => setTimeout(resolve, apart));
+          }
+        }, [events, step, apart]);
+    const rests = async () => {
+      const before = app.said.length;
+      await app.until('rest', () => app.said.length > before, 12000);
+      return Number(app.said.at(-1).split(' ').at(-1));
+    };
+    let [at] = await Promise.all([rests(), swipe(10, 20, 10)]);
+    if (at < 400) throw new Error(`went on to ${at} only`);
+    // Not after a mouse's wheel, which turns in steps.
+    const [next] = await Promise.all([rests(), swipe(3, 100, 100)]);
+    equal(next - at, 300, 'a wheel');
+    // A click stops it.
+    await Promise.all([rests().then((now) => { at = now; }),
+      swipe(10, -20, 10).then(async () => {
+        await app.rest(60);
+        await app.page.mouse.down();
+        await app.page.mouse.up();
+      })]);
+    if (next - at > 400) throw new Error(`a click did not stop it: ${next - at}`);
+    return app;
+  },
+  // The compositor draws the next picture without having heard from the page.
+  async animated(name) {
+    const gif = Buffer.from('GIF89a', 'latin1');
+    const byte = (...all) => Buffer.from(all);
+    const frame = (color) => Buffer.concat([
+      byte(0x21, 0xf9, 4, 0, 5, 0, 0, 0),            // For 50 ms.
+      byte(0x2c, 0, 0, 0, 0, 1, 0, 1, 0, 0),
+      byte(2, 2, color ? 0x4c : 0x44, 1, 0)]);
+    const image = Buffer.concat([gif, byte(1, 0, 1, 0, 0x80, 0, 0),
+      byte(255, 0, 0, 0, 0, 255),
+      byte(0x21, 0xff, 11), Buffer.from('NETSCAPE2.0', 'latin1'), byte(3, 1, 0, 0, 0),
+      frame(0), frame(1), byte(0x3b)]);
+    const app = await App.open(name, { '/a.gif': ['image/gif', image],
+      '/': `<body style="height:3000px">${'<img src=/a.gif width=200 height=200>'.repeat(4)}
+      ${READY}<script>let n = 0;
+      setInterval(() => { document.title = ++n; }, 50);
+      onscroll = () => console.log('T scrolled');</script>` });
+    for (let i = 0; i < 8; i++) {
+      await app.page.mouse.move(400, 400);
+      await app.page.mouse.wheel(0, i % 2 ? -200 : 300);
+      await app.rest(300);
+    }
+    await app.hears('scrolled');
+    return app;
+  },
+  async cursor(name) {
+    const dot = '<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20">' +
+        '<rect width="20" height="20" fill="red"/></svg>';
+    const box = (style) => `<div style="height:50px;cursor:${style}"></div>`;
+    const app = await App.open(name, { '/': `<body style="margin:0">
+      <a href=/ style="display:block;height:50px">link</a>${box('col-resize')}
+      <div style="height:50px"><span style="font:40px serif">words</span></div>
+      ${box(`url(data:image/svg+xml,${encodeURIComponent(dot)}) 5 6, auto`)}
+      ${box('none')}${box('default')}${READY}` });
+    const { x, y } = await app.page.locator('#page').boundingBox();
+    const shows = async (row, wanted) => {
+      await app.page.mouse.move(x + 30, y + row * 50 + 25, { steps: 3 });
+      let now;
+      await app.until(`cursor ${wanted} but ${now}`, async () => {
+        now = await app.page.locator('#page').evaluate(
+            (element) => getComputedStyle(element).cursor);
+        return wanted.test(now);
+      }, 4000);
+    };
+    await shows(0, /^pointer$/);
+    await shows(1, /^col-resize$/);
+    await shows(2, /^text$/);
+    await shows(3, /^url\("data:image\/png.*\) 5 6, auto$/);
+    await shows(4, /^none$/);
+    await shows(5, /^default$/);
+    await shows(0, /^pointer$/);
+    await app.button('New tab').first().click();
+    await shows(5, /^default$/);
+    return app;
+  },
+  // Layout makes garbage that only a collection between tasks can free. Others
+  // must not be tried for it: there were 15 and more for each layout here.
+  async collect(name) {
+    const app = await App.open(name, { '/': `<div id=d></div>${READY}<script>
+      addEventListener('load', async () => {
+        d.innerHTML = '<div><b>Some</b> words <i>that may wrap</i></div>'.repeat(400);
+        await new Promise((done) => setTimeout(done, 2500));
+        for (let i = 0; i < 100; ++i) {
+          d.style.width = 100 + i + 'px';
+          d.offsetHeight;
+          if (i % 10 === 0) await new Promise((done) => setTimeout(done));
+        }
+        console.log('T laid out');
+      });</script>` });
+    await app.page.click('#settings-button');
+    await app.page.click('#tab-developer');
+    await app.page.click('#timing-start');
+    await app.hears('laid out');
+    await app.page.click('text=Stop and show');
+    const report = app.page.locator('dialog.timing textarea');
+    await report.waitFor();
+    const count = Number(/^collect.*?(\d+)$/m.exec(await report.inputValue())[1]);
+    if (count > 40) throw new Error(`${count} collections for 100 layouts`);
+    return app;
+  },
+  // A first visit to the published site: nothing starts until this is answered.
+  async welcome() {
+    const site = createServer((request, reply) => {
+      const file = request.url.split('?')[0].slice(1) || 'index.html';
+      try {
+        let body = readFileSync(path.join(ROOT, 'shell', file));
+        if (file === 'index.html') {
+          body = String(body).replace('data-site="relay"', 'data-site="static"');
+        }
+        const type = { '.js': 'text/javascript', '.css': 'text/css', '.html': 'text/html' };
+        reply.writeHead(200, { 'content-type': type[path.extname(file)] ?? '' }).end(body);
+      } catch {
+        reply.writeHead(404).end();
+      }
+    });
+    const port = await listen(site);
+    const browser = await chromium.launch();
+    try {
+      const page = await browser.newPage();
+      await page.goto(`http://127.0.0.1:${port}/`);
+      await page.click('#welcome-public', { trial: true, timeout: 8000 });
+      await page.click('#welcome-own', { trial: true, timeout: 8000 });
+    } finally {
+      await browser.close();
+      site.close();
+    }
+  },
+  // Safari has no prompt of its own, so the steps are shown; Chromium's is used.
+  async install() {
+    const port = await freePort();
+    const relay = spawn('node', [path.join(ROOT, 'relay/relay.mjs')], {
+      env: { ...process.env, HOST: '127.0.0.1', PORT: String(port) }, stdio: 'ignore' });
+    await new Promise((resolve) => setTimeout(resolve, 700));
+    const browser = await chromium.launch();
+    const visit = async (context, init) => {
+      const page = await (await browser.newContext(context)).newPage();
+      await page.addInitScript(init);
+      await page.goto(`http://127.0.0.1:${port}/`);
+      return page;
+    };
+    const iPad = { hasTouch: true, viewport: { width: 1024, height: 768 },
+      userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 ' +
+          '(KHTML, like Gecko) Version/26.0 Safari/605.1.15' };
+    const touches = () => Object.defineProperty(navigator, 'maxTouchPoints', { value: 5 });
+    const settings = async (page) => {
+      await page.click('#settings-button');
+      await page.locator('#settings[open]').waitFor();
+    };
+    try {
+      let page = await visit(iPad, touches);
+      const dialog = page.locator('pwa-install .install-dialog.available.how-to');
+      for (let i = 0; i < 2; ++i) {
+        equal(await dialog.count(), 0, 'dialogs before they are asked for');
+        await settings(page);
+        await page.click('#install');
+        await dialog.getByText('Press "Add to Home Screen"').waitFor();
+        await page.waitForTimeout(700);
+        if (options.shots) {
+          mkdirSync(options.shots, { recursive: true });
+          await page.screenshot({ path: path.join(options.shots, 'install.png') });
+        }
+        await page.locator('pwa-install .close').click();
+        await page.waitForTimeout(700);
+      }
+      page = await visit(iPad, () => {
+        Object.defineProperty(navigator, 'maxTouchPoints', { value: 5 });
+        navigator.standalone = true;
+      });
+      await settings(page);
+      equal(await page.locator('#install').isVisible(), false, 'offered when installed');
+
+      page = await visit({}, () => {});
+      await settings(page);
+      equal(await page.locator('#install').isVisible(), false, 'offered without a prompt');
+      await page.evaluate(() => {
+        const event = new Event('beforeinstallprompt', { cancelable: true });
+        event.prompt = async () => { window.prompted = true; };
+        dispatchEvent(event);
+      });
+      await page.click('#install');
+      equal(await page.evaluate(() => [window.prompted, !!document.querySelector('pwa-install'),
+                                       document.getElementById('install-row').hidden]),
+            [true, false, true], 'prompt');
+    } finally {
+      await browser.close();
+      relay.kill();
+    }
+  },
+  async decode(name) {
+    const app = await App.open(name, { '/': `<canvas id=c></canvas>${READY}<script>
+      addEventListener('load', async () => {
+        const image = new Image();
+        image.src = c.toDataURL();
+        await image.decode();
+        document.body.append(image);
+        const bad = new Image();
+        bad.src = 'data:image/png;base64,AAAA';
+        const error = await bad.decode().catch((e) => e.name);
+        console.log('T decoded ' + image.width + ' ' + error);
+      });</script>` }, { hash: options.compositor ? '' : '&compositor=1' });
+    await app.hears('decoded 300 EncodingError');
+    await app.rest(500);
+    return app;
+  },
+};
+
+const unknown = positionals.filter((name) => !(name in checks));
+if (unknown.length) {
+  console.error(`No check ${unknown.join(', ')}; there are ${Object.keys(checks).join(', ')}`);
+  process.exit(2);
+}
+let failed = 0;
+for (const name of positionals.length ? positionals : Object.keys(checks)) {
+  const began = Date.now();
+  let app, problem;
+  const open = App.open;
+  App.open = async (...args) => (app = await open.apply(App, args));
+  try {
+    await checks[name](name);
+    if (app?.problems.length) problem = app.problems[0];
+  } catch (error) {
+    problem = error.message.split('\n')[0];
+  }
+  App.open = open;
+  await app?.close();
+  if (problem) ++failed;
+  console.log(`${name}: ${problem ? `FAILED  ${problem}` : 'ok'}  ` +
+              `${((Date.now() - began) / 1000).toFixed(1)} s`);
+}
+process.exit(failed ? 1 : 0);

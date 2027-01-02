@@ -65,7 +65,7 @@ FrameRenderer::FrameRenderer(ImageLookup images) : images_(std::move(images)) {}
 
 FrameRenderer::~FrameRenderer() = default;
 
-bool FrameRenderer::Draw(const viz::CompositorFrame& frame) {
+FrameRenderer::Result FrameRenderer::Draw(const viz::CompositorFrame& frame) {
   for (const viz::TransferableResource& resource : frame.resource_list) {
     mailboxes_[resource.id] = resource.mailbox();
   }
@@ -91,19 +91,21 @@ bool FrameRenderer::Draw(const viz::CompositorFrame& frame) {
     if (surface) {
       surface->getCanvas()->clear(SK_ColorTRANSPARENT);
       DrawPass(*pass, surface->getCanvas());
+      FinishGpuSurface(surface.get());
     }
   }
   // Not the page's newest size, which may have changed after this was laid out.
   const gfx::Size size = root->output_rect.size();
   SkCanvas* canvas = BeginGpuFrame(size.width(), size.height());
+  Result result = Result::kNoCanvas;
   if (canvas) {
     canvas->clear(SK_ColorWHITE);
     DrawPass(*root, canvas);
-    EndGpuFrame();
+    result = EndGpuFrame() ? Result::kDrawn : Result::kFailed;
   }
   mailboxes_.clear();
   passes_.clear();
-  return canvas;
+  return result;
 }
 
 void FrameRenderer::DrawPass(const viz::CompositorRenderPass& pass,

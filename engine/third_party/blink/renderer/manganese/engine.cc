@@ -48,6 +48,7 @@
 #include "third_party/blink/renderer/manganese/compositor.h"
 #include "third_party/blink/renderer/manganese/drag.h"
 #include "third_party/blink/renderer/manganese/frame_client.h"
+#include "third_party/blink/renderer/manganese/compositor_input.h"
 #include "third_party/blink/renderer/manganese/compositor_thread.h"
 #include "third_party/blink/renderer/manganese/gpu_presenter.h"
 #include "third_party/blink/renderer/manganese/host_fonts.h"
@@ -66,6 +67,8 @@
 #include "v8/include/v8-statistics.h"
 #include "third_party/blink/renderer/platform/scheduler/main_thread/main_thread_scheduler_impl.h"
 #include "third_party/blink/renderer/platform/scheduler/public/thread_scheduler.h"
+#include "third_party/blink/renderer/platform/widget/input/widget_input_handler_manager.h"
+#include "third_party/blink/renderer/platform/widget/widget_base.h"
 #include "third_party/skia/include/core/SkBitmap.h"
 #include "third_party/skia/include/core/SkCanvas.h"
 #include "ui/events/keycodes/dom/dom_code.h"
@@ -164,6 +167,15 @@ class Engine final {
 
   // Runs what is ready to run.
   void Tick() {
+    if (on_own_thread_) {
+      // A page that replaces another has a widget of its own.
+      Tab* tab = Active();
+      SetInputTarget(tab && tab->MainFrame()
+                         ? tab->Widget()
+                               ->widget_base_for_testing()
+                               ->widget_input_handler_manager()
+                         : nullptr);
+    }
     base::RunLoop().RunUntilIdle();
   }
 
@@ -314,16 +326,20 @@ class Engine final {
     return effect;
   }
 
-  void Wheel(float x, float y, float dx, float dy, int modifiers) {
+  // `scrolled` if the compositor's thread did by it, and the page only hears.
+  void Wheel(float x, float y, float dx, float dy, int modifiers,
+             bool scrolled) {
     blink::WebMouseWheelEvent event(blink::WebInputEvent::Type::kMouseWheel,
                                     modifiers, base::TimeTicks::Now());
     event.SetPositionInWidget(x, y);
     event.SetPositionInScreen(x, y);
     event.delta_x = -dx;
     event.delta_y = -dy;
-    event.dispatch_type = blink::WebInputEvent::DispatchType::kBlocking;
+    event.dispatch_type =
+        scrolled ? blink::WebInputEvent::DispatchType::kEventNonBlocking
+                 : blink::WebInputEvent::DispatchType::kBlocking;
     event.phase = blink::WebMouseWheelEvent::kPhaseBegan;
-    if (Send(event) != blink::WebInputEventResult::kNotHandled) {
+    if (Send(event) != blink::WebInputEventResult::kNotHandled || scrolled) {
       return;
     }
     ScrollAt(gfx::PointF(x, y), gfx::Vector2dF(dx, dy));
@@ -631,6 +647,11 @@ EMSCRIPTEN_KEEPALIVE void manganese_set_user_agent(const char* user_agent) {
   manganese::SetUserAgent(user_agent);
 }
 
+// The user's, such as Europe/Berlin. Before the start.
+EMSCRIPTEN_KEEPALIVE void manganese_set_time_zone(const char* name) {
+  manganese::SetTimeZone(name);
+}
+
 EMSCRIPTEN_KEEPALIVE void manganese_start(int width,
                                           int height,
                                           float scale,
@@ -757,8 +778,9 @@ EMSCRIPTEN_KEEPALIVE void manganese_wheel(float x,
                                           float y,
                                           float dx,
                                           float dy,
-                                          int modifiers) {
-  Engine::Get().Wheel(x, y, dx, dy, modifiers);
+                                          int modifiers,
+                                          int scrolled) {
+  Engine::Get().Wheel(x, y, dx, dy, modifiers, scrolled);
 }
 
 EMSCRIPTEN_KEEPALIVE void manganese_pinch(float x,

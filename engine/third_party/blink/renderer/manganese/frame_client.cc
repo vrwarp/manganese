@@ -55,6 +55,7 @@
 #include "third_party/blink/renderer/manganese/popups.h"
 #include "third_party/blink/renderer/manganese/session_history.h"
 #include "third_party/blink/renderer/manganese/tab.h"
+#include "third_party/blink/renderer/manganese/missing.h"
 #include "third_party/blink/renderer/manganese/workers.h"
 #include "media/base/output_device_info.h"
 #include "third_party/blink/public/platform/web_worker_fetch_context.h"
@@ -354,60 +355,9 @@ class FrameClientImpl final : public FrameClient {
                ? media::OUTPUT_DEVICE_STATUS_OK
                : media::OUTPUT_DEVICE_STATUS_ERROR_NOT_FOUND;
   }
-  // WebRTC is not compiled: a page has to see that, and not find out by a crash.
   void DidCreateScriptContext(v8::Local<v8::Context> context,
                               int32_t world_id) override {
-    static constexpr const char* kMissing[] = {
-        "RTCCertificate",
-        "RTCDTMFSender",
-        "RTCDTMFToneChangeEvent",
-        "RTCDataChannel",
-        "RTCDataChannelEvent",
-        "RTCDtlsTransport",
-        "RTCEncodedAudioFrame",
-        "RTCEncodedVideoFrame",
-        "RTCError",
-        "RTCErrorEvent",
-        "RTCIceCandidate",
-        "RTCIceTransport",
-        "RTCPeerConnection",
-        "RTCPeerConnectionIceErrorEvent",
-        "RTCPeerConnectionIceEvent",
-        "RTCRtpReceiver",
-        "RTCRtpScriptTransform",
-        "RTCRtpScriptTransformer",
-        "RTCRtpSender",
-        "RTCRtpSenderEncodedSource",
-        "RTCRtpSenderEncodedSourceEvent",
-        "RTCRtpTransceiver",
-        "RTCSctpTransport",
-        "RTCSessionDescription",
-        "RTCStatsReport",
-        "RTCTrackEvent",
-        "RTCTransformEvent",
-        "webkitRTCPeerConnection",
-    };
-    v8::Isolate* isolate = v8::Isolate::GetCurrent();
-    for (const char* name : kMissing) {
-      std::ignore = context->Global()->Delete(
-          context, blink::V8AtomicString(isolate, name));
-    }
-    // Nor is there who answers these.
-    v8::Local<v8::Value> navigator, prototype;
-    if (context->Global()
-            ->Get(context, blink::V8AtomicString(isolate, "Navigator"))
-            .ToLocal(&navigator) &&
-        navigator->IsObject() &&
-        navigator.As<v8::Object>()
-            ->Get(context, blink::V8AtomicString(isolate, "prototype"))
-            .ToLocal(&prototype) &&
-        prototype->IsObject()) {
-      for (const char* name :
-           {"getBattery", "gpu", "keyboard", "getInstalledRelatedApps"}) {
-        std::ignore = prototype.As<v8::Object>()->Delete(
-            context, blink::V8AtomicString(isolate, name));
-      }
-    }
+    HideWhatIsMissing(context);
   }
   void DidClearWindowObject() override {
     v8::Isolate* isolate = v8::Isolate::GetCurrent();

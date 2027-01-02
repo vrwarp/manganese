@@ -38,8 +38,13 @@ class FrameRenderer {
   FrameRenderer& operator=(const FrameRenderer&) = delete;
   ~FrameRenderer();
 
-  // Draws `frame` on the host's canvas. False if there is none to draw on.
-  bool Draw(const viz::CompositorFrame& frame);
+  enum class Result {
+    kDrawn,
+    kNoCanvas,
+    kFailed,  // And what the tiles were to get is lost too.
+  };
+  // Draws `frame` on the host's canvas.
+  Result Draw(const viz::CompositorFrame& frame);
 
  private:
   void DrawPass(const viz::CompositorRenderPass& pass, SkCanvas* canvas);
