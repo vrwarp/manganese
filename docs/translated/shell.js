@@ -27,7 +27,6 @@ import { ask, askFor } from './dialog.js';
 import { createFullscreen } from './fullscreen.js';
 import { TOUCH, createTouch, isTouch, touchScreen } from './touch.js';
 import { letterOf } from './keys.js';
-import { reloadApp } from './leaving.js';
 import { createCursor } from './cursor.js';
 import { createFileChooser } from './file-chooser.js';
 import { createPageDrag } from './page-drag.js';
@@ -330,7 +329,7 @@ const crashReport = createCrashReport({
                   size: viewSize(), version: $('version').textContent }),
   reload() {
     tabs.save();
-    reloadApp();
+    location.reload();
   },
 });
 
@@ -564,7 +563,7 @@ const settings = createSettings({
   },
   restart() {
     tabs.save();  // They come back.
-    reloadApp();  // The engine keeps what it started with.
+    location.reload();  // The engine keeps what it started with.
   },
 });
 $('settings-button').onclick = () => settings.open();
@@ -1010,6 +1009,8 @@ worker.postMessage({
   // For tests: how many of the engine's calls may nest. See calls.js.
   stack: Number(parameters.get('stack')) || undefined,
   translated: parameters.get('translated') !== '0',
+  // For tests: 0 is what browsers that cannot share memory get.
+  threads: parameters.get('threads') !== '0',
   touchScreen: touchScreen(), userAgent,
   fonts: ['./dist/fonts/Arimo.ttf', './dist/fonts/Arimo-Italic.ttf',
           './dist/fonts/Tinos.ttf', './dist/fonts/Cousine.ttf',

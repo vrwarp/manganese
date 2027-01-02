@@ -63,6 +63,15 @@ origin use `ws://localhost:8080/wisp/`.
 To publish it, open the repository's Settings → Pages, choose "Deploy from a
 branch", and pick the branch and its `/docs` folder.
 
+### On the Home Screen
+
+As an installed app, manganese has the whole screen. Settings → General →
+Install, and the first screen, offer it where the browser can: Chromium asks, and
+Safari, which has no prompt, gets the steps from
+[pwa-install](https://github.com/khmyznikov/pwa-install). On an iPad the app
+shares nothing with the page in Safari, so install it before setting it up. It is
+not offered with a `#token=` in the address, which an installed app would lose.
+
 ## How it works
 
 | Part | What it is |

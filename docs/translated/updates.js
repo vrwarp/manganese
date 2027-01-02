@@ -5,8 +5,6 @@
 // The settings' "App version", over the service worker that keeps the app
 // (sw.js). Only for the static site: the relay serves files that may be edited.
 
-import { reloadApp } from './leaving.js';
-
 const CHECK_EVERY = 60 * 60 * 1000;  // An app can stay open for days.
 
 function ask(worker, command) {
@@ -35,7 +33,8 @@ export async function keepUpdated({ version, button }) {
     try {
       const state = await ask(await serviceWorker(), 'check');
       version.textContent = state.ready
-          ? 'A new version is ready for the next launch' : `Up to date (${state.version})`;
+          ? 'A new version is ready for the next launch'
+          : `Up to date (${state.version}${crossOriginIsolated ? ', threads' : ''})`;
     } catch (error) {
       version.textContent = 'Could not look for updates';
       console.warn(`Updates: ${error.message}`);
@@ -49,7 +48,7 @@ export async function keepUpdated({ version, button }) {
     version.textContent = 'Downloading the latest version…';
     try {
       await ask(await serviceWorker(), 'force');
-      reloadApp();
+      location.reload();
     } catch (error) {
       version.textContent = `Not updated: ${error.message}`;
       button.disabled = false;

@@ -121,8 +121,11 @@ difference over by hand.
   shared. What the host takes out of `HEAPU8` it has to copy (`slice()`), since
   many of the browser's functions refuse shared memory.
   Before starting a thread, read "Where it stands" in `reports/Compositor and
-  threads plan.md`: V8's atomics are ordinary memory accesses for now, which is
-  wrong as soon as it runs on two threads.
+  threads plan.md`.
+- Atomic instructions are slow here, so what is in the heap of a V8 isolate or of
+  Blink is accessed without (`in_heap` in `v8/src/base/atomic-utils.h`): a heap
+  has one thread. What threads share needs real ones, and a global of ours that
+  each thread needs for itself has to be `thread_local`.
 - There is one thread. What waits for a thread pool, a browser process or a GPU
   process waits for ever, or fails a `CHECK`. Look for how others were answered.
 - Exports (`EMSCRIPTEN_KEEPALIVE`) return promises in the Worker, as the engine

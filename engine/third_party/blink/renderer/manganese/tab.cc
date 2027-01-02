@@ -236,6 +236,7 @@ void Tab::SetHostVisible(bool visible) {
           visible ? blink::mojom::blink::PageVisibilityState::kVisible
                   : blink::mojom::blink::PageVisibilityState::kHidden,
           /*is_initial_state=*/false);
+      tab->UpdateCompositor();
     }
   }
 }
@@ -353,6 +354,7 @@ void Tab::InitializeWidget(blink::WebLocalFrame* frame) {
     frame_widget_impl->InitializeCompositing(
         ScreenOf(ScreenSize(), g_screen_scale), &settings, mojo::NullRemote(),
         mojo::NullReceiver(), mojo::NullReceiver());
+    frame_widget_impl->SetCompositorVisible(shown_ && g_host_visible);
   } else {
     frame_widget_impl->InitializeNonCompositing(this);
   }
@@ -401,6 +403,7 @@ void Tab::Show() {
       /*is_initial_state=*/false);
   SetFocused(true);
   needs_frame_ = true;
+  UpdateCompositor();
   // The canvas has another tab's page, which the compositor does not know.
   if (g_composited && MainFrame()) {
     // The accessor is named for tests, but is the only public one.
@@ -427,6 +430,15 @@ void Tab::Hide() {
   web_view_->SetVisibilityState(
       blink::mojom::blink::PageVisibilityState::kHidden,
       /*is_initial_state=*/false);
+  UpdateCompositor();
+}
+
+// A browser process would tell the widget, apart from the page. Without that, a
+// hidden tab goes on drawing, and keeps its tiles.
+void Tab::UpdateCompositor() {
+  if (g_composited && MainFrame()) {
+    Widget()->SetCompositorVisible(shown_ && g_host_visible);
+  }
 }
 
 bool Tab::TakeNeedsFrame() {

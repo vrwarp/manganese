@@ -73,6 +73,7 @@
       </div>
     </div>
     <p id="welcome-problem" role="status"></p>
+    <p id="welcome-install" hidden>Manganese works best as an app, with the whole screen. On an iPad or iPhone, install it before you choose: the app does not share what you set up here. <button id="welcome-install-button" type="button">Install manganese…</button></p>
   </section>
   <div class="prompts">
     <div id="saver" class="prompt" role="dialog" aria-label="The page offers a file" hidden>
@@ -102,6 +103,10 @@
         <div id="scale-row" class="setting">
           <span id="scale-label">Resolution<small>Lower is faster</small></span>
           <div id="scale" class="segments" role="radiogroup" aria-labelledby="scale-label"></div>
+        </div>
+        <div id="install-row" class="setting" hidden>
+          <span>Install<small>Opens from its own icon, with the whole screen</small></span>
+          <button id="install" type="button">Install…</button>
         </div>
         <div id="version-row" class="setting" hidden>
           <span>App version<small id="version" role="status">Checking…</small></span>

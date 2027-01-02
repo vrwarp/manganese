@@ -24,6 +24,7 @@ import { createPopups } from './popups.js';
 import { addIcon } from './favicons.js';
 import { createTiming } from './timing.js';
 import { ask, askFor } from './dialog.js';
+import { offerInstall } from './install.js';
 import { createFullscreen } from './fullscreen.js';
 import { TOUCH, createTouch, isTouch, touchScreen } from './touch.js';
 import { letterOf } from './keys.js';
@@ -567,6 +568,14 @@ const settings = createSettings({
   },
 });
 $('settings-button').onclick = () => settings.open();
+// Not with a token: an installed app starts without what is after the # here.
+if (!parameters.has('token')) {
+  offerInstall({
+    rows: [$('install-row'), $('welcome-install')],
+    buttons: [$('install'), $('welcome-install-button')],
+    before() { $('settings').close(); },
+  });
+}
 const clearing = new Map();  // By id: who waits for clearSite's end.
 let lastClearing = 0;
 const siteSettings = createSiteSettings({

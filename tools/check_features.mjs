@@ -340,6 +340,140 @@ const checks = {
     return app;
   },
 
+  // A tab behind another neither draws over it nor makes the GPU work.
+  async behind(name) {
+    const app = await App.open(name, {
+      '/': `<title>Busy</title><style>@keyframes a { to { transform:
+          rotate(1turn) } } div { position: fixed; inset: 0; background:
+          rgb(220,0,0); animation: a 1s linear infinite }</style><div></div>
+          ${READY}`,
+      '/calm': `<title>Calm</title><body style="background:rgb(0,120,0)">${READY}`,
+    }, { hash: '&compositor=1&gpu=page' });
+    const { page } = app;
+    await app.rest(1000);
+    await page.locator('[aria-label="New tab"]:visible').first().click();
+    await page.fill('#address', app.url('/calm'));
+    await page.press('#address', 'Enter');
+    await app.hears('ready');
+    await app.rest(1500);
+    await page.evaluate(() => {
+      window.submitted = 0;
+      const { submit } = GPUQueue.prototype;
+      GPUQueue.prototype.submit = function(...args) {
+        ++submitted;
+        return submit.apply(this, args);
+      };
+    });
+    const box = await page.locator('#page').boundingBox();
+    for (let i = 0; i < 12; ++i) {
+      const shot = await page.screenshot({ clip: {
+        x: box.x + 300, y: box.y + 200, width: 4, height: 4 } });
+      const [r, g] = await page.evaluate(async (url) => {
+        const image = await createImageBitmap(await (await fetch(url)).blob());
+        const context = new OffscreenCanvas(4, 4).getContext('2d');
+        context.drawImage(image, 0, 0);
+        return [...context.getImageData(1, 1, 1, 1).data];
+      }, `data:image/png;base64,${shot.toString('base64')}`);
+      if (r > 60 || g < 90) throw new Error(`the tab behind shows: ${r},${g}`);
+      await app.rest(120);
+    }
+    const count = await page.evaluate(() => submitted);
+    if (count > 10) throw new Error(`${count} frames of a page that is still`);
+    return app;
+  },
+
+  // A video shows, with the compositor and without, and one frame after another
+  // does not fill the memory with pixels.
+  async video(name) {
+    const browser = await chromium.launch();
+    const maker = await browser.newPage();
+    const film = Buffer.from(await maker.evaluate(async () => {
+      const canvas = document.createElement('canvas');
+      canvas.width = 640;
+      canvas.height = 360;
+      const context = canvas.getContext('2d');
+      const recorder = new MediaRecorder(canvas.captureStream(20),
+                                         { mimeType: 'video/webm;codecs=vp8' });
+      const parts = [];
+      recorder.ondataavailable = ({ data }) => parts.push(data);
+      const done = new Promise((resolve) => { recorder.onstop = resolve; });
+      recorder.start();
+      for (let i = 0; i < 20; ++i) {
+        context.fillStyle = `rgb(220,${i},0)`;
+        context.fillRect(0, 0, 640, 360);
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      recorder.stop();
+      await done;
+      return [...new Uint8Array(await new Blob(parts).arrayBuffer())];
+    }));
+    await browser.close();
+    let app;
+    for (const hash of ['&compositor=0&gpu=page', '&compositor=1&gpu=page']) {
+      await app?.close();
+      app = await App.open(name, {
+        '/': `<body style="margin:0"><video src="/film.webm" muted autoplay loop
+            style="width:640px;height:360px;display:block"></video>${READY}`,
+        '/film.webm': ['video/webm', film],
+      }, { hash });
+      const { page } = app;
+      const isRed = async () => {
+        const box = await page.locator('#page').boundingBox();
+        const shot = await page.screenshot({ clip: {
+          x: box.x + 320, y: box.y + 180, width: 4, height: 4 } });
+        const [r, g, b] = await page.evaluate(async (url) => {
+          const image = await createImageBitmap(await (await fetch(url)).blob());
+          const context = new OffscreenCanvas(4, 4).getContext('2d');
+          context.drawImage(image, 0, 0);
+          return [...context.getImageData(1, 1, 1, 1).data];
+        }, `data:image/png;base64,${shot.toString('base64')}`);
+        return r > 150 && g < 80 && b < 80;
+      };
+      await app.until(`video with ${hash}`, isRed, 20000);
+      const sent = () => page.evaluate(() => window.sent);
+      await page.evaluate(() => {
+        window.sent = 0;
+        const { unmap } = GPUBuffer.prototype;
+        GPUBuffer.prototype.unmap = function() {
+          sent += this.size;
+          return unmap.call(this);
+        };
+      });
+      await app.rest(3000);
+      const bytes = await sent();
+      if (bytes > 640 * 360 * 4 * 5) throw new Error(`${bytes} bytes sent with ${hash}`);
+    }
+    return app;
+  },
+
+  // What the engine uploads goes through buffers that it gets back once the GPU
+  // is done. Were they lost, the page would end for want of memory.
+  async buffers(name) {
+    const app = await App.open(name, { '/': `<style>@keyframes a { to {
+      margin-left: 300px } } p { width: 50px; height: 50px; background: teal;
+      animation: a 1s linear infinite }</style><p></p>${READY}` },
+      { hash: '&gpu=page' });
+    await app.rest(1500);
+    const { page } = app;
+    await page.evaluate(() => {
+      window.made = window.submitted = 0;
+      const { createBuffer } = GPUDevice.prototype;
+      GPUDevice.prototype.createBuffer = function(...args) {
+        ++made;
+        return createBuffer.apply(this, args);
+      };
+      const { submit } = GPUQueue.prototype;
+      GPUQueue.prototype.submit = function(...args) {
+        ++submitted;
+        return submit.apply(this, args);
+      };
+    });
+    await app.until('100 frames', () => page.evaluate(() => submitted > 100), 60000);
+    const made = await page.evaluate(() => window.made);
+    if (made > 20) throw new Error(`${made} new buffers for 100 frames`);
+    return app;
+  },
+
   // A long script whose layouts would fill the memory: what they leave has to go
   // while it runs, and nothing else. See v8/include/manganese-heap.h.
   async garbage(name) {
@@ -537,6 +671,24 @@ const checks = {
     equal([focused.includes('SELECT'), focused.at(-1)], [false, 'H1'], 'focus');
     return app;
   },
+  // The button out of full screen fades, and comes back when it is looked for.
+  async fullscreen(name) {
+    const app = await App.open(name, { '/': `<body style="margin:0">
+      <button id=b ${BUTTON}>full</button>${READY}<script>
+      b.onclick = () => document.documentElement.requestFullscreen();
+      document.onfullscreenchange = () =>
+          console.log('T full ' + !!document.fullscreenElement);</script>` });
+    await app.click(50, 30);
+    await app.hears('full true');
+    const button = app.button('Leave full screen');
+    const opacity = () => button.evaluate((one) => Number(getComputedStyle(one).opacity));
+    await app.until('faded', async () => await opacity() < .2);
+    await app.page.mouse.move(400, 300);
+    await app.until('the button', async () => await opacity() === 1, 1500);
+    await button.click();
+    await app.hears('full false');
+    return app;
+  },
   async cursor(name) {
     const dot = '<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20">' +
         '<rect width="20" height="20" fill="red"/></svg>';
@@ -617,6 +769,67 @@ const checks = {
     } finally {
       await browser.close();
       site.close();
+    }
+  },
+  // Safari has no prompt of its own, so the steps are shown; Chromium's is used.
+  async install() {
+    const port = await freePort();
+    const relay = spawn('node', [path.join(ROOT, 'relay/relay.mjs')], {
+      env: { ...process.env, HOST: '127.0.0.1', PORT: String(port) }, stdio: 'ignore' });
+    await new Promise((resolve) => setTimeout(resolve, 700));
+    const browser = await chromium.launch();
+    const visit = async (context, init) => {
+      const page = await (await browser.newContext(context)).newPage();
+      await page.addInitScript(init);
+      await page.goto(`http://127.0.0.1:${port}/`);
+      return page;
+    };
+    const iPad = { hasTouch: true, viewport: { width: 1024, height: 768 },
+      userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 ' +
+          '(KHTML, like Gecko) Version/26.0 Safari/605.1.15' };
+    const touches = () => Object.defineProperty(navigator, 'maxTouchPoints', { value: 5 });
+    const settings = async (page) => {
+      await page.click('#settings-button');
+      await page.locator('#settings[open]').waitFor();
+    };
+    try {
+      let page = await visit(iPad, touches);
+      const dialog = page.locator('pwa-install .install-dialog.available.how-to');
+      for (let i = 0; i < 2; ++i) {
+        equal(await dialog.count(), 0, 'dialogs before they are asked for');
+        await settings(page);
+        await page.click('#install');
+        await dialog.getByText('Press "Add to Home Screen"').waitFor();
+        await page.waitForTimeout(700);
+        if (options.shots) {
+          mkdirSync(options.shots, { recursive: true });
+          await page.screenshot({ path: path.join(options.shots, 'install.png') });
+        }
+        await page.locator('pwa-install .close').click();
+        await page.waitForTimeout(700);
+      }
+      page = await visit(iPad, () => {
+        Object.defineProperty(navigator, 'maxTouchPoints', { value: 5 });
+        navigator.standalone = true;
+      });
+      await settings(page);
+      equal(await page.locator('#install').isVisible(), false, 'offered when installed');
+
+      page = await visit({}, () => {});
+      await settings(page);
+      equal(await page.locator('#install').isVisible(), false, 'offered without a prompt');
+      await page.evaluate(() => {
+        const event = new Event('beforeinstallprompt', { cancelable: true });
+        event.prompt = async () => { window.prompted = true; };
+        dispatchEvent(event);
+      });
+      await page.click('#install');
+      equal(await page.evaluate(() => [window.prompted, !!document.querySelector('pwa-install'),
+                                       document.getElementById('install-row').hidden]),
+            [true, false, true], 'prompt');
+    } finally {
+      await browser.close();
+      relay.kill();
     }
   },
   async decode(name) {
