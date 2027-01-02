@@ -391,6 +391,62 @@ const checks = {
     return app;
   },
 
+  // Several blurred backdrops, as the controls over a video have, interrupt the
+  // drawing of the screen once, and show only what is below them. What moves by
+  // parts of a pixel does not interrupt it.
+  async glass(name) {
+    const app = await App.open(name, {
+      '/': `<style>@keyframes a { to { transform: translateX(9px) } }
+          body { margin: 0; background: rgb(0,120,0) } div { position: absolute }
+          #move { left: 900px; top: 500px; width: 50px; height: 50px;
+          background: blue; animation: a .5s linear infinite alternate }
+          .glass { top: 200px; width: 120px; height: 60px;
+          backdrop-filter: blur(12px); background: rgba(255,255,255,.1) }
+          #red { left: 0; top: 160px; width: 900px; height: 30px;
+          background: red }</style><div id=red></div><div id=move></div>
+          ${[20, 180, 340, 500, 660].map((left) =>
+              `<div class=glass style="left:${left}px"></div>`).join('')}${READY}`,
+    }, { hash: '&compositor=1&gpu=page' });
+    const { page } = app;
+    await app.rest(1500);
+    await page.evaluate(() => {
+      window.big = window.frames_ = 0;
+      const sizes = new WeakMap();
+      const { createView } = GPUTexture.prototype;
+      GPUTexture.prototype.createView = function(...args) {
+        const view = createView.apply(this, args);
+        sizes.set(view, this.width * this.height);
+        return view;
+      };
+      const { beginRenderPass } = GPUCommandEncoder.prototype;
+      GPUCommandEncoder.prototype.beginRenderPass = function(descriptor) {
+        if (sizes.get(descriptor.colorAttachments[0].view) > 600000) ++big;
+        return beginRenderPass.call(this, descriptor);
+      };
+      const { getCurrentTexture } = GPUCanvasContext.prototype;
+      GPUCanvasContext.prototype.getCurrentTexture = function() {
+        ++frames_;
+        return getCurrentTexture.call(this);
+      };
+    });
+    await app.rest(2000);
+    const passes = await page.evaluate(() => big / frames_);
+    if (!(passes > 0 && passes < 2.5)) {  // Two, and one if nothing is blurred.
+      throw new Error(`${passes} drawings of the screen for a frame`);
+    }
+    const box = await page.locator('#page').boundingBox();
+    const shot = await page.screenshot({ clip: {
+      x: box.x + 400, y: box.y + 203, width: 4, height: 4 } });
+    const [r, g] = await page.evaluate(async (url) => {
+      const image = await createImageBitmap(await (await fetch(url)).blob());
+      const context = new OffscreenCanvas(4, 4).getContext('2d');
+      context.drawImage(image, 0, 0);
+      return [...context.getImageData(1, 1, 1, 1).data];
+    }, `data:image/png;base64,${shot.toString('base64')}`);
+    if (r > 50 || g < 100) throw new Error(`a backdrop is ${r},${g}`);
+    return app;
+  },
+
   // The memory report says what there is, and sees a picture come and go.
   async memory(name) {
     const app = await App.open(name, {
@@ -1596,6 +1652,9 @@ const checks = {
     if (options['compositor-thread'] &&
         !/compositor's thread\nFrames: \d+/.test(await report.inputValue())) {
       throw new Error('nothing of the compositor in the report');
+    }
+    if (!/The app's page/.test(await report.inputValue())) {
+      throw new Error('nothing of the page in the report');
     }
     return app;
   },

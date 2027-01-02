@@ -29,7 +29,7 @@ enum Field {
   kTwist,
   kWidth,
   kHeight,
-  kTime,  // Milliseconds, on the host's clock.
+  kTime,  // Milliseconds since 1970, as the engine's own clock has them.
   kFields
 };
 enum class TouchKind { kDown, kMove, kUp, kCancel, kHover };

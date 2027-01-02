@@ -1793,6 +1793,30 @@ index 43d1060..0b082b9 100644
  // PlaybackImageProvider is used to replace lazy generated PaintImages with
  // decoded images for raster from the ImageDecodeCache.
  class CC_EXPORT PlaybackImageProvider : public ImageProvider {
+diff --git a/cc/tiles/software_image_decode_cache.cc b/cc/tiles/software_image_decode_cache.cc
+index 5856f09..b195aa9 100644
+--- a/cc/tiles/software_image_decode_cache.cc
++++ b/cc/tiles/software_image_decode_cache.cc
+@@ -23,6 +23,9 @@
+ #include "cc/raster/tile_task.h"
+ #include "cc/tiles/mipmap_util.h"
+ #include "ui/gfx/geometry/skia_conversions.h"
++#if defined(__EMSCRIPTEN__)
++#include "v8/include/manganese-timing.h"
++#endif
+ 
+ using base::trace_event::MemoryAllocatorDump;
+ using base::trace_event::MemoryDumpLevelOfDetail;
+@@ -345,6 +348,9 @@ SoftwareImageDecodeCache::TaskProcessingResult
+ SoftwareImageDecodeCache::DecodeImageIfNecessary(const CacheKey& key,
+                                                  const PaintImage& paint_image,
+                                                  CacheEntry* entry) {
++#if defined(__EMSCRIPTEN__)
++  MANGANESE_TIMED(kHtml);  // See shell/timing.js.
++#endif
+   TRACE_EVENT1(TRACE_DISABLED_BY_DEFAULT("cc.debug"),
+                "SoftwareImageDecodeCache::DecodeImageIfNecessary", "key",
+                key.ToString());
 diff --git a/cc/trees/layer_tree_frame_sink.cc b/cc/trees/layer_tree_frame_sink.cc
 index 3ef06da..0e4d6e0 100644
 --- a/cc/trees/layer_tree_frame_sink.cc
@@ -1906,6 +1930,50 @@ index 7ca3816..4d177e9 100644
        SkPixmap pixmap;
        scaled_surface->peekPixels(&pixmap);
        auto sii = layer_tree_frame_sink_->shared_image_interface();
+diff --git a/cc/trees/proxy_impl.cc b/cc/trees/proxy_impl.cc
+index ba1b316..51d4b9d 100644
+--- a/cc/trees/proxy_impl.cc
++++ b/cc/trees/proxy_impl.cc
+@@ -53,6 +53,9 @@
+ #include "components/viz/common/gpu/raster_context_provider.h"
+ #include "gpu/command_buffer/client/raster_interface.h"
+ #include "services/metrics/public/cpp/ukm_recorder.h"
++#if defined(__EMSCRIPTEN__)
++#include "v8/include/manganese-timing.h"
++#endif
+ 
+ namespace cc {
+ 
+@@ -866,6 +869,9 @@ DrawResult ProxyImpl::ScheduledActionDrawForced() {
+ }
+ 
+ void ProxyImpl::ScheduledActionCommit() {
++#if defined(__EMSCRIPTEN__)
++  MANGANESE_TIMED(kLayout);  // See shell/timing.js.
++#endif
+   TRACE_EVENT(
+       "cc,benchmark", "ProxyImpl::Commit", [&](perfetto::EventContext ctx) {
+         EmitMainFramePipelineStep(
+@@ -907,6 +913,9 @@ void ProxyImpl::ScheduledActionPostCommit() {
+ }
+ 
+ void ProxyImpl::ScheduledActionActivateSyncTree() {
++#if defined(__EMSCRIPTEN__)
++  MANGANESE_TIMED(kLayout);  // See shell/timing.js.
++#endif
+   if (host_impl_->sync_tree() &&
+       host_impl_->sync_tree()->source_frame_number() !=
+           host_impl_->active_tree()->source_frame_number()) {
+@@ -926,6 +935,9 @@ void ProxyImpl::ScheduledActionBeginLayerTreeFrameSinkCreation() {
+ }
+ 
+ void ProxyImpl::ScheduledActionPrepareTiles() {
++#if defined(__EMSCRIPTEN__)
++  MANGANESE_TIMED(kStyle);  // See shell/timing.js.
++#endif
+   TRACE_EVENT0("cc", "ProxyImpl::ScheduledActionPrepareTiles");
+   DCHECK(IsImplThread());
+   host_impl_->PrepareTiles();
 diff --git a/cc/trees/single_thread_proxy.cc b/cc/trees/single_thread_proxy.cc
 index 01e5e79..babdd00 100644
 --- a/cc/trees/single_thread_proxy.cc

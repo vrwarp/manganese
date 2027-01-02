@@ -8,6 +8,7 @@
 // relay, by way of a service worker (media-sw.js); their state, and for video
 // their frames, go back to it.
 
+import { timed } from './page-work.js';
 import { SourceSession, sourceTypes } from './media-source.js';
 
 const BLOCK = 1 << 20;        // How much of a resource is asked for at a time.
@@ -358,7 +359,7 @@ class Player {
     try {
       const timestamp = Math.round(this.mediaTime * 1e6);
       frame = bitmapsOnly ? await createImageBitmap(element)
-          : new VideoFrame(element, { timestamp });
+          : timed('video frame', () => new VideoFrame(element, { timestamp }));
     } catch (error) {
       // No picture yet, as can be while a MediaSource fills.
       if (error.name !== 'InvalidStateError') {
