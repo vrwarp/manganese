@@ -18,10 +18,11 @@
 #include <vector>
 
 #include "base/containers/circular_deque.h"
+#include "base/auto_reset.h"
 #include "base/functional/bind.h"
 #include "base/memory/ref_counted.h"
 #include "base/memory/weak_ptr.h"
-#include "base/message_loop/message_pump_default.h"
+#include "base/message_loop/message_pump.h"
 #include "base/no_destructor.h"
 #include "base/synchronization/waitable_event.h"
 #include "base/threading/sequence_local_storage_slot.h"
@@ -169,11 +170,55 @@ class Broker final : public blink::mojom::BrowserInterfaceBroker {
   const scoped_refptr<Access> access_;
 };
 
-class MainMessagePump final : public base::MessagePumpDefault {
+// The host calls this thread from time to time, and has it run what is due. So
+// that it calls in time, this says when that will be.
+class MainMessagePump final : public base::MessagePump {
  public:
+  // In milliseconds, or -1 if nothing is planned.
+  double UntilNextWork() const {
+    if (asked_) {
+      return 0;
+    }
+    if (next_.is_max()) {
+      return -1;
+    }
+    return std::max(0.0, (next_ - base::TimeTicks::Now()).InMillisecondsF());
+  }
+
+  // base::MessagePump:
+  void Run(Delegate* delegate) override {
+    base::AutoReset<bool> keep_running(&keep_running_, true);
+    base::AutoReset<bool> running(&running_, true);
+    for (;;) {
+      asked_ = false;
+      const Delegate::NextWorkInfo next = delegate->DoWork();
+      next_ = next.delayed_run_time;
+      if (!keep_running_) {
+        asked_ = next.is_immediate();
+        return;
+      }
+      if (next.is_immediate()) {
+        continue;
+      }
+      delegate->DoIdleWork();
+      if (!keep_running_) {
+        return;
+      }
+      event_.TimedWait(next.remaining_delay());
+    }
+  }
+  void Quit() override { keep_running_ = false; }
   void ScheduleWork() override {
-    base::MessagePumpDefault::ScheduleWork();
-    if (emscripten_is_main_runtime_thread() || g_wake_sent.exchange(true)) {
+    if (emscripten_is_main_runtime_thread()) {
+      // In Run() it looks again before it ends.
+      if (!running_ && !asked_) {
+        asked_ = true;
+        manganese_js_wake();
+      }
+      return;
+    }
+    event_.Signal();
+    if (g_wake_sent.exchange(true)) {
       return;
     }
     emscripten_proxy_async(
@@ -185,7 +230,20 @@ class MainMessagePump final : public base::MessagePumpDefault {
         },
         nullptr);
   }
+  void ScheduleDelayedWork(const Delegate::NextWorkInfo& next) override {
+    next_ = next.delayed_run_time;
+  }
+
+ private:
+  bool keep_running_ = true;
+  bool running_ = false;
+  bool asked_ = false;  // For work that came when it was not running.
+  base::TimeTicks next_ = base::TimeTicks::Max();
+  base::WaitableEvent event_{base::WaitableEvent::ResetPolicy::AUTOMATIC,
+                             base::WaitableEvent::InitialState::NOT_SIGNALED};
 };
+
+MainMessagePump* g_main_pump = nullptr;
 
 // A response without Blink's strings, which belong to a thread.
 struct Head {
@@ -690,8 +748,9 @@ class ThreadPreparation {
   }
 
  private:
-  // Each takes some 16 MB. Workers beyond these start once others have ended.
-  static constexpr int kMostThreads = 32;
+  // Each takes 5.4 MB of the 2 GB there are, most of it stack, and some of the
+  // browser. Workers beyond these start once others have ended.
+  static constexpr int kMostThreads = 100;
 
   void Continue() {
     while (!held_.empty()) {
@@ -825,7 +884,9 @@ scoped_refptr<Access> AccessFor(blink::ExecutionContext* context) {
 }  // namespace
 
 std::unique_ptr<base::MessagePump> CreateMainMessagePump() {
-  return std::make_unique<MainMessagePump>();
+  auto pump = std::make_unique<MainMessagePump>();
+  g_main_pump = pump.get();
+  return pump;
 }
 
 std::unique_ptr<blink::WebDedicatedWorkerHostFactoryClient>
@@ -902,6 +963,12 @@ scoped_refptr<blink::WebWorkerFetchContext> CreateWorkerFetchContext(
 }
 
 }  // namespace manganese
+
+// How long until a task of the main thread is due, in milliseconds; -1 if none is
+// planned. For between tasks.
+extern "C" EMSCRIPTEN_KEEPALIVE double manganese_next_work() {
+  return manganese::g_main_pump ? manganese::g_main_pump->UntilNextWork() : -1;
+}
 
 extern "C" EMSCRIPTEN_KEEPALIVE void manganese_thread_prepared() {
   manganese::ThreadPreparation::Get().Prepared();

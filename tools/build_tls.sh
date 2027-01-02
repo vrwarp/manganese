@@ -13,8 +13,11 @@ OUT=$(realpath -m "${3:-$REPO/dist}"); mkdir -p "$OUT"
 EMXX=$(realpath "$2")/upstream/emscripten/em++
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 
-FLAGS=(-Oz -std=c++20 -fno-exceptions -fno-rtti -flto -I"$BSSL/include"
-       -DOPENSSL_SMALL -DOPENSSL_NO_ASM -DBORINGSSL_IMPLEMENTATION)
+# For speed: all that a page loads comes through here. AES has a version for SSE2,
+# which Emscripten has in terms of WebAssembly's own vectors.
+FLAGS=(-O3 -msimd128 -msse2
+       -std=c++20 -fno-exceptions -fno-rtti -flto -I"$BSSL/include"
+       -DOPENSSL_NO_ASM -DBORINGSSL_IMPLEMENTATION)
 python3 - "$BSSL/gen/sources.json" <<'PY' > "$T/files"
 import json, sys
 groups = json.load(open(sys.argv[1]))
