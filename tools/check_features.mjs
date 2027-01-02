@@ -715,6 +715,47 @@ const checks = {
           options.translated ? true : !before, 'the setting');
     return app;
   },
+  // Scripts of a page and of four workers at once, each on a thread of its own.
+  // They nest deeply and sort, so built-in functions call each other all the time.
+  async busy(name) {
+    const WORK = `function work(rounds) {
+      let sum = 0;
+      for (let i = 0; i < rounds; ++i) {
+        const items = Array.from({ length: 200 }, (_, k) => ({ k: k * 7919 % 211, v: k / 2 }));
+        items.sort((a, b) => a.k - b.k || a.v - b.v);
+        const depth = (n) => n ? [n].map((x) => depth(x - 1) + 1)[0] : 0;
+        sum = (sum * 31 + items[i % 200].v + depth(60) +
+            JSON.stringify(items.slice(0, 20)).length) % 1000003;
+      }
+      return sum;
+    }`;
+    const app = await App.open(name, {
+      '/': `<script>${WORK}
+        addEventListener('load', async () => {
+          const alone = work(150);
+          const all = Array.from({ length: 4 }, () => new Promise((resolve) => {
+            const worker = new Worker('/worker.js');
+            worker.onmessage = ({ data }) => resolve(data);
+            worker.onerror = (event) => resolve(event.message);
+          }));
+          console.log('T ready');
+          const here = [];
+          for (let i = 0; i < 12; ++i) {
+            here.push(work(150));
+            await new Promise((resolve) => setTimeout(resolve));
+          }
+          const there = await Promise.all(all);
+          console.log('T same ' + [...here, ...there.flat()].every((x) => x === alone) +
+              ' ' + there.flat().length + ' ' + alone);
+        });</script>`,
+      '/worker.js': ['text/javascript', `${WORK}
+        postMessage(Array.from({ length: 12 }, () => work(150)));`],
+    });
+    const said = await app.hears('same', 90000);
+    // Without shared memory a page has no workers.
+    if (!options['no-threads']) equal(said.slice(0, 12), 'same true 48', 'their sums');
+    return app;
+  },
   // Shortcuts go by what a layout has on a key. In Dvorak, T is where K is in the
   // US, N where L is, and W where the comma is; and where T is, there is Y.
   async layout(name) {
