@@ -61,7 +61,7 @@ EMSCRIPTEN_KEEPALIVE void manganese_set_stack_limit(int limit) {
   main_limit = manganese_stack_limit;
 }
 
-// Called by a thread before it starts, if it can be suspended: thread_stack.js.
+// Called by a thread before it starts, if it can be suspended: threads.js.
 EMSCRIPTEN_KEEPALIVE void manganese_start_stack_limit() {
   manganese_stack_level = 0;
   manganese_stack_limit = main_limit;

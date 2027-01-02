@@ -12615,10 +12615,10 @@ index 0000000..e187d4a
 +#endif  // INCLUDE_MANGANESE_HEAP_H_
 diff --git b/v8/include/manganese-stack.h b/v8/include/manganese-stack.h
 new file mode 100644
-index 0000000..0521ddf
+index 0000000..fc881ba
 --- /dev/null
 +++ b/v8/include/manganese-stack.h
-@@ -0,0 +1,99 @@
+@@ -0,0 +1,98 @@
 +// Copyright 2027 The Manganese Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -12639,8 +12639,7 @@ index 0000000..0521ddf
 +
 +extern "C" {
 +// Calls since the stack was empty, roughly, and how many may be.
-+// Each thread's own. Only the main one can go on from an empty stack: the others
-+// are not called in a way that could be suspended, and so have no limit here.
++// Each thread's own.
 +extern constinit thread_local int manganese_stack_level;
 +extern constinit thread_local int manganese_stack_limit;
 +// Calls `run` on an empty stack, and returns after it.
