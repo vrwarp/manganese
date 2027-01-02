@@ -6809,6 +6809,37 @@ index 260a705..5f8742b 100644
      // The image worker thread needs to allow waiting since it makes discardable
      // shared memory allocations which need to make synchronous calls to the
      // IO thread.
+diff --git a/third_party/blink/renderer/platform/widget/input/input_handler_proxy.h b/third_party/blink/renderer/platform/widget/input/input_handler_proxy.h
+index 1c817fd..176db76 100644
+--- a/third_party/blink/renderer/platform/widget/input/input_handler_proxy.h
++++ b/third_party/blink/renderer/platform/widget/input/input_handler_proxy.h
+@@ -224,6 +224,9 @@ class PLATFORM_EXPORT InputHandlerProxy : public cc::InputHandlerClient,
+ 
+   void SetHandwritingRadiusOnInputThread(int handwriting_radius);
+   int HandwritingRadiusOnInputThread() const { return handwriting_radius_; }
++#if defined(__EMSCRIPTEN__)
++  cc::InputHandler* ManganeseInputHandler() { return input_handler_; }
++#endif
+ 
+   void SetPointerLockedOnInputThread(bool is_locked);
+ 
+diff --git a/third_party/blink/renderer/platform/widget/input/widget_input_handler_manager.h b/third_party/blink/renderer/platform/widget/input/widget_input_handler_manager.h
+index af6eb26..d578f4f 100644
+--- a/third_party/blink/renderer/platform/widget/input/widget_input_handler_manager.h
++++ b/third_party/blink/renderer/platform/widget/input/widget_input_handler_manager.h
+@@ -225,6 +225,12 @@ class PLATFORM_EXPORT WidgetInputHandlerManager final
+     return input_handler_proxy_->HandwritingRadiusOnInputThread();
+   }
+   void PostSetPointerLockedToInputThread(bool is_locked);
++#if defined(__EMSCRIPTEN__)
++  // For manganese/compositor_input.cc.
++  InputHandlerProxy* InputHandlerProxyOnInputThread() {
++    return input_handler_proxy_.get();
++  }
++#endif
+ 
+  private:
+   friend class ThreadSafeRefCounted<WidgetInputHandlerManager>;
 diff --git b/third_party/blink/renderer/platform/widget/manganese_compositor_hooks.h b/third_party/blink/renderer/platform/widget/manganese_compositor_hooks.h
 new file mode 100644
 index 0000000..32fecb0
@@ -11661,6 +11692,22 @@ index 706cc2c..ae8f689 100644
      #include <immintrin.h>
  
      #if defined(__clang__)
+diff --git a/third_party/skia/src/gpu/graphite/Recorder.cpp b/third_party/skia/src/gpu/graphite/Recorder.cpp
+index 8c61ba7..192ebfc 100644
+--- a/third_party/skia/src/gpu/graphite/Recorder.cpp
++++ b/third_party/skia/src/gpu/graphite/Recorder.cpp
+@@ -263,6 +263,11 @@ std::unique_ptr<Recording> Recorder::snap() {
+     if (!valid) {
+         recording = nullptr;
+         fAtlasProvider->invalidateAtlases();
++#if defined(__EMSCRIPTEN__)
++        // Nobody gets this one, so its number is the next one's. Else all later
++        // ones would be out of order, and nothing be drawn any more.
++        --fNextRecordingID;
++#endif
+     }
+ 
+     // Process the return queue at least once to keep it from growing too large, as otherwise
 diff --git a/third_party/skia/src/gpu/graphite/dawn/DawnBuffer.cpp b/third_party/skia/src/gpu/graphite/dawn/DawnBuffer.cpp
 index 40ae5ea..81246d9 100644
 --- a/third_party/skia/src/gpu/graphite/dawn/DawnBuffer.cpp

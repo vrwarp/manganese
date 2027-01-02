@@ -46,7 +46,10 @@ if (ENVIRONMENT_IS_PTHREAD && typeof WebAssembly.Suspending === 'function' &&
     keepAlive = true;
     const { serve } = await import(data.compositor);
     await serve(data, Module, () => ({ frame: _manganese_video_frame,
-                                       ready: _manganese_gpu_ready }));
+                                       ready: _manganese_gpu_ready,
+                                       input: _manganese_compositor_input,
+                                       malloc: _malloc, free: _free,
+                                       get buffer() { return wasmMemory.buffer; } }));
   });
   let runOnStack;
   manganese_js_fresh_stack =

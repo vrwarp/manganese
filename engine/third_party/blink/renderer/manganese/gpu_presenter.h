@@ -26,12 +26,17 @@ bool InitializeGpu();
 // The canvas for one frame of this size on the host's canvas, or null.
 // Every BeginGpuFrame() that returns one is followed by EndGpuFrame().
 SkCanvas* BeginGpuFrame(int width, int height);
-void EndGpuFrame();
+// False if it could not be drawn. What surfaces were to get is lost then as well.
+bool EndGpuFrame();
 
 // A surface to draw into outside of the frame, or null, and what has been drawn
 // there, without a copy. Drawn in the order of the calls, with the frames.
 sk_sp<SkSurface> MakeGpuSurface(int width, int height);
 sk_sp<SkImage> ImageOfGpuSurface(const sk_sp<SkSurface>& surface);
+
+// To be called when `surface` has been drawn into. Until then, drawing over it
+// drops what it had, and with that glyphs that others use as well.
+void FinishGpuSurface(SkSurface* surface);
 
 // A texture the host copies video frames into, and the image Skia draws it as.
 class VideoTexture {

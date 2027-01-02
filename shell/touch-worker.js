@@ -17,12 +17,13 @@ export const touchCommands = {
   },
   // `samples` are arrays of touch_input.cc's fields. Returns whether a tap
   // came of them.
-  touch(engine, { kind, samples, scale }) {
+  touch(engine, { kind, samples, scale, flags = 0 }) {
     const values = samples.flat();
     const pointer = engine._malloc(values.length * 8);
     new Float64Array(engine.HEAPU8.buffer, pointer >>> 0, values.length)
         .set(values);
-    return after(engine._manganese_touch(kind, pointer, samples.length, scale),
+    return after(engine._manganese_touch(kind, pointer, samples.length, scale,
+                                         flags),
                  () => engine._free(pointer));
   },
 };

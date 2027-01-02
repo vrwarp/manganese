@@ -136,6 +136,8 @@ difference over by hand.
   a browser shows frames and answers about the GPU only between its tasks. What
   the compositor knows of tabs goes through `SetSurface()`: it may not touch a
   `Tab`, nor anything in Blink's heap.
+  Touches and the wheel go to it first, and from there to the main thread
+  (`compositor_input.h`). It wants them in the screen's pixels: check at `#scale=2`.
 - A browser starts a thread only once the main one is back in its event loop, so
   never wait there for one that has not started (`ThreadPreparation`).
 - A page has its one thread, and there is no pool. What waits for a thread pool, a browser process or a GPU
