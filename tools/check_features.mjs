@@ -1830,7 +1830,6 @@ const checks = {
           b.onclick = () => one.close();
         };
         async function worker() {
-          if (!navigator.serviceWorker) return say('no workers');
           await navigator.serviceWorker.register('/sw.js');
           const to = await navigator.serviceWorker.ready;
           await to.showNotification('From the worker', { tag: 'b', data: { n: 5 },
@@ -1869,10 +1868,10 @@ const checks = {
     await press('');
     await app.hears('page click');
     equal(await shown(), [], 'notifications after a click');
+    // Service workers need a thread.
+    if (options['no-threads']) return app;
     await app.page.locator('#keys').press('k');
-    const said = await app.hears(options['no-threads'] ? '' : 'worker');
-    if (said === 'no workers') return app;
-    equal(said, 'worker From the worker 5', 'the worker');
+    await app.hears('worker From the worker 5');
     equal(await shown(), [{ title: 'From the worker', body: from, actions: 2 }],
           'notifications of the worker');
     await press('1');
