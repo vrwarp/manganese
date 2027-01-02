@@ -607,6 +607,9 @@ const commands = {
     storage = siteStorage;
     size = { width, height };
     const opening = openHttp(relay);
+    // All at once, and while the engine loads.
+    const fontFiles = fonts.map(async (url) =>
+        (await load(url, 'font/ttf')).arrayBuffer());
     const cookies = loadCookies().catch((error) => {
       host.console(2, `Cookies were not loaded: ${error.message}`);
       return null;
@@ -658,8 +661,8 @@ const commands = {
         engine.UTF8ToString(instance.exports.manganese_memory() >>> 0);
     nesting = orderCalls(engine, instance, site.stack);
     if (site.stack) host.console(1, `Calls nest ${nesting}`);
-    for (const url of fonts) {
-      const bytes = new Uint8Array(await (await load(url, 'font/ttf')).arrayBuffer());
+    for (const loaded of fontFiles) {
+      const bytes = new Uint8Array(await loaded);
       withBytes(bytes, (p) => engine._manganese_add_font(p, bytes.length));
     }
     http = await opening;
@@ -739,6 +742,10 @@ const commands = {
     engine._manganese_place_tab(id, width, height, scale);
   },
   closeTab({ id }) { engine._manganese_close_tab(id); },
+  // For checks: the engine does so by itself when memory is short.
+  async putTabAway({ seconds }) {
+    postMessage({ type: 'putAway', done: await engine._manganese_put_tab_away(seconds) });
+  },
   leave({ id, proceed }) { engine._manganese_leave(id, proceed ? 1 : 0); },
   openBlocked({ id }) { engine._manganese_open_blocked(id); },
   permission({ origin, name, answer }) {

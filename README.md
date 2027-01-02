@@ -125,7 +125,9 @@ Chromium.
   for all tabs of a site. No more than 100 workers run at once. Service workers answer for pages, but not for those
   within another site's page nor for web workers, and get no push messages.
 - Tabs share one thread, so a busy page stalls all of them, and all are in one
-  process. Pop-ups, which are windows that a page gives a size, lie over the page
+  process and its 2 GB of memory. When much of that is used, the page of a tab that
+  has been out of sight for a while is given up, and loaded again when you come back.
+  Left alone are tabs with something typed, sound, or a question before leaving. Pop-ups, which are windows that a page gives a size, lie over the page
   in a window that can be pinned, put away as a bubble or made a tab; other new
   windows are tabs. Both are blocked without a tap or a click, unless the site is
   allowed. `alert()`, `confirm()` and `prompt()` stop every
