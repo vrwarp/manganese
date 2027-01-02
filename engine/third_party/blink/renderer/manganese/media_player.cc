@@ -536,9 +536,15 @@ class HostMediaPlayer final : public blink::WebMediaPlayer,
       const media::PictureInPictureEventsInfo::AutoPipInfo&) override {}
   void OnFrozen() override {}
   void SuspendForFrameClosed() override {}
-  bool SetSinkId(const blink::WebString&,
-                 blink::WebSetSinkIdCompleteCallback) override {
-    return false;
+  // See CheckIfAudioSinkExistsAndIsAuthorized() in frame_client.cc.
+  bool SetSinkId(const blink::WebString& sink_id,
+                 blink::WebSetSinkIdCompleteCallback callback) override {
+    const std::string id = sink_id.Utf8();
+    const bool known = id.empty() || id == "default";
+    std::move(callback).Run(
+        known ? std::nullopt
+              : std::make_optional(blink::WebSetSinkIdError::kNotFound));
+    return known;
   }
 
   blink::WebTimeRanges Buffered() const override { return Ranges(0); }

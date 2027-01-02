@@ -29,6 +29,7 @@ import { createFullscreen } from './fullscreen.js';
 import { TOUCH, createTouch, isTouch, touchScreen } from './touch.js';
 import { letterOf } from './keys.js';
 import { createCursor } from './cursor.js';
+import { createMomentum, needsMomentum } from './momentum.js';
 import { createFileChooser } from './file-chooser.js';
 import { createPageDrag } from './page-drag.js';
 
@@ -51,6 +52,7 @@ const isStatic = document.documentElement.dataset.site === 'static';
 const STORAGE = 'site:';
 
 let ready = false;
+let momentum = null;  // Of a touchpad's scrolling, where it is ours to add.
 
 const worker = new Worker('engine-worker.js', { type: 'module' });
 // Through the clipboard, which keeps input behind a paste it is gathering.
@@ -162,6 +164,7 @@ function showTab(tab) {
   popupNotice.show(tab);
   devtools.switched();
   cursor.switched(tabs.active);
+  momentum?.stop();
   if (tabs.front.home) home.show();
   else home.hide();
   if (!tab.popup) $('address').blur();
@@ -179,7 +182,8 @@ function showTab(tab) {
   }
   showToolbar();
   // A new tab takes an address; the others their keys.
-  keyboard.focus();
+  if (tab.home && !tab.url && !tab.pending) $('address').focus();
+  else keyboard.focus();
 }
 
 // Downloads. The name comes from a web page: no path, nothing invisible that
@@ -777,15 +781,23 @@ for (const type of ['gesturestart', 'gesturechange', 'gestureend']) {
     }
   });
 }
+const scrollPage = (e, dx, dy) => send('wheel', { ...point(e), dx: dx * scale,
+  dy: dy * scale, modifiers: modifiers(e) });
+if (needsMomentum() || parameters.has('momentum')) momentum = createMomentum(scrollPage);
+for (const type of ['pointerdown', 'keydown']) {
+  addEventListener(type, () => momentum?.stop(), { capture: true, passive: true });
+}
 canvas.addEventListener('wheel', (e) => {
   e.preventDefault();
   if (e.ctrlKey) {
+    momentum?.stop();
     send('pinch', { ...point(e), dx: 0, dy: 0,
                     factor: Math.exp(-Math.max(-50, Math.min(50, e.deltaY)) / 100) });
     return;
   }
   const unit = e.deltaMode === 1 ? 40 : 1;
-  send('wheel', { ...point(e), dx: e.deltaX * unit * scale, dy: e.deltaY * unit * scale, modifiers: modifiers(e) });
+  scrollPage(e, e.deltaX * unit, e.deltaY * unit);
+  momentum?.wheel(e, e.deltaX * unit, e.deltaY * unit);
 }, { passive: false });
 // This browser's menu is never wanted. Where it asks for one without having
 // pressed the secondary button, the page's engine is told that it was.

@@ -143,6 +143,7 @@ void Download(const blink::ResourceRequest& request) {
   RequestContext context;
   context.credentials = network::mojom::CredentialsMode::kInclude;
   context.main_frame_navigation = true;
+  context.destination = network::mojom::RequestDestination::kDocument;
   context.initiator = origin;
   context.referrer = GURL(blink::KURL(request.ReferrerString()));
   // Not tied to the document: a download outlives the page that started it.

@@ -44,6 +44,10 @@ struct RequestContext {
   bool main_frame_navigation = false;
   // A preflight allowed it, which holds for the first origin only.
   bool preflighted = false;
+  // What the answer is for, and whether the user asked for it, a page say.
+  network::mojom::RequestDestination destination =
+      network::mojom::RequestDestination::kEmpty;
+  bool user_activated = false;
   GURL referrer;
   net::ReferrerPolicy referrer_policy =
       net::ReferrerPolicy::REDUCE_GRANULARITY_ON_TRANSITION_CROSS_ORIGIN;
