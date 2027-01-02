@@ -50,6 +50,7 @@
 #include "third_party/blink/renderer/manganese/indexed_db.h"
 #include "third_party/blink/renderer/manganese/location.h"
 #include "third_party/blink/renderer/manganese/page_drag.h"
+#include "third_party/blink/renderer/manganese/notifications.h"
 #include "third_party/blink/renderer/manganese/site_permissions.h"
 #include "third_party/blink/renderer/manganese/websocket.h"
 #include "third_party/blink/renderer/manganese/cache_storage.h"
@@ -303,35 +304,28 @@ AreaMap& SessionAreas() {
   return *areas;
 }
 
-// Who is told when the user changes whether an origin gets their location.
-class LocationObservers {
+// Who is told when the user changes what an origin may do.
+class AnswerObservers {
  public:
-  static LocationObservers& For(const std::string& origin) {
+  static AnswerObservers& For(const std::string& origin,
+                              SitePermission permission) {
     static base::NoDestructor<
-        std::map<std::string, std::unique_ptr<LocationObservers>>>
+        std::map<std::pair<std::string, SitePermission>,
+                 std::unique_ptr<AnswerObservers>>>
         all;
-    std::unique_ptr<LocationObservers>& one = (*all)[origin];
+    std::unique_ptr<AnswerObservers>& one = (*all)[{origin, permission}];
     if (!one) {
-      one = std::make_unique<LocationObservers>(origin);
+      one = std::make_unique<AnswerObservers>(origin, permission);
     }
     return *one;
   }
 
-  static mojom::PermissionStatusWithDetailsPtr StatusFor(
-      const std::string& origin) {
-    const SiteAnswer answer = AnswerFor(origin, SitePermission::kLocation);
-    return mojom::PermissionStatusWithDetails::New(
-        answer == SiteAnswer::kAllow   ? mojom::PermissionStatus::GRANTED
-        : answer == SiteAnswer::kBlock ? mojom::PermissionStatus::DENIED
-                                       : mojom::PermissionStatus::ASK,
-        nullptr);
-  }
-
-  explicit LocationObservers(const std::string& origin)
+  AnswerObservers(const std::string& origin, SitePermission permission)
       : origin_(origin),
-        last_(StatusFor(origin)->status),
+        permission_(permission),
+        last_(StatusFor(origin, permission)),
         changes_(ObserveSiteAnswers(base::BindRepeating(
-            &LocationObservers::AnswerChanged, base::Unretained(this)))) {}
+            &AnswerObservers::AnswerChanged, base::Unretained(this)))) {}
 
   void Add(mojo::PendingRemote<mojom::PermissionObserver> observer) {
     observers_.Add(std::move(observer));
@@ -339,30 +333,36 @@ class LocationObservers {
 
  private:
   void AnswerChanged() {
-    const mojom::PermissionStatus status = StatusFor(origin_)->status;
+    const mojom::PermissionStatus status = StatusFor(origin_, permission_);
     if (status == last_) {
       return;
     }
     last_ = status;
     for (const auto& observer : observers_) {
-      observer->OnPermissionStatusChange(StatusFor(origin_));
+      observer->OnPermissionStatusChange(
+          mojom::PermissionStatusWithDetails::New(status, nullptr));
     }
   }
 
   const std::string origin_;
+  const SitePermission permission_;
   mojom::PermissionStatus last_;
   mojo::RemoteSet<mojom::PermissionObserver> observers_;
   base::CallbackListSubscription changes_;
 };
 
 // What a document may do. The clipboard has rules of its own (clipboard.h), the
-// user says who gets their location (site_permissions.h), and the rest is
-// denied: without an answer at all, promises from navigator.permissions and
+// user says who gets their location and may notify them (site_permissions.h), and
+// the rest is denied: without an answer at all, promises from navigator.permissions and
 // navigator.clipboard never settle.
 class PermissionService final : public mojom::PermissionService {
  public:
-  // `origin` is who it asks as, or "null".
-  explicit PermissionService(const std::string& origin) : origin_(origin) {}
+  // `origin` is who it asks as, or "null", and `notifying` the same for
+  // notifications. `window` is the page that asks, or null for a worker.
+  PermissionService(const std::string& origin,
+                    const std::string& notifying,
+                    blink::LocalDOMWindow* window)
+      : origin_(origin), notifying_(notifying), window_(window) {}
 
   void HasPermission(mojom::PermissionDescriptorPtr permission,
                      HasPermissionCallback callback) override {
@@ -370,8 +370,8 @@ class PermissionService final : public mojom::PermissionService {
       AnswerPersistence(std::move(callback));
       return;
     }
-    if (permission->name == mojom::PermissionName::GEOLOCATION) {
-      std::move(callback).Run(LocationStatus());
+    if (const auto asked = Asked(*permission)) {
+      std::move(callback).Run(With(StatusFor(asked->first, asked->second)));
       return;
     }
     mojom::PermissionStatus status;
@@ -401,17 +401,29 @@ class PermissionService final : public mojom::PermissionService {
       AnswerPersistence(std::move(callback));
       return;
     }
-    if (permission->name == mojom::PermissionName::GEOLOCATION) {
-      AskForSite(origin_, SitePermission::kLocation,
-                 base::BindOnce(
-                     [](RequestPermissionCallback callback, bool allowed) {
-                       std::move(callback).Run(
-                           mojom::PermissionStatusWithDetails::New(
-                               allowed ? mojom::PermissionStatus::GRANTED
-                                       : mojom::PermissionStatus::DENIED,
-                               nullptr));
-                     },
-                     std::move(callback)));
+    if (permission->name == mojom::PermissionName::NOTIFICATIONS &&
+        !MayAskToNotify()) {
+      std::move(callback).Run(
+          With(StatusFor(notifying_, SitePermission::kNotifications)));
+      return;
+    }
+    if (const auto asked = Asked(*permission)) {
+      AskForSite(
+          asked->first, asked->second,
+          base::BindOnce(
+              [](const std::pair<std::string, SitePermission>& asked,
+                 RequestPermissionCallback callback, bool allowed) {
+                mojom::PermissionStatus status =
+                    allowed ? mojom::PermissionStatus::GRANTED
+                            : mojom::PermissionStatus::DENIED;
+                // "Not now" is no answer, and the page may ask again.
+                if (!allowed &&
+                    asked.second == SitePermission::kNotifications) {
+                  status = StatusFor(asked.first, asked.second);
+                }
+                std::move(callback).Run(With(status));
+              },
+              *asked, std::move(callback)));
       return;
     }
     if (RequestClipboardPermission(*permission, &callback)) {
@@ -432,16 +444,16 @@ class PermissionService final : public mojom::PermissionService {
                         RevokePermissionCallback callback) override {
     std::move(callback).Run(Denied());
   }
-  // Only the answer about the location changes; the other observers are dropped.
+  // Only what the user is asked about changes; other observers are dropped.
   void AddPermissionObserver(
       mojom::PermissionDescriptorPtr permission,
       mojom::PermissionStatusWithDetailsPtr last_known_status,
       mojo::PendingRemote<mojom::PermissionObserver> observer) override {
-    if (permission->name != mojom::PermissionName::GEOLOCATION) {
-      return;
+    if (const auto asked = Asked(*permission)) {
+      // It outlives this service, whose connection the page drops.
+      AnswerObservers::For(asked->first, asked->second)
+          .Add(std::move(observer));
     }
-    // It outlives this service, whose connection the page drops.
-    LocationObservers::For(origin_).Add(std::move(observer));
   }
   void AddPageEmbeddedPermissionObserver(
       mojom::PermissionDescriptorPtr permission,
@@ -472,16 +484,39 @@ class PermissionService final : public mojom::PermissionService {
         mojom::PermissionStatus::DENIED, nullptr);
   }
 
-  mojom::PermissionStatusWithDetailsPtr LocationStatus() const {
-    return LocationObservers::StatusFor(origin_);
+  static mojom::PermissionStatusWithDetailsPtr With(
+      mojom::PermissionStatus status) {
+    return mojom::PermissionStatusWithDetails::New(status, nullptr);
+  }
+
+  // Whom the user is asked about, and for what, if they are.
+  std::optional<std::pair<std::string, SitePermission>> Asked(
+      const mojom::PermissionDescriptor& permission) const {
+    switch (permission.name) {
+      case mojom::PermissionName::GEOLOCATION:
+        return std::pair(origin_, SitePermission::kLocation);
+      case mojom::PermissionName::NOTIFICATIONS:
+        return std::pair(notifying_, SitePermission::kNotifications);
+      default:
+        return std::nullopt;
+    }
+  }
+
+  // Only after a tap or a click, as in Safari and Firefox: pages would ask as
+  // they open. The host's browser wants one too, before it asks the user itself.
+  bool MayAskToNotify() const {
+    return window_ && window_->IsSecureContext() && window_->GetFrame() &&
+           blink::LocalFrame::HasTransientUserActivation(window_->GetFrame());
   }
 
   const std::string origin_;
+  const std::string notifying_;
+  const blink::WeakPersistent<blink::LocalDOMWindow> window_;
 };
 
 void BindPermissionService(mojo::ScopedMessagePipeHandle pipe) {
   mojo::MakeSelfOwnedReceiver(
-      std::make_unique<PermissionService>("null"),
+      std::make_unique<PermissionService>("null", "null", nullptr),
       mojo::PendingReceiver<mojom::PermissionService>(std::move(pipe)),
       MainTaskRunner());
 }
@@ -494,7 +529,9 @@ bool BindForContext(blink::ExecutionContext* context,
   }
   if (auto permissions = receiver.As<mojom::PermissionService>()) {
     mojo::MakeSelfOwnedReceiver(
-        std::make_unique<PermissionService>(AskingOrigin(context)),
+        std::make_unique<PermissionService>(
+            AskingOrigin(context), NotifyingOrigin(Site::Of(context)),
+            blink::DynamicTo<blink::LocalDOMWindow>(context)),
         std::move(permissions), MainTaskRunner());
     return true;
   }
@@ -509,7 +546,8 @@ bool BindForContext(blink::ExecutionContext* context,
   }
   const Site site = Site::Of(context);
   if (CacheStorageBinderFor(site).Run(receiver) ||
-      SharingBinderFor(site).Run(receiver)) {
+      SharingBinderFor(site).Run(receiver) ||
+      NotificationBinderFor(site).Run(receiver)) {
     return true;
   }
   return BindFileSystem(context, receiver);
@@ -519,17 +557,19 @@ bool BindForContext(blink::ExecutionContext* context,
 
 InterfaceBinder WorkerBinderFor(const Site& site) {
   return base::BindRepeating(
-      [](const std::string& origin, const InterfaceBinder& files,
+      [](const std::string& origin, const std::string& notifying,
+         const InterfaceBinder& files, const InterfaceBinder& notifications,
          mojo::GenericPendingReceiver& receiver) {
         if (auto permissions = receiver.As<mojom::PermissionService>()) {
           mojo::MakeSelfOwnedReceiver(
-              std::make_unique<PermissionService>(origin),
+              std::make_unique<PermissionService>(origin, notifying, nullptr),
               std::move(permissions), MainTaskRunner());
           return true;
         }
-        return files.Run(receiver);
+        return notifications.Run(receiver) || files.Run(receiver);
       },
-      site.asking, FileSystemBinderFor(site));
+      site.asking, NotifyingOrigin(site), FileSystemBinderFor(site),
+      NotificationBinderFor(site));
 }
 
 void InitializeBrowserInterfaces() {

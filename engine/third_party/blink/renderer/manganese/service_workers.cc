@@ -47,6 +47,7 @@
 #include "mojo/public/cpp/bindings/self_owned_receiver.h"
 #include "third_party/blink/public/common/associated_interfaces/associated_interface_registry.h"
 #include "third_party/blink/public/common/messaging/transferable_message.h"
+#include "third_party/blink/public/common/notifications/platform_notification_data.h"
 #include "third_party/blink/public/common/service_worker/service_worker_scope_match.h"
 #include "third_party/blink/public/mojom/associated_interfaces/associated_interfaces.mojom.h"
 #include "third_party/blink/public/mojom/browser_interface_broker.mojom.h"
@@ -78,6 +79,7 @@
 #include "third_party/blink/renderer/manganese/blob_store.h"
 #include "third_party/blink/renderer/manganese/file_system.h"
 #include "third_party/blink/renderer/manganese/site.h"
+#include "third_party/blink/renderer/manganese/tab.h"
 #include "third_party/blink/renderer/manganese/workers.h"
 #include "third_party/blink/renderer/platform/weborigin/kurl.h"
 #include "third_party/blink/renderer/platform/weborigin/security_origin.h"
@@ -414,8 +416,18 @@ class Version final : public base::RefCountedThreadSafe<Version>,
   void GetClients(mojom::ServiceWorkerClientQueryOptionsPtr options,
                   GetClientsCallback callback) override;
   void GetClient(const std::string& id, GetClientCallback callback) override;
-  void OpenNewTab(const GURL&, OpenNewTabCallback callback) override {
-    std::move(callback).Run(false, nullptr, "Windows cannot be opened here.");
+  // Blink lets a worker ask only for a click on a notification of its own.
+  void OpenNewTab(const GURL& url, OpenNewTabCallback callback) override {
+    if (!url.SchemeIsHTTPOrHTTPS()) {
+      std::move(callback).Run(false, nullptr, "The address cannot be opened.");
+      return;
+    }
+    base::DictValue message;
+    message.Set("type", "openTab");
+    message.Set("url", url.spec());
+    NotifyHost(std::move(message));
+    // Its page is not known before it has come.
+    std::move(callback).Run(true, nullptr, std::nullopt);
   }
   void OpenPaymentHandlerWindow(
       const GURL&,
@@ -424,10 +436,8 @@ class Version final : public base::RefCountedThreadSafe<Version>,
   }
   void PostMessageToClient(const std::string& id,
                            blink::TransferableMessage message) override;
-  void FocusClient(const std::string&, FocusClientCallback callback) override {
-    std::move(callback).Run(mojom::FocusResult::NewErrorCode(
-        mojom::FocusError::CLIENT_NOT_FOUND));
-  }
+  void FocusClient(const std::string& id,
+                   FocusClientCallback callback) override;
   void NavigateClient(const std::string&,
                       const GURL&,
                       NavigateClientCallback callback) override {
@@ -941,6 +951,21 @@ class Client final : public base::RefCounted<Client> {
     return info;
   }
 
+  // Has the host bring its tab to the front.
+  bool Focus() const {
+    blink::LocalFrame* frame = window_ ? window_->GetFrame() : nullptr;
+    auto* web_frame = blink::WebLocalFrameImpl::FromFrame(frame);
+    const Tab* tab = web_frame ? Tab::Of(web_frame->ViewImpl()) : nullptr;
+    if (!tab) {
+      return false;
+    }
+    base::DictValue message;
+    message.Set("type", "tabFocus");
+    message.Set("tab", tab->id());
+    NotifyHost(std::move(message));
+    return true;
+  }
+
   const std::string& id() const { return id_; }
   const Site& site() const { return site_; }
   const GURL& url() const { return url_; }
@@ -1247,6 +1272,22 @@ void Version::GetClients(mojom::ServiceWorkerClientQueryOptionsPtr options,
     }
   }
   std::move(callback).Run(std::move(clients));
+}
+void Version::FocusClient(const std::string& id,
+                          FocusClientCallback callback) {
+  const scoped_refptr<Client> client = Client::Find(id);
+  if (!client || !registration_ ||
+      !Registration::IsOf(*registration_, client->site()) ||
+      !client->Focus()) {
+    std::move(callback).Run(mojom::FocusResult::NewErrorCode(
+        mojom::FocusError::CLIENT_NOT_FOUND));
+    return;
+  }
+  // As it will be once the host has done so.
+  mojom::ServiceWorkerClientInfoPtr info = client->Describe();
+  info->page_hidden = false;
+  info->is_focused = true;
+  std::move(callback).Run(mojom::FocusResult::NewClient(std::move(info)));
 }
 void Version::GetClient(const std::string& id, GetClientCallback callback) {
   const scoped_refptr<Client> one = Client::Find(id);
@@ -1814,6 +1855,45 @@ void LoadServiceWorkers(const GURL& url, base::OnceClosure then) {
     Runner() = base::SingleThreadTaskRunner::GetCurrentDefault();
   }
   Registration::Load(url, std::move(then));
+}
+
+std::string ServiceWorkerScope(int64_t id, const std::string& origin) {
+  for (const auto& one : Registration::All()) {
+    if (one->id() == id && one->site().origin->ToString().Utf8() == origin) {
+      return one->scope().spec();
+    }
+  }
+  return std::string();
+}
+
+bool TellServiceWorkerOfNotification(
+    int64_t registration,
+    const std::string& id,
+    const blink::PlatformNotificationData& data,
+    std::optional<int> action) {
+  for (const auto& one : Registration::All()) {
+    if (one->id() != registration || !one->active()) {
+      continue;
+    }
+    one->active()->Dispatch(
+        base::BindOnce(
+            [](const std::string& id,
+               const blink::PlatformNotificationData& data,
+               std::optional<int> action, mojom::ServiceWorker& worker,
+               Version::Done done) {
+              if (action) {
+                worker.DispatchNotificationClickEvent(
+                    id, data, *action, std::nullopt, std::move(done));
+              } else {
+                worker.DispatchNotificationCloseEvent(id, data,
+                                                      std::move(done));
+              }
+            },
+            id, data, action),
+        base::DoNothing());
+    return true;
+  }
+  return false;
 }
 
 void NoteServiceWorkerClient(blink::WebLocalFrame* frame) {
