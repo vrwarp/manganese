@@ -63,11 +63,19 @@ const promised = (request) => new Promise((resolve, reject) => {
   request.onerror = () => reject(request.error);
 });
 
+// A number for each body that is kept, by which V8's bytecode for it is known. It
+// passes for a time, in milliseconds.
+let lastNumber = 0;
+export const newNumber = () =>
+    (lastNumber = Math.max(lastNumber + 1, Date.now()));
+const codeKey = (key) => `${key} code`;
+
 export class HttpCache {
   #entries = new Map();  // By key, the least recently used first. No bodies.
   #bodies = new Map();   // Those in memory, in the same order.
   #size = 0;
   #inMemory = 0;
+  #numbers = new Map();   // Of those with one, to their keys.
   #underWay = new Map();  // Key to a promise, of a request that may be kept.
   #database = null;
   #ready;
@@ -92,7 +100,8 @@ export class HttpCache {
         .sort(([, a], [, b]) => a.used - b.used);
     for (const [key, entry] of all) {
       this.#entries.set(key, entry);
-      this.#size += entry.size;
+      this.#size += entry.size + (entry.code ?? 0);
+      if (entry.number) this.#numbers.set(entry.number, key);
     }
     // Another window may want to delete it.
     database.onversionchange = () => {
@@ -171,7 +180,7 @@ export class HttpCache {
   }
 
   // Returns whether `reply` is kept now.
-  #keep(key, asked, { status, headers, body }, old) {
+  #keep(key, asked, { status, headers, body, number }, old) {
     const renewed = status === 304 && !!old;
     if (renewed) {
       const names = new Set(headers.map(([n]) => n.toLowerCase())
@@ -190,6 +199,8 @@ export class HttpCache {
     const entry = {
       status, headers, used: Date.now(),
       size: renewed ? old.size : body.length,
+      number: renewed ? old.number : number,
+      code: renewed ? old.code : 0,  // Its size, of V8's bytecode.
       made: Date.now() - (seconds(valueOf(headers, 'age')) ?? 0) * 1000,
       life: lifetime(status, headers),
       immutable: directives(valueOf(headers, 'cache-control')).has('immutable'),
@@ -205,6 +216,7 @@ export class HttpCache {
     } else {
       this.#drop(key);
       this.#size += entry.size;
+      if (number) this.#numbers.set(number, key);
       this.#remember(key, body);
     }
     this.#entries.set(key, entry);
@@ -239,6 +251,28 @@ export class HttpCache {
     return body;
   }
 
+  // For a script: what V8 made of it, if that is known.
+  async readCode({ key, code }) {
+    if (!code) return null;
+    try {
+      return await promised(this.#database.transaction('bodies')
+          .objectStore('bodies').get(codeKey(key))) ?? null;
+    } catch {
+      return null;
+    }
+  }
+  keepCode(number, code) {
+    const key = this.#numbers.get(number);
+    const entry = this.#entries.get(key);
+    if (!entry || code.length > LARGEST) return;
+    this.#size += code.length - (entry.code ?? 0);
+    entry.code = code.length;
+    this.#write((entries, bodies) => {
+      entries.put(entry, key);
+      bodies.put(code, codeKey(key));
+    });
+  }
+
   #remember(key, body) {
     if (body.length > IN_MEMORY / 8 || this.#bodies.has(key)) return;
     this.#bodies.set(key, body);
@@ -265,11 +299,13 @@ export class HttpCache {
     const entry = this.#entries.get(key);
     if (!entry) return;
     this.#entries.delete(key);
-    this.#size -= entry.size;
+    this.#numbers.delete(entry.number);
+    this.#size -= entry.size + (entry.code ?? 0);
     this.#forget(key);
     this.#write((entries, bodies) => {
       entries.delete(key);
       bodies.delete(key);
+      if (entry.code) bodies.delete(codeKey(key));
     });
   }
   #write(work) {
@@ -287,6 +323,7 @@ export class HttpCache {
     await this.#ready;
     this.#entries.clear();
     this.#bodies.clear();
+    this.#numbers.clear();
     this.#size = this.#inMemory = 0;
     this.#write((entries, bodies) => {
       entries.clear();

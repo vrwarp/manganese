@@ -5,7 +5,7 @@
 // HTTP/1.1, with TLS where the address says so, over a Wisp relay. The relay
 // sees which hosts are asked, but not what is said over HTTPS.
 
-import { LARGEST, mayKeep } from './http-cache.js';
+import { LARGEST, mayKeep, newNumber } from './http-cache.js';
 import { Wisp } from './wisp.js';
 
 const MAX_PER_ORIGIN = 6;
@@ -463,6 +463,7 @@ export class HttpClient {
     const [mode, site] = keep.split(' ');
     const plan = this.#cache && site && method === 'GET'
         ? await this.#cache.plan(site, url, sent, mode) : null;
+    const script = find(sent, 'sec-fetch-dest') === 'script';
     let redirect = null;
     // False if it has gone.
     const give = async (entry) => {
@@ -475,8 +476,10 @@ export class HttpClient {
         redirect = { status: entry.status, location };
         return true;
       }
+      const code = script ? await this.#cache.readCode(entry) : null;
+      signal.throwIfAborted();
       sink.head({ status: entry.status, url, length: bytes.length,
-                  headers: entry.headers });
+                  headers: entry.headers, kept: entry.number, code });
       for (let at = 0; at < bytes.length; at += PIECE) {
         await sink.data(bytes.subarray(at, at + PIECE));
       }
@@ -513,10 +516,11 @@ export class HttpClient {
             : /^(content-encoding|transfer-encoding|set-cookie2?)$/i;
         const passed = reply.headers.filter(([name]) => !dropped.test(name));
         if (keeps) {
-          gathered = { status: reply.status, headers: passed, pieces: [], length: 0 };
+          gathered = { status: reply.status, headers: passed, pieces: [],
+                       length: 0, number: script ? newNumber() : undefined };
         }
         sink.head({ status: reply.status, url, length: reply.length,
-                    headers: passed });
+                    headers: passed, kept: gathered?.number });
         return (bytes) => {
           if (gathered) {
             gathered.length += bytes.length;
@@ -531,8 +535,8 @@ export class HttpClient {
         };
       });
       if (gathered) {
-        const { status, headers, pieces } = gathered;
-        plan.settle({ status, headers, body: join(pieces) });
+        const { status, headers, pieces, number } = gathered;
+        plan.settle({ status, headers, body: join(pieces), number });
       }
     } finally {
       plan?.settle?.();  // It failed or was given up, if that is still to do.

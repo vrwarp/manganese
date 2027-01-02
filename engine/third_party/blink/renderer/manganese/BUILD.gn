@@ -81,6 +81,8 @@ executable("engine") {
     "browser_interfaces.h",
     "cache_storage.cc",
     "cache_storage.h",
+    "code_cache.cc",
+    "code_cache.h",
     "compositor.cc",
     "compositor.h",
     "compositor_input.cc",

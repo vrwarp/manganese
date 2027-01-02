@@ -3734,6 +3734,30 @@ index 703d8e7..91d3586 100644
        precompiled_source = "//third_party/blink/renderer/build/linux/prefix.h"
      }
    }
+diff --git a/third_party/blink/renderer/bindings/core/v8/v8_code_cache.cc b/third_party/blink/renderer/bindings/core/v8/v8_code_cache.cc
+index 510e2c6..fe32519 100644
+--- a/third_party/blink/renderer/bindings/core/v8/v8_code_cache.cc
++++ b/third_party/blink/renderer/bindings/core/v8/v8_code_cache.cc
+@@ -478,6 +478,19 @@ V8CodeCache::GetCompileOptionsInternal(
+     cache_options = mojom::blink::V8CacheOptions::kCodeWithoutHeatCheck;
+   }
+ 
++#if defined(__EMSCRIPTEN__)
++  // Compiling takes long here, so that it is worth it for the second visit. Only
++  // pages have somewhere to keep it.
++  if (!IsMainThread()) {
++    return std::make_tuple(no_code_cache_compile_options,
++                           ProduceCacheOptions::kNoProduceCache,
++                           v8::ScriptCompiler::kNoCacheBecauseCachingDisabled);
++  }
++  if (cache_options == mojom::blink::V8CacheOptions::kDefault) {
++    cache_options = mojom::blink::V8CacheOptions::kCodeWithoutHeatCheck;
++  }
++#endif
++
+   bool local_compile_hints_enabled =
+       base::FeatureList::IsEnabled(features::kLocalCompileHints) &&
+       !might_generate_crowdsourced_compile_hints &&
 diff --git a/third_party/blink/renderer/bindings/core/v8/worker_or_worklet_script_controller.cc b/third_party/blink/renderer/bindings/core/v8/worker_or_worklet_script_controller.cc
 index e4cbe33..0a0c9a0 100644
 --- a/third_party/blink/renderer/bindings/core/v8/worker_or_worklet_script_controller.cc
@@ -5679,6 +5703,32 @@ index d876cba..52f2d28 100644
    RequestRestrictedCookieManagerIfNeeded();
    bool is_ad_tagged =
        document_->GetFrame() && document_->GetFrame()->IsAdFrame();
+diff --git a/third_party/blink/renderer/core/loader/document_loader.cc b/third_party/blink/renderer/core/loader/document_loader.cc
+index c69c5cf..2015cc1 100644
+--- a/third_party/blink/renderer/core/loader/document_loader.cc
++++ b/third_party/blink/renderer/core/loader/document_loader.cc
+@@ -107,6 +107,7 @@
+ #include "third_party/blink/renderer/core/frame/intervention.h"
+ #include "third_party/blink/renderer/core/frame/local_dom_window.h"
+ #include "third_party/blink/renderer/core/frame/local_frame.h"
++#include "third_party/blink/renderer/core/frame/manganese_binder_hook.h"
+ #include "third_party/blink/renderer/core/frame/local_frame_client.h"
+ #include "third_party/blink/renderer/core/frame/navigator.h"
+ #include "third_party/blink/renderer/core/frame/settings.h"
+@@ -4094,8 +4095,13 @@ CodeCacheHost* DocumentLoader::GetCodeCacheHost() {
+     // CommitNavigation message and the following code would not be required and
+     // we should just return nullptr here.
+     mojo::Remote<mojom::blink::CodeCacheHost> remote;
++#if defined(__EMSCRIPTEN__)
++    mojo::GenericPendingReceiver receiver(remote.BindNewPipeAndPassReceiver());
++    BindForManganese(frame_->DomWindow(), receiver);
++#else
+     frame_->GetBrowserInterfaceBroker().GetInterface(
+         remote.BindNewPipeAndPassReceiver());
++#endif
+     code_cache_host_ = CodeCacheHost::Create(std::move(remote));
+   }
+   return code_cache_host_.get();
 diff --git a/third_party/blink/renderer/core/loader/frame_loader.cc b/third_party/blink/renderer/core/loader/frame_loader.cc
 index 5dab0af..2d8ca9d 100644
 --- a/third_party/blink/renderer/core/loader/frame_loader.cc
@@ -5773,6 +5823,22 @@ index 0000000..2979427
 +}  // namespace blink
 +
 +#endif  // THIRD_PARTY_BLINK_RENDERER_CORE_LOADER_MANGANESE_COOKIE_HOOK_H_
+diff --git a/third_party/blink/renderer/core/loader/resource/script_resource.cc b/third_party/blink/renderer/core/loader/resource/script_resource.cc
+index 39a58fe..e52a221 100644
+--- a/third_party/blink/renderer/core/loader/resource/script_resource.cc
++++ b/third_party/blink/renderer/core/loader/resource/script_resource.cc
+@@ -173,7 +173,11 @@ ScriptResource::ScriptResource(
+   // lookup on every ScriptResource creation, but it has to be re-calculated for
+   // unit tests.
+   bool consume_code_cache_off_thread_enabled =
++#if defined(__EMSCRIPTEN__)
++      false;  // There is no other thread to do it on.
++#else
+       base::FeatureList::IsEnabled(features::kConsumeCodeCacheOffThread);
++#endif
+ 
+   if (!script_streaming_enabled) {
+     DisableStreaming(
 diff --git a/third_party/blink/renderer/core/page/chrome_client_impl.cc b/third_party/blink/renderer/core/page/chrome_client_impl.cc
 index 8a9acc6..1c98069 100644
 --- a/third_party/blink/renderer/core/page/chrome_client_impl.cc
@@ -6935,6 +7001,27 @@ index 99d7a75..9ad5108 100644
  }
  
  HRTFDatabase* HRTFDatabaseLoader::Database() {
+diff --git a/third_party/blink/renderer/platform/bindings/parkable_string_manager.cc b/third_party/blink/renderer/platform/bindings/parkable_string_manager.cc
+index 160a98c..e10676a 100644
+--- a/third_party/blink/renderer/platform/bindings/parkable_string_manager.cc
++++ b/third_party/blink/renderer/platform/bindings/parkable_string_manager.cc
+@@ -173,11 +173,16 @@ bool ParkableStringManager::OnMemoryDump(
+ 
+ // static
+ bool ParkableStringManager::ShouldPark(const StringImpl& string) {
++#if defined(__EMSCRIPTEN__)
++  // It takes a digest of each, and another thread to compress them.
++  return false;
++#else
+   // Don't attempt to park strings smaller than this size.
+   static constexpr unsigned int kSizeThreshold = 10000;
+   // TODO(lizeb): Consider parking non-main thread strings.
+   return string.length() > kSizeThreshold && IsMainThread() &&
+          CompressionEnabled();
++#endif
+ }
+ 
+ // static
 diff --git a/third_party/blink/renderer/platform/fonts/font_cache.cc b/third_party/blink/renderer/platform/fonts/font_cache.cc
 index 372b109..7be8fc5 100644
 --- a/third_party/blink/renderer/platform/fonts/font_cache.cc
