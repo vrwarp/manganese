@@ -83,3 +83,25 @@ GPU: they compare builds, and say little about an iPad.
   send 15 to 20 % smaller than gzip: can the browsers' DecompressionStream do it?
   (8) Wild: a tab that has not been used for long is put away (its page's memory
   given back) and comes back as it was from what HTTP keeps.
+- 11:10 **Idea 6, WebGL: holds.** Two canvases with a turning triangle each, WebGL 1
+  and 2, 60 frames a second, the right color in the middle, no GL error, 32 and 22
+  extensions. 234 calls are handed on to Emscripten's GL, some 20 done by hand
+  (`webgl.cc`), and the picture is read back and painted with the page. Chromium's
+  WebGL code was compiled in all along. Not yet tried with real sites or in Safari.
+- 11:09 **Idea 7, Brotli: half holds.** Browsers' DecompressionStream has no Brotli
+  (Chromium 159: no; Firefox from 147; nothing found for Safari). But answers are
+  much smaller by it: YouTube's start page 84 KB instead of 265, Cloudflare's 158
+  instead of 306. So its decoder (MIT, in Chromium's tree) goes into the TLS module.
+- 11:19 **WebGL with real sites.** get.webgl.org's cube, a three.js scene with many
+  textures ("Littlest Tokyo") and MapLibre's world map all draw right. At first the
+  last two were empty: the picture of an earlier frame was used again. 58
+  ingredients compared with Chromium itself: one differs (an error after asking a
+  sync object, not yet mended). With a software GPU and other tests running the
+  three.js scene had 3 frames a second and the map page took 258+242 ms a frame,
+  so how fast this is on the iPad is unknown. Not published. Not tried: Safari,
+  the compositor modes, without threads, in workers.
+- 11:19 Release checks of HTTP/2 and the blob fix: still running, no failure so far
+  (five of eight groups have ended or nearly so). Not published yet.
+- 11:20 WebGL in the other modes: drawn from the page as in Safari, with the
+  compositor, with it on its own thread, and without threads. All draw the two
+  triangles right (24 to 39 frames a second here, two tests at a time).
