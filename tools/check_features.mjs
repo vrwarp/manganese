@@ -1639,6 +1639,33 @@ const checks = {
     }
     return app;
   },
+  // Files that a page makes and throws away, more of them than there is memory; and
+  // the same in a worker.
+  async letgo(name) {
+    const make = `
+      const make = async () => {
+        let made = 0;
+        for (let i = 0; i < 300; ++i) {
+          made += (await new Response(new Uint8Array(8e6)).blob()).size;
+          if (i % 10 === 0) await new Promise((done) => setTimeout(done));
+        }
+        return made / 1e6;
+      };`;
+    const app = await App.open(name, {
+      '/worker.js': ['text/javascript', `${make}
+        make().then(postMessage, (error) => postMessage(String(error)));`],
+      '/': `${READY}<script>${make}
+        onload = async () => {
+          console.log('T page ' + await make().catch(String));
+          new Worker('/worker.js').onmessage =
+              ({ data }) => console.log('T worker ' + data);
+        };</script>` });
+    equal(await app.hears('page ', 60000), 'page 2400', 'the page');
+    if (!options['no-threads']) {
+      equal(await app.hears('worker ', 60000), 'worker 2400', 'the worker');
+    }
+    return app;
+  },
   // What V8 made of a script is kept with it, and only with it.
   async bytecode(name) {
     const js = (body, headers = {}) => (request, reply) => reply.writeHead(200,

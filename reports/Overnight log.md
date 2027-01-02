@@ -31,3 +31,32 @@ GPU: they compare builds, and say little about an iPad.
 
 ## Log
 
+- 10:18 **Published a0512712**: the fix for the page that is never done. 176 checks
+  and nine pages pass. Before: a page that lays out 600 paragraphs again and again
+  ran out of memory in 5 s. After: 125 layouts a second, steady, and it answers
+  clicks.
+- 10:19 Deck editor as a guest (nothing stored on the user's server): opens, typing
+  and a minute of dragging a title work, memory steady at 443 MB. The crash did not
+  come back here. It was the fixed build, so this does not say what caused it.
+- 10:19 **Idea 2, first half: holds.** At 2,048 MB `malloc()` gives address 0 and the
+  engine goes on. Whoever does not look writes over the engine's own data. Now it
+  stops there and says so (`out_of_memory.cc`), but for blocks of 4 MB and more,
+  which a page may ask for in vain.
+- 10:21 Research for round 1. Nobody was found who runs a browser in WebAssembly
+  with WebGL for its pages. Chromium's tree has two ways: the host's WebGL behind
+  `GLES2InterfaceStub`, or ANGLE on WebGPU, which needs no copy between the two.
+  HTTP/2: nghttp2 (MIT) is 93 KB compiled. Saved memory: nobody does it with
+  threads or JSPI; measure first how much of the start it could save. Fonts: WebKit
+  drops decoded fonts that nobody uses, so idea 1 has a precedent.
+- 10:27 **Idea 1: does not hold.** Decoded fonts that nobody uses are dropped after 4
+  seconds now, and the booth page ends where it did (1,930 against 1,904 MB). Fonts
+  were 50 MB of it. The user's page has also changed: it took 1,226 MB before.
+- 10:30 Built a memory profiler (`manganese_heap_profile`), which says who asked for
+  what is still in use. On the booth page: files kept as blobs 130 MB, script memory
+  of workers 117 MB, Blink's objects 110 MB, strings and buffers about 300 MB.
+- 10:33 **New finding, and a large one: blobs are never let go.** A page that makes
+  files and throws them away has all of the 2 GB used after making 880 MB, and keeps
+  it. In a browser blobs are another process's; here they are in the same memory,
+  and the collector took each for a few bytes, so that it never saw a reason to run.
+  Workers moreover had no collection between their tasks at all. Plain arrays,
+  strings and fetched data are let go as they should be.
