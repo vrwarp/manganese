@@ -151,6 +151,11 @@ difference over by hand.
 - Exports (`EMSCRIPTEN_KEEPALIVE`) return promises in the Worker, as the engine
   can be suspended in the middle: `await` them, and free what they were given with
   `after()` from `shell/calls.js`. `EM_JS` cannot parse function types.
+- Memory once taken from the browser is never returned, so what counts is the most
+  that is used at a time, and that what is free can be used by all. Texts and arrays
+  come from `malloc()`, not PartitionAlloc, which keeps its blocks for itself.
+  `memory_pressure.cc` tells Chromium's caches when memory is short, and when to put
+  tabs away (`Tab::PutOneAway()`).
 - A recursion over a page's tree needs `MANGANESE_STACK_LEVEL`
   (`v8/include/manganese-stack.h`): Safari gives a Worker very little stack.
 - Safari draws differently: there the page makes the engine's WebGPU calls

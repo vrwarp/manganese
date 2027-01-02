@@ -49,6 +49,7 @@ class HistoryFrame {
 class SessionHistory {
  public:
   explicit SessionHistory(int tab) : tab_(tab) {}
+  int length() const { return static_cast<int>(entries_.size()); }
 
   void SetView(blink::WebView* view) { view_ = view; }
   void AddFrame(const std::string& key, HistoryFrame* frame);
@@ -67,9 +68,6 @@ class SessionHistory {
   // Whether that would take the top frame to another document.
   bool LeavesDocument(int offset) const;
 
-  // While the tab sleeps nothing is recorded: what its frames show is not what the
-  // entries are about.
-  void Hold(bool held) { held_ = held; }
   // Loads the current entry into the top frame, as going back to it would.
   void LoadCurrent();
 
@@ -80,6 +78,21 @@ class SessionHistory {
  private:
   using Entry = std::map<std::string, FrameState>;
 
+ public:
+  // What is left of a tab that is put away: see Tab::PutAway().
+  struct Kept {
+    void ReleaseLeftDocuments() { Release(entries); }
+
+    std::vector<Entry> entries;
+    int index = -1;
+  };
+  Kept Take();
+  // Loads the page that was shown, where the user left it.
+  void Restore(Kept kept);
+
+ private:
+
+  static void Release(const std::vector<Entry>& entries);
   void Report();
 
   const int tab_;
@@ -87,7 +100,6 @@ class SessionHistory {
   int index_ = -1;
   std::map<std::string, raw_ptr<HistoryFrame>> frames_;
   raw_ptr<blink::WebView> view_ = nullptr;
-  bool held_ = false;
 };
 
 }  // namespace manganese

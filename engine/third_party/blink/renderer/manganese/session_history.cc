@@ -60,9 +60,6 @@ void SessionHistory::RemoveFrame(const std::string& key, HistoryFrame* frame) {
 void SessionHistory::Committed(const std::string& key,
                                const FrameState& state,
                                blink::WebHistoryCommitType type) {
-  if (held_) {
-    return;
-  }
   if (entries_.empty()) {
     entries_.emplace_back();
     index_ = 0;
@@ -135,10 +132,22 @@ void SessionHistory::Traverse(int offset) {
   }
 }
 
+SessionHistory::Kept SessionHistory::Take() {
+  return {std::exchange(entries_, {}), std::exchange(index_, -1)};
+}
+
+void SessionHistory::Restore(Kept kept) {
+  entries_ = std::move(kept.entries);
+  index_ = kept.index;
+  Report();
+  LoadCurrent();
+}
+
 void SessionHistory::LoadCurrent() {
   const FrameState* const state = Current("");
   auto frame = frames_.find("");
   if (state && frame != frames_.end()) {
+    // Its frames come with it.
     frame->second->TraverseTo(FrameState(*state), /*same_document=*/false);
   }
 }
@@ -153,7 +162,12 @@ void SessionHistory::Report() {
 }
 
 void SessionHistory::ReleaseLeftDocuments() {
-  for (const Entry& entry : entries_) {
+  Release(entries_);
+}
+
+// static
+void SessionHistory::Release(const std::vector<Entry>& entries) {
+  for (const Entry& entry : entries) {
     for (const auto& [key, state] : entry) {
       if (!state.item.IsNull()) {
         static_cast<blink::HistoryItem*>(state.item)->ReleaseLeftDocument();

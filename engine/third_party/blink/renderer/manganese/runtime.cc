@@ -53,6 +53,7 @@
 #include "third_party/blink/renderer/manganese/compositor_thread.h"
 #include "third_party/blink/renderer/manganese/engine_crypto.h"
 #include "third_party/blink/renderer/manganese/webgl.h"
+#include "third_party/blink/renderer/manganese/memory_pressure.h"
 #include "third_party/blink/renderer/manganese/workers.h"
 #include "third_party/blink/public/platform/web_dedicated_worker_host_factory_client.h"
 #include "third_party/skia/include/core/SkGraphics.h"
@@ -387,9 +388,7 @@ blink::scheduler::WebThreadScheduler* InitializeRuntime() {
   base::ThreadPool::SetSingleThreadRunner(
       base::SingleThreadTaskRunner::GetCurrentDefault());
 
-  static base::NoDestructor<
-      base::ScopedMemoryConsumerRegistry<base::DummyMemoryConsumerRegistry>>
-      memory_consumers;
+  ListenForMemoryConsumers();
   static base::NoDestructor<HeapDiscardableMemoryAllocator> discardable;
   base::DiscardableMemoryAllocator::SetInstance(discardable.get());
 

@@ -173,15 +173,6 @@ class FrameClientImpl final : public FrameClient {
   }
 
   // HistoryFrame:
-  void Empty() override {
-    CancelNavigation();
-    auto params = std::make_unique<blink::WebNavigationParams>();
-    params->url = blink::WebURL(blink::BlankUrl());
-    params->is_browser_initiated = true;
-    params->frame_load_type = blink::WebFrameLoadType::kReplaceCurrentItem;
-    CommitBlocked(std::move(params), NavigationSource());
-  }
-
   void TraverseTo(const FrameState& state, bool same_document) override {
     if (!frame_) {
       return;
@@ -396,7 +387,7 @@ class FrameClientImpl final : public FrameClient {
     manganese_js_console(static_cast<int>(message.level), text.c_str());
   }
   void DidReceiveTitle(const blink::WebString& title) override {
-    if (!owned_by_frame_ && !tab_->asleep()) {
+    if (!owned_by_frame_) {
       manganese_js_title(tab_->id(), title.Utf8().c_str());
     }
   }
@@ -670,7 +661,7 @@ class FrameClientImpl final : public FrameClient {
     const bool top = !owned_by_frame_;
     const int tab_id = tab_->id();
     frame_->CommitNavigation(std::move(params), nullptr);
-    if (self && top && !tab_->asleep()) {
+    if (self && top) {
       manganese_js_committed(tab_id, url.GetString().Utf8().c_str(), 0,
                              blocked);
     }

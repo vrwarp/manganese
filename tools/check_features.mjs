@@ -1889,6 +1889,65 @@ const checks = {
   },
   // Files that a page makes and throws away, more of them than there is memory; and
   // the same in a worker.
+  // A tab whose page is given up to save memory comes back as it was, and one that
+  // would lose something is left alone.
+  async putaway(name) {
+    const long = '<p style="height:3000px">long</p>';
+    const app = await App.open(name, {
+      '/': `<title>first</title><a href="/second"
+          style="display:block;height:60px">on</a>${READY}`,
+      '/second': `<title>second</title>${long}<script>
+        onload = () => {
+          const loads = sessionStorage.loads = +(sessionStorage.loads ?? 0) + 1;
+          if (loads === 1) scrollTo(0, 1234);
+          setTimeout(() => console.log('T loaded ' + loads + ' at ' +
+              Math.round(scrollY) + ' of ' + history.length), 500);
+        };</script>`,
+      '/typed': `<title>typed</title><input autofocus ${BUTTON}>
+        <script>onload = () => console.log('T ready typed')</script>`,
+      '/asks': `<title>asks</title><script>
+        addEventListener('beforeunload', (e) => e.preventDefault());
+        onload = () => console.log('T ready asks')</script>` });
+    const { page } = app;
+    const worker = page.workers().find((one) => /engine-worker/.test(one.url()));
+    const putAway = async () => {
+      return worker.evaluate(() => new Promise((resolve) => {
+        const post = self.postMessage;
+        self.postMessage = (message, ...rest) => {
+          if (message?.type !== 'putAway') return post.call(self, message, ...rest);
+          self.postMessage = post;
+          resolve(!!message.done);
+        };
+        dispatchEvent(new MessageEvent('message',
+            { data: { type: 'putTabAway', seconds: 0 } }));
+      }));
+    };
+    const open = async (path) => {
+      await app.button('New tab').first().click();
+      await page.locator('#address').fill(app.url(path));
+      await page.locator('#address').press('Enter');
+    };
+    await app.click(20, 30);
+    equal(await app.hears('loaded'), 'loaded 1 at 1234 of 2', 'the page at first');
+    equal(await putAway(), false, 'the tab in front');
+    await open('/typed');
+    await app.hears('ready typed');
+    await app.click(50, 30);
+    await page.keyboard.type('words');
+    await app.rest(300);
+    equal(await putAway(), true, 'the first tab');
+    await open('/asks');
+    await app.hears('ready asks');
+    await app.click(200, 200);  // Else it may not ask.
+    await app.rest(300);
+    equal(await putAway(), false, 'one with words that were typed');
+    await page.locator('.tab .select').nth(0).click();
+    equal(await app.hears('loaded'), 'loaded 2 at 1234 of 2', 'when it is back');
+    equal(await putAway(), false, 'one that asks before it is left');
+    await app.button('Back').click();
+    await app.hears('ready');
+    return app;
+  },
   async letgo(name) {
     const make = `
       const make = async () => {

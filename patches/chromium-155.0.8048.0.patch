@@ -6557,6 +6557,58 @@ index cfc4a25..8272fa2 100644
    DEFINE_THREAD_SAFE_STATIC_LOCAL(const AtomicString, mark_fully_loaded,
                                    ("mark_fully_loaded"));
    DEFINE_THREAD_SAFE_STATIC_LOCAL(const AtomicString, mark_fully_visible,
+diff --git a/third_party/blink/renderer/core/typed_arrays/array_buffer/array_buffer_contents.cc b/third_party/blink/renderer/core/typed_arrays/array_buffer/array_buffer_contents.cc
+index 975b771..dd97fc4 100644
+--- a/third_party/blink/renderer/core/typed_arrays/array_buffer/array_buffer_contents.cc
++++ b/third_party/blink/renderer/core/typed_arrays/array_buffer/array_buffer_contents.cc
+@@ -29,6 +29,9 @@
+ #include <cstring>
+ #include <limits>
+ 
++#include <stdlib.h>
++#include <string.h>
++
+ #include "base/bits.h"
+ #include "base/memory/platform_shared_memory_region.h"
+ #include "base/system/sys_info.h"
+@@ -216,7 +219,17 @@ void* ArrayBufferContents::AllocateMemory(size_t size,
+ #else
+   constexpr auto new_flags = flags;
+ #endif
+-  void* data;
++  void* data = nullptr;
++#if defined(__EMSCRIPTEN__)
++  // For the same reason as texts are not in a partition: see partitions.cc.
++  if (posix_memalign(&data, 16, size)) {
++    data = nullptr;
++  } else if (policy == kZeroInitialize) {
++    UNSAFE_BUFFERS(memset(data, 0, size));
++  }
++  CHECK(data || (new_flags & partition_alloc::AllocFlags::kReturnNull) !=
++                    partition_alloc::AllocFlags::kNone);
++#else
+   if (policy == kZeroInitialize) {
+     data = Partitions::ArrayBufferPartition()
+                ->Alloc<new_flags | partition_alloc::AllocFlags::kZeroFill>(
+@@ -225,6 +238,7 @@ void* ArrayBufferContents::AllocateMemory(size_t size,
+     data = Partitions::ArrayBufferPartition()->Alloc<new_flags>(
+         size, WTF_HEAP_PROFILER_TYPE_NAME(ArrayBufferContents));
+   }
++#endif
+ 
+   if (partition_alloc::internal::kAlignment < 16) {
+     char* ptr = reinterpret_cast<char*>(data);
+@@ -244,7 +258,9 @@ void* ArrayBufferContents::AllocateMemoryOrNull(size_t size,
+ void ArrayBufferContents::FreeMemory(void* data) {
+   InstanceCounters::DecrementCounter(
+       InstanceCounters::kArrayBufferContentsCounter);
+-#ifdef V8_ENABLE_SANDBOX
++#if defined(__EMSCRIPTEN__)
++  free(data);
++#elif defined(V8_ENABLE_SANDBOX)
+   // See |AllocateMemory|.
+   Partitions::ArrayBufferPartition()
+       ->Free<partition_alloc::FreeFlags::kNoMemoryToolOverride>(data);
 diff --git a/third_party/blink/renderer/core/workers/dedicated_worker.cc b/third_party/blink/renderer/core/workers/dedicated_worker.cc
 index 15b3286..04fad47 100644
 --- a/third_party/blink/renderer/core/workers/dedicated_worker.cc
@@ -8956,10 +9008,89 @@ index e35a983..22e0a05 100644
  
  bool WidgetBase::AreMainFramesPausedOrDeferred() const {
 diff --git a/third_party/blink/renderer/platform/wtf/allocator/partitions.cc b/third_party/blink/renderer/platform/wtf/allocator/partitions.cc
-index 0923315..939496d 100644
+index 0923315..240cdaf 100644
 --- a/third_party/blink/renderer/platform/wtf/allocator/partitions.cc
 +++ b/third_party/blink/renderer/platform/wtf/allocator/partitions.cc
-@@ -417,6 +417,11 @@ void Partitions::FastFree(void* p) {
+@@ -30,6 +30,12 @@
+ 
+ #include "third_party/blink/renderer/platform/wtf/allocator/partitions.h"
+ 
++#include <stdlib.h>
++#include <string.h>
++
++#include <algorithm>
++#include <limits>
++
+ #include "base/allocator/partition_alloc_features.h"
+ #include "base/allocator/partition_alloc_support.h"
+ #include "base/compiler_specific.h"
+@@ -338,6 +344,57 @@ NOINLINE static void PartitionsOutOfMemoryUsingLessThan16M(size_t size) {
+   OOM_CRASH(size);
+ }
+ 
++#if defined(__EMSCRIPTEN__)
++// A partition takes blocks of 2 MB and never returns one, so that pages that have
++// gone would leave most of theirs to nobody: parts of a block cannot be given back in
++// WebAssembly. What malloc() has free is for all.
++
++// static
++void* Partitions::BufferMalloc(size_t n, const char* type_name) {
++  void* const p = malloc(n ? n : 1);
++  if (!p) [[unlikely]] {
++    HandleOutOfMemory(n);
++  }
++  return p;
++}
++
++// static
++void* Partitions::BufferTryRealloc(void* p, size_t n, const char* type_name) {
++  return realloc(p, n ? n : 1);
++}
++
++// static
++void* Partitions::BufferTryAlignedZeroedMalloc(size_t n,
++                                               size_t alignment,
++                                               const char* type_name) {
++  void* p = nullptr;
++  if (posix_memalign(&p, std::max(alignment, sizeof(void*)), n ? n : 1)) {
++    return nullptr;
++  }
++  return UNSAFE_BUFFERS(memset(p, 0, n));
++}
++
++// static
++void Partitions::BufferFree(void* p) {
++  free(p);
++}
++
++// static
++void Partitions::BufferAlignedFree(void* p) {
++  free(p);
++}
++
++// static
++void Partitions::BufferFreeWithSize(void* p, size_t size) {
++  free(p);
++}
++
++// static
++size_t Partitions::BufferPotentialCapacity(size_t n) {
++  // Each has four bytes of malloc()'s own before it, and takes multiples of 16.
++  return n > std::numeric_limits<size_t>::max() / 2 ? n : ((n + 19) & ~15u) - 4;
++}
++#else
+ // static
+ void* Partitions::BufferMalloc(size_t n, const char* type_name) {
+   return BufferPartition()->Alloc(n, type_name);
+@@ -378,6 +435,7 @@ void Partitions::BufferFreeWithSize(void* p, size_t size) {
+ size_t Partitions::BufferPotentialCapacity(size_t n) {
+   return BufferPartition()->AllocationCapacityFromRequestedSize(n);
+ }
++#endif
+ 
+ // Ideally this would be removed when PartitionAlloc is malloc(), but there are
+ // quite a few callers. Just forward to the C functions instead.  Most of the
+@@ -417,6 +475,11 @@ void Partitions::FastFree(void* p) {
  // static
  void Partitions::HandleOutOfMemory(size_t size) {
    volatile size_t total_usage = TotalSizeOfCommittedPages();

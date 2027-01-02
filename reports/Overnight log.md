@@ -174,3 +174,66 @@ GPU: they compare builds, and say little about an iPad.
   it: they come with the next release, with the fonts.
 - 12:21 Memory is also released once more when a page has settled for 30 seconds: what
   waits then is mostly in workers that have nothing left to do. Not measured yet.
+- 12:24 Released once more after 30 settled seconds, the booth page has 434 MB in use
+  (473), its highest is 907.
+- 12:28 **Published d50c10ad**: WebGL, HTTP/2, Brotli, canvases by workers, the blob
+  fix, and the optimized engine. 188 checks, 32 tests of tabs and nine pages pass.
+  Built without the setting that fills locals with zeros, which the other session
+  added to `build-args.gn`: it means compiling everything again, for a part of 2%.
+- 12:30 **The new ways with memory cost no speed.** Speedometer, by turns: 1.74, 1.84,
+  1.87, 1.84 with them; 1.86, 1.77, 1.76, 1.77, 1.72 without. The difference is
+  within what the runs differ by.
+- 12:36 **Idea 8, the wild one of round 2, putting tabs away: holds.** The page of a tab
+  that has been out of sight is given up, and its history and session storage stay,
+  which come to some KB. When the user comes back it is loaded again and is where it
+  was left. Chrome does the same. Left alone: tabs with typed words, sound, a
+  question before leaving, permission for notifications, a form's answer, or another
+  open tab that they opened or that opened them. It happens when more than 400, 700
+  or 1,000 MB are in use, for tabs unseen for 20 minutes, 3 minutes or 20 seconds.
+- 12:47 With real sites putting tabs away first did nothing: every news site listens
+  for being left, for its statistics. Now the page is asked, as when it is closed, and
+  only kept if it wants to ask the user. Then it gave back only 65 MB, as the history
+  that is kept pointed to the old documents. With that mended: BBC, Wikipedia,
+  Cloudflare, the Guardian, YouTube and an empty page, 452 MB in use; three of them
+  put away: **238 MB**. The other two had not finished loading, and are left alone
+  then. Coming back to one works (seen with BBC and Wikipedia). Not published.
+- 12:57 **Two finds while looking at how fast pages load.** (a) Videos whose
+  `<source>` names its codecs never played: Chromium asked its own decoders, of which
+  there are none here, instead of the browser. (b) Wikipedia's "United States" never
+  finished loading because of such a video, so its tab was busy for ever, and it
+  would not be put away either. With (a) mended it is loaded in 3.5 s (Chromium:
+  0.9 s, from a local copy).
+- **Round 3.** 13:00 **Idea 11, fewer pictures while a page loads: hardly holds.** With
+  a fifth of the time for them instead of half, "United States" is loaded in 3.7 s
+  instead of 3.9, five runs each, which is near what runs differ by. Dropped.
+- 13:02 Found in the profile: 9% of the work of loading that page went to statistics on
+  its links, which a browser process would use to guess where the user goes next.
+  Turned off. The new look at how much memory is used (every 2 s) took 1%; it takes
+  less now.
+- 13:04 **Idea 12: show documents while they arrive.** Now one is fetched whole before
+  anything of it is shown, or its styles and scripts are asked for.
+- 13:08 **Idea 12, documents while they arrive: holds, and is the largest step in speed
+  tonight.** "United States" from Wikipedia at about 13 Mbit/s, four runs each, from
+  pressing Enter: its first text is there after 1.0 s instead of 2.7, and it is
+  loaded after 5.2 s instead of 6.5. Blink always could; the host's answer was
+  collected first. Only HTML comes so, and not what a service worker answers. Being
+  checked.
+- 13:17 **Found with a real site, and live: Google's results for "weather" stop the
+  engine.** They use the new `<geolocation>` tag, whose text is not in our package,
+  and a missing text ended everything. Such tags are off now, and a text that is
+  missing is left out. All 48 feature checks pass with documents that arrive in
+  pieces.
+- 13:19 The release with the memory changes, tabs put away and fonts at once: 180 of
+  186 checks are through without a failure. Everything since (videos that name their
+  codec, documents while they arrive, Google's results, no statistics on links) is for
+  the one after it.
+- **Idea 13:** visit some thirty of the most used sites one after another, and see
+  which stop the engine or never finish. The two best finds of this round came from
+  two sites.
+- 13:28 **Idea 13, a tour of popular sites: 22 so far, and none stops the engine** with
+  the build of 13:24. Right in pictures: Amazon, Facebook, Instagram, LinkedIn,
+  Netflix, the New York Times, Reddit, Twitch, X, ESPN, CNN, Pinterest (only its
+  head after 9 s), TikTok, Spotify, Apple, Bing. TikTok, Spotify and CNN needed more
+  than 9 s here. eBay and Stack Overflow show their barriers against robots, maybe
+  for this machine's address. Mended on the way: pages that ask for saved passwords
+  are told "none", and no longer that it failed (Facebook, Instagram).

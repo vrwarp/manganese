@@ -138,6 +138,8 @@ executable("engine") {
     "host_media_source.h",
     "host_audio_device.cc",
     "host_audio_device.h",
+    "memory_pressure.cc",
+    "memory_pressure.h",
     "media_init_segment.cc",
     "media_init_segment.h",
     "media_player.cc",

@@ -667,6 +667,8 @@ const commands = {
     storage = siteStorage;
     size = { width, height };
     const opening = openHttp(relay);
+    // All at once, and while the engine loads.
+    const fontFiles = fonts.map((font) => loadFont(font.outline ?? font));
     const cookies = loadCookies().catch((error) => {
       host.console(2, `Cookies were not loaded: ${error.message}`);
       return null;
@@ -732,7 +734,7 @@ const commands = {
     nesting = orderCalls(engine, instance, site.stack);
     if (site.stack) host.console(1, `Calls nest ${nesting}`);
     for (const [i, font] of fonts.entries()) {
-      const bytes = await loadFont(font.outline ?? font);
+      const bytes = await fontFiles[i];
       withBytes(bytes, (p) => font.outline ?
           engine._manganese_declare_font(i, p, bytes.length) :
           engine._manganese_add_font(p, bytes.length));
@@ -819,6 +821,10 @@ const commands = {
     engine._manganese_place_tab(id, width, height, scale);
   },
   closeTab({ id }) { engine._manganese_close_tab(id); },
+  // For checks: sleepTabs() is for the rest.
+  async putTabAway({ seconds }) {
+    postMessage({ type: 'putAway', done: await engine._manganese_put_tab_away(seconds) });
+  },
   async saveTab({ id }) {
     const history = engine.UTF8ToString(
         await engine._manganese_save_tab(id) >>> 0);
@@ -837,7 +843,7 @@ const commands = {
     const empty = () => engine.HEAPU8.length - JSON.parse(readMemory()).malloc;
     // Nobody is waiting for anything now.
     if (engine.HEAPU8.length < least + 200 * 2 ** 20) return;
-    await engine._manganese_collect_garbage();
+    await engine._manganese_release_memory();
     if (empty() < least) return;
     for (const tab of tabs) {
       if (engine.UTF8ToString(await engine._manganese_sleep_tab(tab) >>> 0)) return;
@@ -863,7 +869,7 @@ const commands = {
         }
         tab.slept = true;
         postMessage({ type: 'slept', tab: tab.id });
-        await engine._manganese_collect_garbage();
+        await engine._manganese_release_memory();
       }
     }
   },

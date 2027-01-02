@@ -31,6 +31,7 @@
 #include "third_party/blink/public/platform/scheduler/web_agent_group_scheduler.h"
 #include "third_party/blink/public/platform/web_text_input_info.h"
 #include "third_party/blink/public/web/web_script_source.h"
+#include "third_party/blink/renderer/core/editing/editing_utilities.h"
 #include "third_party/blink/renderer/core/dom/document.h"
 #include "third_party/blink/renderer/core/dom/element.h"
 #include "third_party/blink/renderer/core/editing/ime/input_method_controller.h"
@@ -48,6 +49,7 @@
 #include "third_party/blink/renderer/core/page/page.h"
 #include "third_party/blink/renderer/core/page/page_animator.h"
 #include "third_party/blink/renderer/core/paint/paint_layer_scrollable_area.h"
+#include "third_party/blink/renderer/manganese/memory_pressure.h"
 #include "third_party/blink/renderer/manganese/autofill.h"
 #include "third_party/blink/renderer/manganese/compositor.h"
 #include "third_party/blink/renderer/manganese/drag.h"
@@ -409,6 +411,15 @@ class Engine final {
         static_cast<int>(ui::KeycodeConverter::CodeStringToDomCode(code));
     event.windows_key_code = windows_key_code;
     event.native_key_code = windows_key_code;
+    if (*text && !(modifiers & blink::WebInputEvent::kControlKey) &&
+        !(modifiers & blink::WebInputEvent::kMetaKey)) {
+      if (blink::LocalFrame* frame = FocusedFrame();
+          frame && frame->GetDocument() && frame->GetDocument()->FocusedElement() &&
+          (frame->GetDocument()->FocusedElement()->IsTextControl() ||
+           blink::IsEditable(*frame->GetDocument()->FocusedElement()))) {
+        Active()->NoteTyped();
+      }
+    }
     const blink::String characters = blink::String::FromUtf8(text);
     for (unsigned i = 0;
          i < characters.length() &&
@@ -521,8 +532,30 @@ class Engine final {
     DroppedFramesCollected();
   }
 
+  void Release() {
+    MANGANESE_TIMED(kCollect);
+    Tab::ReleaseLeftDocuments();
+    ReleaseMemory();
+    DroppedFramesCollected();
+  }
+
+  bool PutTabAway(base::TimeDelta unseen_for) {
+    // What it had is then released, in a second.
+    return Tab::PutOneAway(unseen_for);
+  }
+
+  void CollectWhenIdle() {
+    if (ShouldReleaseMemoryWhenIdle()) {
+      Release();
+    } else {
+      CollectGarbage();
+    }
+  }
+
   void CollectDroppedFrames() {
-    if (ShouldCollectDroppedFrames()) {
+    if (ShouldReleaseMemory()) {
+      Release();
+    } else if (ShouldCollectDroppedFrames()) {
       CollectGarbage();
     }
   }
@@ -770,13 +803,12 @@ EMSCRIPTEN_KEEPALIVE void manganese_navigate(const char* url) {
   Engine::Get().Navigate(GURL(url));
 }
 
-// Takes the page of a tab in the background away, which manganese_activate_tab()
+// Gives up the page of a tab in the background, which manganese_activate_tab()
 // loads again. Says why not, or nothing if that was done.
 EMSCRIPTEN_KEEPALIVE const char* manganese_sleep_tab(int id) {
   static base::NoDestructor<std::string> why;
-  manganese::Tab* const tab = manganese::Tab::Find(id);
-  *why = "gone";
-  return tab && tab->Sleep(why.get()) ? "" : why->c_str();
+  *why = manganese::Tab::PutAway(id);
+  return why->c_str();
 }
 
 // Back (negative) or forward in the page's session history.
@@ -797,8 +829,14 @@ EMSCRIPTEN_KEEPALIVE void manganese_collect_dropped_frames() {
   Engine::Get().CollectDroppedFrames();
 }
 
+// Gives up the page that has been out of sight for longest, if that is as long as
+// this, and it may be. Returns whether there was one. For checks.
+EMSCRIPTEN_KEEPALIVE int manganese_put_tab_away(int seconds) {
+  return Engine::Get().PutTabAway(base::Seconds(seconds));
+}
+
 EMSCRIPTEN_KEEPALIVE void manganese_collect_garbage() {
-  Engine::Get().CollectGarbage();
+  Engine::Get().CollectWhenIdle();
 }
 
 // What holds the engine's memory, as JSON in bytes: for finding out why there is
