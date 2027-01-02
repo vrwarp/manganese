@@ -139,3 +139,15 @@ shrinks. Storage does not count.
 - Each tab's history is kept in the browser's storage, as Blink writes it (`PageState`), when it changed and when the tab is left: what was typed and how far each page was scrolled is in it. After a reload a tab is where it was, and going back works. There is a check (`restart`).
 - The self-filling function table (13) and the grouped pieces (15) now work in the engine, with and without threads.
 
+### 17. The compressed pieces, 23 MB of the engine (5:20)
+
+- Larger pieces for what never ran in a recording: 22.4 MB and not 23.5. Taken, though little.
+- In storage instead: they have to be read in the middle of a call, which takes a thread of its own with the file open, some 5 MB in Safari, and a wait for it. 17 MB at best, and a way to hang. **Not done.**
+
+### 18. WILD: start the engine again when most of it is empty (5:25)
+
+- Why: what the engine once took is never given back to the system; closing tabs only makes it emptier. A new engine begins at 256 MB, of which little is touched.
+- So: when the start page is in front, nobody has touched anything for 30 seconds, more than 300 MB are empty, and all other tabs could sleep, the app reloads itself. Tabs come back where they were (16). Being built.
+
+- **Works** (5:19): with the start page in front, an engine of 656 MB that a page had filled and let go was replaced by a new one within seconds, and the page's tab was scrolled to where it had been. It only happens if 300 MB are empty after a collection. What is lost besides what sleeping loses: a tab's sessionStorage. In the next release, with a check (`afresh`).
+

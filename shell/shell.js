@@ -358,6 +358,7 @@ const SLEEP = 'manganese:sleep';
 const sleep = createSleep({
   tabs, send, isOn: () => ready && localStorage.getItem(SLEEP) !== 'off',
   after: Number(parameters.get('sleep-after')) || undefined,
+  least: parameters.has('sleep-after') ? 100 * 2 ** 20 : undefined,
 });
 const popups = createPopups({
   view: $('view'), surface: canvas, pane: $('pane'), panel: $('popup-window'),
@@ -590,6 +591,11 @@ const handlers = {
     const tab = tabOf(data);
     if (tab && data.history) tabStore.set(tab.key, data.history);
   },
+  startAgain() {
+    if (!sleep.idle()) return;
+    tabs.save();
+    location.reload();
+  },
   slept(data) {
     const tab = tabOf(data);
     if (!tab) return;
@@ -727,7 +733,8 @@ const memory = createMemory({
     line.port1.postMessage({ type: 'gpuMemory' });
     return new Promise((resolve) => { gpuHeld = resolve; });
   },
-  countTabs: () => document.querySelectorAll('#tabs .tab').length,
+  countTabs: () => ({ tabs: tabs.all.length,
+                      asleep: tabs.all.filter((tab) => tab.asleep).length }),
 });
 $('memory-show').onclick = () => {
   $('settings').close();

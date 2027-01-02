@@ -424,6 +424,33 @@ const checks = {
     return app;
   },
 
+  // When most of the engine is empty and the start page is in front, the app starts
+  // again, as memory is not given back otherwise. The tabs stay.
+  async afresh(name) {
+    const app = await App.open(name, { '/': `<title>large</title>
+        <body style="height:5000px">${READY}<script>
+        onkeydown = () => {
+          scrollTo(0, 700);
+          window.held = Array.from({ length: 50 }, () => new Uint8Array(8e6).fill(1));
+          setTimeout(() => { held = null; console.log('T let go'); }, 300);
+        };
+        onpageshow = () => setTimeout(() => console.log('T at ' + scrollY), 500);
+        </script>` }, { hash: '&sleep-after=3' });
+    const { page } = app;
+    await app.hears('at ');
+    await app.click(300, 300);
+    await page.keyboard.press('a');
+    await app.hears('let go');
+    await app.rest(500);
+    const again = page.waitForEvent('load', { timeout: 30000 });
+    await page.locator('.new-tab:visible').first().click();
+    await again;
+    await app.until('both tabs', async () => await page.locator('.tab').count() === 2);
+    await page.locator('.tab .select').first().click();
+    equal(await app.hears('at ', 40000), 'at 700', 'where it was');
+    return app;
+  },
+
   // Going back finds the page's form as it was left, after a collection.
   async back(name) {
     const app = await App.open(name, {

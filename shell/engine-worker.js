@@ -115,6 +115,7 @@ async function placeRest({ exports }, memory, pieces, data) {
   exports.manganese_look();
 }
 
+let pieces = null;  // What was loaded of the engine after it started.
 const laterFonts = new Map();  // Where they are, by number.
 
 async function loadFont(url) {
@@ -690,6 +691,12 @@ const commands = {
     engine = await createEngine({
       host,
       wasmMemory: memory,
+      onPiece(number, ms, bytes) {
+        pieces ??= { count: 0, bytes: 0, ms: 0 };
+        ++pieces.count;
+        pieces.bytes += bytes;
+        pieces.ms += ms;
+      },
       preinitializedWebGPUDevice: device,
       instantiateWasm(imports, done) {
         prepareImports(imports, showDialog);
@@ -790,7 +797,7 @@ const commands = {
   async memory() {
     const json = engine.UTF8ToString(await engine._manganese_memory() >>> 0);
     postMessage({ type: 'memory', json, size: engine.HEAPU8.length,
-                  gpu: ownDevice && gpuMemory(ownDevice) });
+                  gpu: ownDevice && gpuMemory(ownDevice), pieces });
   },
   clearCookies() {
     engine._manganese_cookies_clear();
@@ -824,6 +831,19 @@ const commands = {
       commands.navigate({ url });
     }
     schedule(0);
+  },
+  // Asks for a new engine, if so much of this one is empty once `tabs` sleep.
+  async startAgain({ tabs, least }) {
+    const empty = () => engine.HEAPU8.length - JSON.parse(readMemory()).malloc;
+    // Nobody is waiting for anything now.
+    if (engine.HEAPU8.length < least + 200 * 2 ** 20) return;
+    await engine._manganese_collect_garbage();
+    if (empty() < least) return;
+    for (const tab of tabs) {
+      if (engine.UTF8ToString(await engine._manganese_sleep_tab(tab) >>> 0)) return;
+      postMessage({ type: 'slept', tab });
+    }
+    postMessage({ type: 'startAgain' });
   },
   // Those of `tabs`, the one that was seen longest ago first, that were not for
   // `after` seconds, and more if memory gets short.

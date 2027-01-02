@@ -555,9 +555,14 @@ int main(int argc, char** argv) {
   }
   std::stable_sort(leaving.begin(), leaving.end(),
                    [&](uint32_t a, uint32_t b) { return order[a] < order[b]; });
+  // What never ran is hardly ever loaded, and larger pieces are compressed better.
+  constexpr uint32_t kNever = ~0u;
   size_t size = limit;
+  bool never = false;
   for (uint32_t i : leaving) {
-    if (size >= limit) {
+    if (size >= (never ? 4 * limit : limit) ||
+        never != (order[i] == kNever)) {
+      never = order[i] == kNever;
       pieces.emplace_back();
       size = 0;
     }

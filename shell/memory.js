@@ -13,12 +13,16 @@ const line = (name, bytes, more = '') =>
     `${name.padEnd(30)}${mb(bytes)}${more && `   ${more}`}`;
 
 // `screen` is the bytes of one picture of the whole view.
-export function describeMemory({ parts, size, gpu, screen, tabs, about,
-                                 growth = [] }) {
+export function describeMemory({ parts, size, gpu, screen, tabs, asleep, about,
+                                 pieces, growth = [] }) {
   return [
     about,
-    `Tabs: ${tabs}. Started ${Math.round(performance.now() / 1000)} s ago. ` +
+    `Tabs: ${tabs}${asleep ? `, ${asleep} asleep` : ''}. Started ${Math.round(performance.now() / 1000)} s ago. ` +
         `Documents: ${parts.contexts}, of which left: ${parts.detached}`,
+    // Of the thread that pages run on. What browsers hold for the program itself
+    // is not in any number here.
+    ...pieces ? [`Parts of the engine loaded when needed: ${pieces.count}, ` +
+        `${mb(pieces.bytes).trim()} MB in ${Math.round(pieces.ms)} ms`] : [],
     '',
     `${'MB'.padEnd(36)}now`,
     line('Engine, in all', size, 'never shrinks: this is its peak'),
@@ -59,11 +63,11 @@ export function createMemory({ send, about, own, view, countTabs }) {
                   text.replace('Memory grew from ', ''));
       if (growth.length > 60) growth.shift();
     },
-    async show({ json, size, gpu }) {
+    async show({ json, size, gpu, pieces }) {
       const { width, height } = view();
       report.show(describeMemory({
-        growth, parts: JSON.parse(json), size, gpu: gpu ?? await own(), about: about(),
-        screen: width * height * 4, tabs: countTabs(),
+        growth, pieces, parts: JSON.parse(json), size, gpu: gpu ?? await own(), about: about(),
+        screen: width * height * 4, ...countTabs(),
       }));
     },
   };
