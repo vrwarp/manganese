@@ -42,6 +42,7 @@
 #include "third_party/blink/public/platform/resource_load_info_notifier_wrapper.h"
 #include "third_party/blink/public/platform/web_url_error.h"
 #include "third_party/blink/renderer/manganese/preflight.h"
+#include "third_party/blink/renderer/manganese/service_workers.h"
 #include "third_party/blink/renderer/platform/weborigin/security_origin.h"
 #include "third_party/blink/renderer/platform/loader/fetch/url_loader/url_loader_client.h"
 #include "third_party/blink/renderer/platform/blob/blob_data.h"
@@ -387,7 +388,7 @@ blink::WebURLResponse ToWebURLResponse(const HostResponse& host) {
   return response;
 }
 
-FetchLoader::FetchLoader() = default;
+FetchLoader::FetchLoader(blink::LocalDOMWindow* page) : page_(page) {}
 
 FetchLoader::~FetchLoader() {
   if (fetch_id_) {
@@ -458,6 +459,37 @@ void FetchLoader::LoadAsynchronously(
     Post(base::BindOnce(&FetchLoader::Fail, weak_factory_.GetWeakPtr()));
     return;
   }
+  if (page_) {
+    ServiceWorkerAnswer answer;
+    answer.head =
+        base::BindOnce(&FetchLoader::OnWorkerHead, weak_factory_.GetWeakPtr());
+    answer.data =
+        base::BindRepeating(&FetchLoader::OnData, weak_factory_.GetWeakPtr());
+    answer.end =
+        base::BindOnce(&FetchLoader::OnEnd, weak_factory_.GetWeakPtr());
+    // It has what it needs from the request by the time that this runs.
+    answer.none =
+        base::BindOnce(&FetchLoader::Load, weak_factory_.GetWeakPtr(),
+                       std::make_unique<network::ResourceRequest>(*request),
+                       client, headers);
+    if (AskServiceWorker(page_.Get(), *request, answer)) {
+      request_ = std::move(request);
+      client_ = client;
+      return;
+    }
+  }
+  Load(std::move(request), client, std::move(headers));
+}
+
+void FetchLoader::OnWorkerHead(HostResponse head,
+                               network::mojom::FetchResponseType type) {
+  worker_type_ = type;
+  OnHead(std::move(head), -1);
+}
+
+void FetchLoader::Load(std::unique_ptr<network::ResourceRequest> request,
+                       blink::URLLoaderClient* client,
+                       std::string headers) {
   // The request is moved into the callback, but its body stays where it is.
   const network::ResourceRequestBody* body_source = request->request_body.get();
   BodyReader::Read(
@@ -575,7 +607,7 @@ FetchLoader::GetTaskRunnerForBodyLoader() {
 void FetchLoader::OnHead(HostResponse head, int64_t length) {
   std::optional<network::mojom::FetchResponseType> type;
   if (head.ok) {
-    type = ResponseTypeFor(*request_, head);
+    type = worker_type_ ? worker_type_ : ResponseTypeFor(*request_, head);
   }
   if (!type) {
     if (fetch_id_) {
@@ -587,6 +619,7 @@ void FetchLoader::OnHead(HostResponse head, int64_t length) {
   }
   blink::WebURLResponse response = ToWebURLResponse(head);
   response.SetType(*type);
+  response.SetWasFetchedViaServiceWorker(worker_type_.has_value());
   response.SetExpectedContentLength(length);
   if (request_->destination == network::mojom::RequestDestination::kScript) {
     // Whole, so that Blink does not stream it to a parser on another thread.
@@ -624,7 +657,9 @@ void FetchLoader::OnEnd(bool ok) {
   }
   if (ok && whole_) {
     blink::WebURLResponse response = ToWebURLResponse(*whole_);
-    response.SetType(*ResponseTypeFor(*request_, *whole_));
+    response.SetType(worker_type_ ? *worker_type_
+                                  : *ResponseTypeFor(*request_, *whole_));
+    response.SetWasFetchedViaServiceWorker(worker_type_.has_value());
     blink::SegmentedBuffer body;
     body.Append(base::span(whole_->body));
     base::WeakPtr<FetchLoader> self = weak_factory_.GetWeakPtr();

@@ -222,6 +222,7 @@ class FrameClientImpl final : public FrameClient {
     CancelNavigation();
     frame_->Close(reason);
     frame_ = nullptr;
+    NoteServiceWorkerClientGone();
     if (owned_by_frame_) {
       NoteDroppedFrames(1);
       delete this;
@@ -302,6 +303,8 @@ class FrameClientImpl final : public FrameClient {
     next_child_ = 0;
     ProvideStorageAreas(frame_, tab_->session());
     ProvideBlobUrlStore(frame_);
+    NoteServiceWorkerClientGone();
+    NoteServiceWorkerClient(frame_);
     if (!owned_by_frame_) {
       tab_->Committed();
     }
@@ -349,7 +352,8 @@ class FrameClientImpl final : public FrameClient {
                : nullptr;
   }
   std::unique_ptr<blink::URLLoader> CreateURLLoaderForTesting() override {
-    return std::make_unique<FetchLoader>();
+    return std::make_unique<FetchLoader>(
+        static_cast<blink::WebLocalFrameImpl*>(frame_)->GetFrame()->DomWindow());
   }
   // The host plays all sound, on the output that it is set to. Left to itself
   // Blink asks an audio process, and waits for ever.

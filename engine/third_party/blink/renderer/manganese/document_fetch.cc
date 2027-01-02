@@ -4,6 +4,8 @@
 
 #include "third_party/blink/renderer/manganese/document_fetch.h"
 
+#include <algorithm>
+
 #include <utility>
 
 #include "base/functional/bind.h"
@@ -17,6 +19,11 @@
 #include "third_party/blink/renderer/core/dom/document.h"
 #include "third_party/blink/renderer/core/frame/local_frame.h"
 #include "third_party/blink/renderer/core/frame/web_local_frame_impl.h"
+#include "base/containers/span.h"
+#include "base/strings/string_util.h"
+#include "services/network/public/cpp/resource_request.h"
+#include "services/network/public/cpp/resource_request_body.h"
+#include "third_party/blink/renderer/manganese/service_workers.h"
 #include "third_party/blink/renderer/manganese/frame_policy.h"
 #include "third_party/blink/renderer/platform/loader/fetch/resource_request.h"
 #include "third_party/blink/renderer/platform/network/encoded_form_data.h"
@@ -125,6 +132,7 @@ std::unique_ptr<DocumentFetch> DocumentFetch::FromHost(
 }
 
 void DocumentFetch::SetFrame(blink::WebLocalFrame* web_frame) {
+  frame_ = web_frame;
   blink::LocalFrame* frame =
       blink::To<blink::WebLocalFrameImpl>(web_frame)->GetFrame();
   if (frame && !frame->IsMainFrame()) {
@@ -142,6 +150,78 @@ void DocumentFetch::SetFrame(blink::WebLocalFrame* web_frame) {
 void DocumentFetch::Start(const GURL& url,
                           std::string headers,
                           std::string body) {
+  network::ResourceRequest request;
+  request.url = url;
+  request.method = context_.method;
+  request.mode = network::mojom::RequestMode::kNavigate;
+  request.credentials_mode = network::mojom::CredentialsMode::kInclude;
+  request.redirect_mode = network::mojom::RedirectMode::kManual;
+  request.destination = context_.destination;
+  request.request_initiator = context_.initiator;
+  request.referrer = context_.referrer;
+  request.referrer_policy = context_.referrer_policy;
+  std::string lines = headers;
+  base::ReplaceSubstringsAfterOffset(&lines, 0, "\n", "\r\n");
+  request.headers.AddHeadersFromString(lines);
+  if (!body.empty()) {
+    request.request_body = network::ResourceRequestBody::CreateFromCopyOfBytes(
+        base::as_byte_span(body));
+  }
+  ServiceWorkerAnswer answer;
+  answer.head = base::BindOnce(
+      [](base::WeakPtr<DocumentFetch> self, HostResponse head,
+         network::mojom::FetchResponseType) {
+        if (self) {
+          self->from_worker_ = std::move(head);
+          if (!self->from_worker_.ok) {
+            self->OnResponse(std::move(self->from_worker_));
+          }
+        }
+      },
+      weak_factory_.GetWeakPtr());
+  answer.data = base::BindRepeating(
+      [](base::WeakPtr<DocumentFetch> self, std::vector<uint8_t> data) {
+        if (self) {
+          self->from_worker_.body.insert(self->from_worker_.body.end(),
+                                         data.begin(), data.end());
+        }
+      },
+      weak_factory_.GetWeakPtr());
+  answer.end = base::BindOnce(
+      [](base::WeakPtr<DocumentFetch> self, GURL url, bool ok) {
+        if (!self) {
+          return;
+        }
+        HostResponse& response = self->from_worker_;
+        response.ok = ok;
+        response.method = self->context_.method;
+        response.referrer = self->context_.referrer;
+        const auto location = std::ranges::find_if(
+            response.headers, [](const auto& header) {
+              return base::EqualsCaseInsensitiveASCII(header.first, "location");
+            });
+        if (ok && response.status >= 301 && response.status <= 308 &&
+            location != response.headers.end()) {
+          const GURL next = url.Resolve(location->second);
+          self->context_.url_chain.push_back(url);
+          self->context_.method = "GET";
+          self->from_worker_ = HostResponse();
+          self->Start(next, kAccept, std::string());
+          return;
+        }
+        self->OnResponse(std::move(response));
+      },
+      weak_factory_.GetWeakPtr(), url);
+  answer.none = base::BindOnce(&DocumentFetch::Send, weak_factory_.GetWeakPtr(),
+                               url, headers, body);
+  if (!AskServiceWorkerForDocument(frame_, request, answer)) {
+    Send(url, std::move(headers), std::move(body));
+  }
+}
+
+void DocumentFetch::Send(const GURL& url,
+                         std::string headers,
+                         std::string body) {
   fetch_id_ = StartHostFetch(
       url, context_.method, headers, body,
       base::BindOnce(&DocumentFetch::OnResponse, weak_factory_.GetWeakPtr()),

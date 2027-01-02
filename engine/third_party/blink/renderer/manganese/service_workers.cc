@@ -21,6 +21,19 @@
 #include "base/task/single_thread_task_runner.h"
 #include "base/uuid.h"
 #include "mojo/public/cpp/bindings/associated_receiver.h"
+#include "mojo/public/cpp/bindings/callback_helpers.h"
+#include "mojo/public/cpp/bindings/receiver.h"
+#include "mojo/public/cpp/system/data_pipe_drainer.h"
+#include "services/network/public/cpp/resource_request.h"
+#include "services/network/public/cpp/resource_request_body.h"
+#include "base/strings/string_util.h"
+#include "third_party/blink/public/common/loader/referrer_utils.h"
+#include "third_party/blink/public/mojom/blob/serialized_blob.mojom.h"
+#include "third_party/blink/public/mojom/fetch/fetch_api_request.mojom.h"
+#include "third_party/blink/public/mojom/fetch/fetch_api_response.mojom.h"
+#include "third_party/blink/public/mojom/service_worker/dispatch_fetch_event_params.mojom.h"
+#include "third_party/blink/public/mojom/service_worker/service_worker_fetch_response_callback.mojom.h"
+#include "third_party/blink/public/mojom/service_worker/service_worker_stream_handle.mojom.h"
 #include "mojo/public/cpp/bindings/associated_remote.h"
 #include "mojo/public/cpp/bindings/remote.h"
 #include "mojo/public/cpp/bindings/self_owned_associated_receiver.h"
@@ -55,6 +68,7 @@
 #include "third_party/blink/renderer/core/frame/web_local_frame_impl.h"
 #include "third_party/blink/renderer/core/page/focus_controller.h"
 #include "third_party/blink/renderer/core/page/page.h"
+#include "third_party/blink/renderer/manganese/blob_store.h"
 #include "third_party/blink/renderer/manganese/site.h"
 #include "third_party/blink/renderer/manganese/workers.h"
 #include "third_party/blink/renderer/platform/weborigin/kurl.h"
@@ -131,19 +145,16 @@ class NoAssociatedInterfaces final : public mojom::AssociatedInterfaceProvider {
 
 class Registration;
 class Version;
-class Provider;
+class Client;
 
-std::list<Provider*>& Providers() {
-  static base::NoDestructor<std::list<Provider*>> providers;
-  return *providers;
-}
+std::list<scoped_refptr<Client>>& Clients();
 
 // A ServiceWorker object of some script's.
 class WorkerObject final : public mojom::ServiceWorkerObjectHost {
  public:
   // `client` is the page whose it is, or null for a service worker's own.
   static mojom::ServiceWorkerObjectInfoPtr Make(scoped_refptr<Version> version,
-                                                Provider* client,
+                                                Client* client,
                                                 bool alone);
   ~WorkerObject() override;
 
@@ -155,7 +166,7 @@ class WorkerObject final : public mojom::ServiceWorkerObjectHost {
   void Changed(State state) { object_->StateChanged(state); }
 
  private:
-  WorkerObject(scoped_refptr<Version> version, Provider* client);
+  WorkerObject(scoped_refptr<Version> version, Client* client);
   void Gone() { delete this; }
 
   const scoped_refptr<Version> version_;
@@ -170,7 +181,7 @@ class RegistrationObject final
  public:
   static mojom::ServiceWorkerRegistrationObjectInfoPtr Make(
       scoped_refptr<Registration> registration,
-      Provider* client,
+      Client* client,
       bool alone);
   ~RegistrationObject() override;
 
@@ -197,7 +208,7 @@ class RegistrationObject final
 
  private:
   RegistrationObject(scoped_refptr<Registration> registration,
-                     Provider* client,
+                     Client* client,
                      bool alone);
   void Gone() { delete this; }
 
@@ -271,25 +282,53 @@ class Version final : public base::RefCountedThreadSafe<Version>,
           }
           ++events_under_way(*self);
           // Also if the worker goes before it answers.
-          auto [answered, lost] = base::SplitOnceCallback(base::BindOnce(
-              [](scoped_refptr<Version> self, Done done, EventStatus status) {
-                --events_under_way(*self);
-                std::move(done).Run(status);
-              },
-              self, std::move(done)));
           std::move(tell).Run(
               *self->service_worker_.get(),
-              base::BindOnce(
-                  [](Done answered, base::ScopedClosureRunner gone,
-                     EventStatus status) {
-                    gone.ReplaceClosure(base::DoNothing());
-                    std::move(answered).Run(status);
-                  },
-                  std::move(answered),
-                  base::ScopedClosureRunner(base::BindOnce(
-                      std::move(lost), EventStatus::ABORTED))));
+              mojo::WrapCallbackWithDefaultInvokeIfNotRun(
+                  base::BindOnce(
+                      [](scoped_refptr<Version> self, Done done,
+                         EventStatus status) {
+                        --events_under_way(*self);
+                        std::move(done).Run(status);
+                      },
+                      self, std::move(done)),
+                  EventStatus::ABORTED));
         },
         base::WrapRefCounted(this), std::move(tell), std::move(done)));
+  }
+
+  // `respond` hears what it says, and is dropped if it cannot be asked.
+  void Fetch(mojom::DispatchFetchEventParamsPtr params,
+             mojo::PendingRemote<mojom::ServiceWorkerFetchResponseCallback>
+                 respond,
+             bool document) {
+    Start(base::BindOnce(
+        [](scoped_refptr<Version> self,
+           mojom::DispatchFetchEventParamsPtr params,
+           mojo::PendingRemote<mojom::ServiceWorkerFetchResponseCallback>
+               respond,
+           bool document, Problem problem) {
+          // A page opens once its worker has taken over. What that one asks for
+          // while it does would wait for itself.
+          if (problem.type != ErrorType::kNone) {
+            return;
+          }
+          ++events_under_way(*self);
+          auto done = mojo::WrapCallbackWithDefaultInvokeIfNotRun(
+              base::BindOnce([](scoped_refptr<Version> self,
+                                EventStatus) { --events_under_way(*self); },
+                             self),
+              EventStatus::ABORTED);
+          if (document) {
+            self->service_worker_->DispatchFetchEventForMainResource(
+                std::move(params), std::move(respond), std::move(done));
+          } else {
+            self->controller_->DispatchFetchEventForSubresource(
+                std::move(params), std::move(respond), std::move(done));
+          }
+        },
+        base::WrapRefCounted(this), std::move(params), std::move(respond),
+        document));
   }
 
   void Add(WorkerObject* object) { objects_.push_back(object); }
@@ -675,43 +714,155 @@ blink::WebServiceWorkerRegistrationObjectInfo ToWeb(
       ToWeb(std::move(info->waiting)), ToWeb(std::move(info->active)));
 }
 
-// A page, as its service worker sees it.
-class Provider final : public blink::WebServiceWorkerProvider {
+// A page, as its service worker sees it. It ends with the page's document.
+class Client final : public base::RefCounted<Client> {
  public:
-  explicit Provider(blink::WebLocalFrame* frame)
-      : frame_(blink::To<blink::WebLocalFrameImpl>(frame)->GetFrame()),
-        site_(Site::Of(frame_->DomWindow())),
-        url_(frame_->DomWindow()->Url()) {
-    Providers().push_back(this);
-    if (scoped_refptr<Registration> one = Registration::For(site_, url_)) {
-      controller_ = one->active();
+  static scoped_refptr<Client> Of(blink::LocalDOMWindow* window) {
+    Purge();
+    for (const auto& one : Clients()) {
+      if (one->window_ == window) {
+        return one;
+      }
     }
+    auto client = base::WrapRefCounted(new Client(window));
+    Clients().push_back(client);
+    return client;
   }
-  ~Provider() override {
-    std::erase(Providers(), this);
-    const scoped_refptr<Version> controller = std::move(controller_);
-    if (controller && controller->registration()) {
-      controller->registration()->MaybeActivate();
-    }
-  }
-
-  static Provider* Find(const std::string& id) {
-    for (Provider* one : Providers()) {
+  static scoped_refptr<Client> Find(const std::string& id) {
+    for (const auto& one : Clients()) {
       if (one->id_ == id) {
         return one;
       }
     }
     return nullptr;
   }
+  // Drops those whose documents are gone, and lets workers take over that they
+  // kept from it.
+  static void Purge() {
+    std::vector<scoped_refptr<Client>> gone;
+    for (const auto& one : Clients()) {
+      if (!one->window_ || one->window_->IsContextDestroyed()) {
+        gone.push_back(one);
+      }
+    }
+    for (const auto& one : gone) {
+      std::erase(Clients(), one);
+      const scoped_refptr<Version> controller = std::move(one->controller_);
+      if (controller && controller->registration()) {
+        controller->registration()->MaybeActivate();
+      }
+    }
+  }
 
-  // blink::WebServiceWorkerProvider:
-  void SetClient(blink::WebServiceWorkerProviderClient* client) override {
-    client_ = client;
-    if (client_ && controller_) {
-      client_->SetController(
+  // Of the page's navigator.serviceWorker, while a script has used that.
+  void SetScript(blink::WebServiceWorkerProviderClient* script) {
+    script_ = script;
+    if (script_ && controller_) {
+      script_->SetController(
           ToWeb(WorkerObject::Make(controller_, this, /*alone=*/true)),
           /*should_notify_controller_change=*/false);
     }
+  }
+  void WhenReady(
+      blink::WebServiceWorkerProvider::GetRegistrationForReadyCallback
+          callback) {
+    ready_.push_back(std::move(callback));
+    CheckReady();
+  }
+  // Once there is an active worker for this page.
+  void CheckReady() {
+    if (ready_.empty()) {
+      return;
+    }
+    scoped_refptr<Registration> one = Registration::For(site_, url_);
+    if (!one || !one->active()) {
+      return;
+    }
+    auto ready = std::move(ready_);
+    for (auto& callback : ready) {
+      std::move(callback).Run(
+          ToWeb(RegistrationObject::Make(one, this, /*alone=*/true)));
+    }
+  }
+
+  void SetController(scoped_refptr<Version> version) {
+    controller_ = std::move(version);
+    if (script_) {
+      script_->SetController(
+          ToWeb(controller_
+                    ? WorkerObject::Make(controller_, this, /*alone=*/true)
+                    : nullptr),
+          /*should_notify_controller_change=*/true);
+    }
+  }
+  void Receive(scoped_refptr<Version> source,
+               blink::TransferableMessage message) {
+    if (script_) {
+      script_->ReceiveMessage(
+          ToWeb(WorkerObject::Make(std::move(source), this, /*alone=*/true)),
+          std::move(message));
+    }
+  }
+
+  mojom::ServiceWorkerClientInfoPtr Describe() const {
+    auto info = mojom::ServiceWorkerClientInfo::New();
+    info->url = url_;
+    info->client_uuid = id_;
+    info->client_type = mojom::ServiceWorkerClientType::kWindow;
+    info->creation_time = created_;
+    blink::LocalFrame* frame = window_ ? window_->GetFrame() : nullptr;
+    if (frame) {
+      info->frame_type = frame->IsMainFrame()
+                             ? mojom::RequestContextFrameType::kTopLevel
+                             : mojom::RequestContextFrameType::kNested;
+      blink::Page* page = frame->GetPage();
+      info->page_hidden = !page || !page->IsPageVisible();
+      info->is_focused =
+          page && page->GetFocusController().FocusedFrame() == frame;
+    }
+    return info;
+  }
+
+  const std::string& id() const { return id_; }
+  const Site& site() const { return site_; }
+  const GURL& url() const { return url_; }
+  const scoped_refptr<Version>& controller() const { return controller_; }
+
+ private:
+  friend class base::RefCounted<Client>;
+  explicit Client(blink::LocalDOMWindow* window)
+      : window_(window), site_(Site::Of(window)), url_(window->Url()) {
+    if (scoped_refptr<Registration> one = Registration::For(site_, url_)) {
+      controller_ = one->active();
+    }
+  }
+  ~Client() = default;
+
+  const blink::WeakPersistent<blink::LocalDOMWindow> window_;
+  const Site site_;
+  const GURL url_;
+  const std::string id_ = base::Uuid::GenerateRandomV4().AsLowercaseString();
+  const base::TimeTicks created_ = base::TimeTicks::Now();
+  raw_ptr<blink::WebServiceWorkerProviderClient> script_ = nullptr;
+  scoped_refptr<Version> controller_;
+  std::vector<blink::WebServiceWorkerProvider::GetRegistrationForReadyCallback>
+      ready_;
+};
+
+std::list<scoped_refptr<Client>>& Clients() {
+  static base::NoDestructor<std::list<scoped_refptr<Client>>> clients;
+  return *clients;
+}
+
+// A page's navigator.serviceWorker.
+class Provider final : public blink::WebServiceWorkerProvider {
+ public:
+  explicit Provider(scoped_refptr<Client> client) : client_(std::move(client)) {}
+  ~Provider() override { client_->SetScript(nullptr); }
+
+  // blink::WebServiceWorkerProvider:
+  void SetClient(blink::WebServiceWorkerProviderClient* script) override {
+    client_->SetScript(script);
   }
   void RegisterServiceWorker(
       const blink::WebURL& scope,
@@ -722,7 +873,7 @@ class Provider final : public blink::WebServiceWorkerProvider {
       std::unique_ptr<WebServiceWorkerRegistrationCallbacks> callbacks)
       override {
     Registration::Register(
-        site_, GURL(blink::KURL(scope)), GURL(blink::KURL(script)), type,
+        client_->site(), GURL(blink::KURL(scope)), GURL(blink::KURL(script)), type,
         via_cache,
         base::BindOnce(
             [](base::WeakPtr<Provider> self,
@@ -738,7 +889,7 @@ class Provider final : public blink::WebServiceWorkerProvider {
                 return;
               }
               callbacks->OnSuccess(ToWeb(RegistrationObject::Make(
-                  std::move(registration), self.get(), /*alone=*/true)));
+                  std::move(registration), self->client_.get(), /*alone=*/true)));
             },
             weak_factory_.GetWeakPtr(), std::move(callbacks)));
   }
@@ -747,9 +898,9 @@ class Provider final : public blink::WebServiceWorkerProvider {
       std::unique_ptr<WebServiceWorkerGetRegistrationCallbacks> callbacks)
       override {
     scoped_refptr<Registration> one =
-        Registration::For(site_, GURL(blink::KURL(url)));
+        Registration::For(client_->site(), GURL(blink::KURL(url)));
     callbacks->OnSuccess(ToWeb(
-        one ? RegistrationObject::Make(std::move(one), this, /*alone=*/true)
+        one ? RegistrationObject::Make(std::move(one), client_.get(), /*alone=*/true)
             : nullptr));
   }
   void GetRegistrations(
@@ -757,17 +908,16 @@ class Provider final : public blink::WebServiceWorkerProvider {
       override {
     std::vector<blink::WebServiceWorkerRegistrationObjectInfo> all;
     for (const auto& one : Registration::All()) {
-      if (Registration::IsOf(*one, site_)) {
+      if (Registration::IsOf(*one, client_->site())) {
         all.push_back(
-            ToWeb(RegistrationObject::Make(one, this, /*alone=*/true)));
+            ToWeb(RegistrationObject::Make(one, client_.get(), /*alone=*/true)));
       }
     }
     callbacks->OnSuccess(std::move(all));
   }
   void GetRegistrationForReady(GetRegistrationForReadyCallback callback)
       override {
-    ready_.push_back(std::move(callback));
-    CheckReady();
+    client_->WhenReady(std::move(callback));
   }
   bool ValidateScopeAndScriptURL(const blink::WebURL& scope,
                                  const blink::WebURL& script,
@@ -781,77 +931,14 @@ class Provider final : public blink::WebServiceWorkerProvider {
     return true;
   }
 
-  // Once there is an active worker for this page.
-  void CheckReady() {
-    if (ready_.empty()) {
-      return;
-    }
-    scoped_refptr<Registration> one = Registration::For(site_, url_);
-    if (!one || !one->active()) {
-      return;
-    }
-    std::vector<GetRegistrationForReadyCallback> ready = std::move(ready_);
-    for (GetRegistrationForReadyCallback& callback : ready) {
-      std::move(callback).Run(
-          ToWeb(RegistrationObject::Make(one, this, /*alone=*/true)));
-    }
-  }
-
-  void SetController(scoped_refptr<Version> version) {
-    controller_ = std::move(version);
-    if (client_) {
-      client_->SetController(
-          ToWeb(controller_
-                    ? WorkerObject::Make(controller_, this, /*alone=*/true)
-                    : nullptr),
-          /*should_notify_controller_change=*/true);
-    }
-  }
-  void Receive(scoped_refptr<Version> source,
-               blink::TransferableMessage message) {
-    if (client_) {
-      client_->ReceiveMessage(
-          ToWeb(WorkerObject::Make(std::move(source), this, /*alone=*/true)),
-          std::move(message));
-    }
-  }
-
-  mojom::ServiceWorkerClientInfoPtr Describe() const {
-    auto info = mojom::ServiceWorkerClientInfo::New();
-    info->url = url_;
-    info->client_uuid = id_;
-    info->client_type = mojom::ServiceWorkerClientType::kWindow;
-    info->frame_type = frame_->IsMainFrame()
-                           ? mojom::RequestContextFrameType::kTopLevel
-                           : mojom::RequestContextFrameType::kNested;
-    blink::Page* page = frame_->GetPage();
-    info->page_hidden = !page || !page->IsPageVisible();
-    info->is_focused =
-        page && page->GetFocusController().FocusedFrame() == frame_;
-    info->creation_time = created_;
-    return info;
-  }
-
-  const std::string& id() const { return id_; }
-  const Site& site() const { return site_; }
-  const GURL& url() const { return url_; }
-  const scoped_refptr<Version>& controller() const { return controller_; }
-
  private:
-  const blink::WeakPersistent<blink::LocalFrame> frame_;
-  const Site site_;
-  const GURL url_;
-  const std::string id_ = base::Uuid::GenerateRandomV4().AsLowercaseString();
-  const base::TimeTicks created_ = base::TimeTicks::Now();
-  raw_ptr<blink::WebServiceWorkerProviderClient> client_ = nullptr;
-  scoped_refptr<Version> controller_;
-  std::vector<GetRegistrationForReadyCallback> ready_;
+  const scoped_refptr<Client> client_;
   base::WeakPtrFactory<Provider> weak_factory_{this};
 };
 
 // WorkerObject:
 
-WorkerObject::WorkerObject(scoped_refptr<Version> version, Provider* client)
+WorkerObject::WorkerObject(scoped_refptr<Version> version, Client* client)
     : version_(std::move(version)), client_(client ? client->id() : "") {
   version_->Add(this);
 }
@@ -860,7 +947,7 @@ WorkerObject::~WorkerObject() {
 }
 mojom::ServiceWorkerObjectInfoPtr WorkerObject::Make(
     scoped_refptr<Version> version,
-    Provider* client,
+    Client* client,
     bool alone) {
   if (!version) {
     return nullptr;
@@ -878,7 +965,7 @@ mojom::ServiceWorkerObjectInfoPtr WorkerObject::Make(
 }
 void WorkerObject::PostMessageToServiceWorker(
     blink::TransferableMessage message) {
-  Provider* client = Provider::Find(client_);
+  const scoped_refptr<Client> client = Client::Find(client_);
   auto event = mojom::ExtendableMessageEvent::New();
   event->message = std::move(message);
   event->source_origin = url::Origin::Create(version_->script());
@@ -902,7 +989,7 @@ void WorkerObject::PostMessageToServiceWorker(
 // RegistrationObject:
 
 RegistrationObject::RegistrationObject(scoped_refptr<Registration> registration,
-                                       Provider* client,
+                                       Client* client,
                                        bool alone)
     : registration_(std::move(registration)),
       client_(client ? client->id() : ""),
@@ -914,7 +1001,7 @@ RegistrationObject::~RegistrationObject() {
 }
 mojom::ServiceWorkerRegistrationObjectInfoPtr RegistrationObject::Make(
     scoped_refptr<Registration> registration,
-    Provider* client,
+    Client* client,
     bool alone) {
   auto info = mojom::ServiceWorkerRegistrationObjectInfo::New();
   info->registration_id = registration->id();
@@ -934,14 +1021,14 @@ mojom::ServiceWorkerRegistrationObjectInfoPtr RegistrationObject::Make(
 }
 void RegistrationObject::Changed(bool installing, bool waiting, bool active) {
   // These go with a message of the object's own line.
-  Provider* client = Provider::Find(client_);
+  const scoped_refptr<Client> client = Client::Find(client_);
   object_->SetServiceWorkerObjects(
       mojom::ChangedServiceWorkerObjectsMask::New(installing, waiting, active),
-      installing ? WorkerObject::Make(registration_->installing(), client, false)
+      installing ? WorkerObject::Make(registration_->installing(), client.get(), false)
                  : nullptr,
-      waiting ? WorkerObject::Make(registration_->waiting(), client, false)
+      waiting ? WorkerObject::Make(registration_->waiting(), client.get(), false)
               : nullptr,
-      active ? WorkerObject::Make(registration_->active(), client, false)
+      active ? WorkerObject::Make(registration_->active(), client.get(), false)
              : nullptr);
 }
 void RegistrationObject::Update(mojom::FetchClientSettingsObjectPtr,
@@ -1026,7 +1113,7 @@ void Version::GetClients(mojom::ServiceWorkerClientQueryOptionsPtr options,
   if (registration_ &&
       (options->client_type == mojom::ServiceWorkerClientType::kWindow ||
        options->client_type == mojom::ServiceWorkerClientType::kAll)) {
-    for (Provider* one : Providers()) {
+    for (const auto& one : Clients()) {
       if (Registration::IsOf(*registration_, one->site()) &&
           (options->include_uncontrolled || one->controller() == this)) {
         clients.push_back(one->Describe());
@@ -1036,14 +1123,14 @@ void Version::GetClients(mojom::ServiceWorkerClientQueryOptionsPtr options,
   std::move(callback).Run(std::move(clients));
 }
 void Version::GetClient(const std::string& id, GetClientCallback callback) {
-  Provider* one = Provider::Find(id);
+  const scoped_refptr<Client> one = Client::Find(id);
   const bool same =
       one && registration_ && Registration::IsOf(*registration_, one->site());
   std::move(callback).Run(same ? one->Describe() : nullptr);
 }
 void Version::PostMessageToClient(const std::string& id,
                                   blink::TransferableMessage message) {
-  Provider* one = Provider::Find(id);
+  const scoped_refptr<Client> one = Client::Find(id);
   if (one && registration_ && Registration::IsOf(*registration_, one->site())) {
     one->Receive(this, std::move(message));
   }
@@ -1063,8 +1150,8 @@ void Version::ClaimClients(ClaimClientsCallback callback) {
     return;
   }
   const scoped_refptr<Version> self(this);
-  const std::list<Provider*> providers = Providers();
-  for (Provider* one : providers) {
+  const std::list<scoped_refptr<Client>> clients = Clients();
+  for (const auto& one : clients) {
     if (registration_ && Registration::IsOf(*registration_, one->site()) &&
         one->controller() != this &&
         Registration::For(one->site(), one->url()).get() ==
@@ -1082,7 +1169,7 @@ void Registration::MaybeActivate() {
     return;
   }
   if (active_ && !waiting_->skips_waiting()) {
-    for (Provider* one : Providers()) {
+    for (const auto& one : Clients()) {
       if (one->controller() == active_) {
         return;  // A page still has the one before.
       }
@@ -1098,16 +1185,16 @@ void Registration::MaybeActivate() {
   const scoped_refptr<Version> version = active_;
   Changed(false, true, true);
   version->SetState(State::kActivating);
-  const std::list<Provider*> providers = Providers();
-  for (Provider* one : providers) {
+  const std::list<scoped_refptr<Client>> clients = Clients();
+  for (const auto& one : clients) {
     if (before && one->controller() == before) {
       one->SetController(version);
     }
   }
   // After what the pages' objects are told of its state, which takes a task.
   Runner()->PostTask(FROM_HERE, base::BindOnce([] {
-                       const std::list<Provider*> all = Providers();
-                       for (Provider* one : all) {
+                       const std::list<scoped_refptr<Client>> all = Clients();
+                       for (const auto& one : all) {
                          one->CheckReady();
                        }
                      }));
@@ -1126,6 +1213,167 @@ void Registration::MaybeActivate() {
           self, version));
 }
 
+// One request that a service worker is asked about. It lives until all is said.
+class Asking final : public mojom::ServiceWorkerFetchResponseCallback,
+                     public mojom::ServiceWorkerStreamCallback,
+                     public mojo::DataPipeDrainer::Client {
+ public:
+  static void Start(scoped_refptr<Version> version,
+                    mojom::DispatchFetchEventParamsPtr params,
+                    const GURL& url,
+                    bool document,
+                    ServiceWorkerAnswer answer) {
+    auto* asking = new Asking(url, std::move(answer));
+    mojo::PendingRemote<mojom::ServiceWorkerFetchResponseCallback> remote =
+        asking->callback_.BindNewPipeAndPassRemote();
+    // The worker went without a word, or there was none to start.
+    asking->callback_.set_disconnect_handler(
+        base::BindOnce(&Asking::Lost, base::Unretained(asking)));
+    version->Fetch(std::move(params), std::move(remote), document);
+  }
+
+  // mojom::ServiceWorkerFetchResponseCallback:
+  void OnResponse(mojom::FetchAPIResponsePtr response,
+                  mojom::ServiceWorkerFetchEventTimingPtr,
+                  mojom::ServiceWorkerFetchHandlerErrorsPtr) override {
+    mojom::SerializedBlobPtr blob = std::move(response->blob);
+    if (!Head(*response)) {
+      return;
+    }
+    if (!blob) {
+      End(true);
+      return;
+    }
+    ReadBlobByUuid(blob->uuid,
+                   base::BindOnce(&Asking::OnBlob, weak_factory_.GetWeakPtr()));
+  }
+  void OnResponseStream(mojom::FetchAPIResponsePtr response,
+                        mojom::ServiceWorkerStreamHandlePtr body,
+                        mojom::ServiceWorkerFetchEventTimingPtr,
+                        mojom::ServiceWorkerFetchHandlerErrorsPtr) override {
+    if (!Head(*response)) {
+      return;
+    }
+    stream_.Bind(std::move(body->callback_receiver));
+    drainer_ =
+        std::make_unique<mojo::DataPipeDrainer>(this, std::move(body->stream));
+  }
+  void OnFallback(std::optional<network::DataElementChunkedDataPipe>,
+                  mojom::ServiceWorkerFetchEventTimingPtr,
+                  mojom::ServiceWorkerFetchHandlerErrorsPtr) override {
+    std::move(answer_.none).Run();
+    Delete();
+  }
+
+  // mojom::ServiceWorkerStreamCallback:
+  void OnCompleted() override {
+    completed_ = true;
+    MaybeEnd();
+  }
+  void OnAborted() override { End(false); }
+
+  // mojo::DataPipeDrainer::Client:
+  void OnDataAvailable(base::span<const uint8_t> data) override {
+    answer_.data.Run(std::vector<uint8_t>(data.begin(), data.end()));
+  }
+  void OnDataComplete() override {
+    drained_ = true;
+    MaybeEnd();
+  }
+
+ private:
+  Asking(const GURL& url, ServiceWorkerAnswer answer)
+      : url_(url), answer_(std::move(answer)) {}
+
+  // False if that was all.
+  bool Head(const mojom::FetchAPIResponse& response) {
+    callback_.set_disconnect_handler(base::DoNothing());
+    headed_ = true;
+    HostResponse head;
+    head.ok = response.response_type != network::mojom::FetchResponseType::kError;
+    head.status = response.status_code;
+    head.url = response.url_list.empty() ? url_ : response.url_list.back();
+    for (const auto& [name, value] : response.headers) {
+      // The body is what the script had, in the clear.
+      if (!base::EqualsCaseInsensitiveASCII(name, "content-encoding") &&
+          !base::EqualsCaseInsensitiveASCII(name, "content-length")) {
+        head.headers.emplace_back(name, value);
+      }
+    }
+    const bool ok = head.ok;
+    std::move(answer_.head).Run(std::move(head), response.response_type);
+    if (!ok) {
+      Delete();
+    }
+    return ok;
+  }
+  void OnBlob(std::optional<BlobContents> contents) {
+    if (contents) {
+      answer_.data.Run(contents->bytes->data);
+    }
+    End(contents.has_value());
+  }
+  void MaybeEnd() {
+    if (completed_ && drained_) {
+      End(true);
+    }
+  }
+  void Lost() {
+    if (!headed_) {
+      std::move(answer_.none).Run();
+      Delete();
+    }
+  }
+  void End(bool ok) {
+    if (answer_.end) {
+      std::move(answer_.end).Run(ok);
+    }
+    Delete();
+  }
+  void Delete() {
+    weak_factory_.InvalidateWeakPtrs();
+    callback_.reset();
+    stream_.reset();
+    Runner()->DeleteSoon(FROM_HERE, this);
+  }
+
+  const GURL url_;
+  ServiceWorkerAnswer answer_;
+  bool headed_ = false, completed_ = false, drained_ = false;
+  mojo::Receiver<mojom::ServiceWorkerFetchResponseCallback> callback_{this};
+  mojo::Receiver<mojom::ServiceWorkerStreamCallback> stream_{this};
+  std::unique_ptr<mojo::DataPipeDrainer> drainer_;
+  base::WeakPtrFactory<Asking> weak_factory_{this};
+};
+
+mojom::DispatchFetchEventParamsPtr EventFor(
+    const network::ResourceRequest& request) {
+  auto params = mojom::DispatchFetchEventParams::New();
+  params->request = mojom::FetchAPIRequest::New();
+  mojom::FetchAPIRequest& to = *params->request;
+  to.mode = request.mode;
+  to.is_main_resource_load =
+      request.mode == network::mojom::RequestMode::kNavigate;
+  to.destination = request.destination;
+  to.url = request.url;
+  to.method = request.method;
+  for (const auto& header : request.headers.GetHeaderVector()) {
+    to.headers.insert({header.key, header.value});
+  }
+  to.body = request.request_body;
+  to.request_initiator = request.request_initiator;
+  to.referrer = mojom::Referrer::New(
+      request.referrer,
+      blink::ReferrerUtils::NetToMojoReferrerPolicy(request.referrer_policy));
+  to.credentials_mode = request.credentials_mode;
+  to.redirect_mode = request.redirect_mode;
+  to.keepalive = request.keepalive;
+  if (!request.fetch_integrity.empty()) {
+    to.integrity = request.fetch_integrity;
+  }
+  return params;
+}
+
 }  // namespace
 
 std::unique_ptr<blink::WebServiceWorkerProvider> CreateServiceWorkerProvider(
@@ -1133,7 +1381,81 @@ std::unique_ptr<blink::WebServiceWorkerProvider> CreateServiceWorkerProvider(
   if (!Runner()) {
     Runner() = base::SingleThreadTaskRunner::GetCurrentDefault();
   }
-  return std::make_unique<Provider>(frame);
+  return std::make_unique<Provider>(Client::Of(
+      blink::To<blink::WebLocalFrameImpl>(frame)->GetFrame()->DomWindow()));
+}
+
+ServiceWorkerAnswer::ServiceWorkerAnswer() = default;
+ServiceWorkerAnswer::ServiceWorkerAnswer(ServiceWorkerAnswer&&) = default;
+ServiceWorkerAnswer& ServiceWorkerAnswer::operator=(ServiceWorkerAnswer&&) =
+    default;
+ServiceWorkerAnswer::~ServiceWorkerAnswer() = default;
+
+bool AskServiceWorker(blink::LocalDOMWindow* page,
+                      const network::ResourceRequest& request,
+                      ServiceWorkerAnswer& answer) {
+  if (Clients().empty() || request.skip_service_worker ||
+      !request.url.SchemeIsHTTPOrHTTPS()) {
+    return false;
+  }
+  const scoped_refptr<Client> client = Client::Of(page);
+  const scoped_refptr<Version> version = client->controller();
+  if (!version || !version->handles_fetch()) {
+    return false;
+  }
+  mojom::DispatchFetchEventParamsPtr params = EventFor(request);
+  params->client_id = client->id();
+  Asking::Start(version, std::move(params), request.url, /*document=*/false,
+                std::move(answer));
+  return true;
+}
+
+bool AskServiceWorkerForDocument(blink::WebLocalFrame* web_frame,
+                                 const network::ResourceRequest& request,
+                                 ServiceWorkerAnswer& answer) {
+  if (Registration::All().empty() || !request.url.SchemeIsHTTPOrHTTPS()) {
+    return false;
+  }
+  const url::Origin origin = url::Origin::Create(request.url);
+  blink::LocalFrame* frame =
+      web_frame ? blink::To<blink::WebLocalFrameImpl>(web_frame)->GetFrame()
+                : nullptr;
+  Site site;
+  site.origin = blink::SecurityOrigin::CreateFromUrlOrigin(origin);
+  if (frame && !frame->IsMainFrame()) {
+    // One within another site's page has a worker of its own, which is not
+    // looked for.
+    for (blink::Frame* above = frame->Tree().Parent(); above;
+         above = above->Tree().Parent()) {
+      if (!above->GetSecurityContext()->GetSecurityOrigin()->IsSameOriginWith(
+              site.origin.get())) {
+        return false;
+      }
+    }
+  }
+  const scoped_refptr<Registration> registration =
+      Registration::For(site, request.url);
+  if (!registration || !registration->active() ||
+      !registration->active()->handles_fetch()) {
+    return false;
+  }
+  Asking::Start(registration->active(), EventFor(request), request.url,
+                /*document=*/true, std::move(answer));
+  return true;
+}
+
+void NoteServiceWorkerClient(blink::WebLocalFrame* frame) {
+  blink::LocalDOMWindow* window =
+      blink::To<blink::WebLocalFrameImpl>(frame)->GetFrame()->DomWindow();
+  if (window && GURL(window->Url()).SchemeIsHTTPOrHTTPS() && Runner()) {
+    Client::Of(window);
+  }
+}
+
+void NoteServiceWorkerClientGone() {
+  if (Runner() && !Clients().empty()) {
+    Runner()->PostTask(FROM_HERE, base::BindOnce(&Client::Purge));
+  }
 }
 
 }  // namespace manganese
