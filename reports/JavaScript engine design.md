@@ -1,7 +1,8 @@
 # Design: V8's ARM code as WebAssembly
 
 Status, 2027-01-01: the user has approved the direction, and the iPad's numbers
-allow it. The first 20 functions of stage 1 run; see "What stage 1 gives so far". It answers "JavaScript engine brief.md".
+allow it. Stage 1 runs, off by default: 1.67 became 2.7 on the iPad. See "What
+stage 1 gives so far". Stage 2 is next. It answers "JavaScript engine brief.md".
 
 ## In short
 
@@ -250,8 +251,19 @@ collection of `main`:
 | Simulator, in a profile | 24 s with an earlier build | 8.7 s |
 | Translated functions, in the same | | 2.1 s |
 
-What the simulator still does is nearly all code of V8's compilers: stage 2. The
-iPad has yet to run this.
+What the simulator still does is nearly all code of V8's compilers: stage 2.
+
+On the iPad, Safari 27.2, without shared memory:
+
+| | Off | On, twice |
+| --- | --- | --- |
+| Score | 1.674 | 2.683, 2.709 |
+| All suites together | 15.6 s | 9.2, 9.1 s |
+| Least gain, TodoMVC-JavaScript-ES5 | 534 ms | 523, 483 ms |
+| Most, React-Stockcharts-SVG | 2236 ms | 965, 969 ms |
+
+That is the upper end of what was expected of stage 1, and more. A score of 3 is now
+11% away.
 
 Two things differ from the design above:
 
