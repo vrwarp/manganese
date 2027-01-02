@@ -7,11 +7,18 @@
 #include <algorithm>
 #include <list>
 #include <optional>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
 
+#include "base/barrier_closure.h"
 #include "base/containers/span.h"
+#include "base/json/json_reader.h"
+#include "base/json/json_writer.h"
+#include "base/values.h"
+#include "base/time/time.h"
+#include "net/cookies/site_for_cookies.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
 #include "base/memory/ref_counted.h"
@@ -69,6 +76,7 @@
 #include "third_party/blink/renderer/core/page/focus_controller.h"
 #include "third_party/blink/renderer/core/page/page.h"
 #include "third_party/blink/renderer/manganese/blob_store.h"
+#include "third_party/blink/renderer/manganese/file_system.h"
 #include "third_party/blink/renderer/manganese/site.h"
 #include "third_party/blink/renderer/manganese/workers.h"
 #include "third_party/blink/renderer/platform/weborigin/kurl.h"
@@ -234,6 +242,14 @@ class Version final : public base::RefCountedThreadSafe<Version>,
   mojom::ScriptType type() const { return type_; }
   Registration* registration() const { return registration_; }
   bool handles_fetch() const { return handles_fetch_; }
+  KeptScripts& scripts() const { return *scripts_; }
+
+  // From what the host has kept.
+  void Restore(scoped_refptr<KeptScripts> scripts, bool handles_fetch) {
+    scripts_ = std::move(scripts);
+    handles_fetch_ = handles_fetch;
+    state_ = State::kActivated;
+  }
 
   void SetState(State state) {
     state_ = state;
@@ -478,6 +494,7 @@ class Version final : public base::RefCountedThreadSafe<Version>,
   bool handles_fetch_ = false;
   bool skips_waiting_ = false;
   std::vector<WorkerObject*> objects_;
+  scoped_refptr<KeptScripts> scripts_ = base::MakeRefCounted<KeptScripts>();
 
   std::unique_ptr<blink::WebEmbeddedWorker> worker_;
   scoped_refptr<Version> self_;  // While there is a thread.
@@ -547,6 +564,7 @@ class Registration final : public base::RefCounted<Registration> {
       if (newest && newest->script() == script && newest->type() == type) {
         registration->via_cache_ = via_cache;
         std::move(result).Run({}, registration);
+        registration->Update(base::DoNothing());
         return;
       }
     } else {
@@ -597,6 +615,36 @@ class Registration final : public base::RefCounted<Registration> {
         base::WrapRefCounted(this), version, std::move(result)));
   }
 
+  // Installs the scripts anew if the server has others by now. `done` hears what
+  // went wrong, if something did.
+  void Update(base::OnceCallback<void(Problem)> done) {
+    const Version* newest = this->newest();
+    if (!newest || newest->scripts().scripts.empty()) {
+      std::move(done).Run({});
+      return;
+    }
+    updated_ = base::TimeTicks::Now();
+    Compare(base::WrapRefCounted(newest), 0, std::move(done));
+  }
+  // A page was opened, which is when to look for a new script; but after it has
+  // what it needs, and not each time.
+  void UpdateSoon() {
+    if (base::TimeTicks::Now() - updated_ < base::Minutes(1)) {
+      return;
+    }
+    updated_ = base::TimeTicks::Now();
+    Runner()->PostDelayedTask(
+        FROM_HERE,
+        base::BindOnce(
+            [](scoped_refptr<Registration> self) {
+              if (std::ranges::contains(All(), self)) {
+                self->Update(base::DoNothing());
+              }
+            },
+            base::WrapRefCounted(this)),
+        base::Seconds(5));
+  }
+
   // The worker that waits takes over, if nothing keeps it from that.
   void MaybeActivate();
 
@@ -608,6 +656,7 @@ class Registration final : public base::RefCounted<Registration> {
       }
     }
     Changed(true, true, true);
+    Save(site_);
   }
 
   const Version* newest() const {
@@ -631,6 +680,16 @@ class Registration final : public base::RefCounted<Registration> {
   void Add(RegistrationObject* object) { objects_.push_back(object); }
   void Remove(RegistrationObject* object) { std::erase(objects_, object); }
 
+  // What the host keeps of a site's: each that has an active worker, and that
+  // worker's scripts. One list more names the sites that have any.
+  static void Save(const Site& site);
+  static void Load(const GURL& url, base::OnceClosure then);
+  void Restore(scoped_refptr<Version> version,
+               mojom::ServiceWorkerUpdateViaCache via_cache) {
+    active_ = std::move(version);
+    via_cache_ = via_cache;
+  }
+
   int64_t id() const { return id_; }
   const Site& site() const { return site_; }
   const GURL& scope() const { return scope_; }
@@ -642,6 +701,63 @@ class Registration final : public base::RefCounted<Registration> {
  private:
   friend class base::RefCounted<Registration>;
   ~Registration() = default;
+
+  void Compare(scoped_refptr<const Version> version,
+               size_t at,
+               base::OnceCallback<void(Problem)> done) {
+    if (at == version->scripts().scripts.size()) {
+      std::move(done).Run({});
+      return;
+    }
+    const GURL url(version->scripts().scripts[at].url);
+    RequestContext context;
+    context.mode = at ? network::mojom::RequestMode::kNoCors
+                      : network::mojom::RequestMode::kSameOrigin;
+    context.credentials = network::mojom::CredentialsMode::kSameOrigin;
+    context.initiator = site_.origin->ToUrlOrigin();
+    context.top_frame_origin = *context.initiator;
+    context.site_for_cookies =
+        net::SiteForCookies::FromOrigin(*context.initiator);
+    context.destination =
+        at ? network::mojom::RequestDestination::kScript
+           : network::mojom::RequestDestination::kServiceWorker;
+    StartHostFetch(
+        url, "GET",
+        at ? "Accept: */*\nCache-Control: max-age=0\n"
+           : "Accept: */*\nCache-Control: max-age=0\nService-Worker: script\n",
+        std::string(),
+        base::BindOnce(
+            [](scoped_refptr<Registration> self,
+               scoped_refptr<const Version> version, size_t at,
+               base::OnceCallback<void(Problem)> done, HostResponse response) {
+              if (!response.ok || response.status < 200 ||
+                  response.status >= 300) {
+                std::move(done).Run(
+                    {ErrorType::kNetwork,
+                     "Failed to update a ServiceWorker: the script could not "
+                     "be fetched."});
+                return;
+              }
+              if (self->newest() != version.get()) {
+                std::move(done).Run({});
+                return;
+              }
+              if (response.body == version->scripts().scripts[at].body) {
+                self->Compare(std::move(version), at + 1, std::move(done));
+                return;
+              }
+              self->Install(
+                  version->script(), version->type(),
+                  base::BindOnce(
+                      [](base::OnceCallback<void(Problem)> done,
+                         Problem problem, scoped_refptr<Registration>) {
+                        std::move(done).Run(std::move(problem));
+                      },
+                      std::move(done)));
+            },
+            base::WrapRefCounted(this), version, at, std::move(done)),
+        std::move(context));
+  }
 
   // Another has its place, or nobody does.
   static void Retire(scoped_refptr<Version>& place) {
@@ -673,6 +789,7 @@ class Registration final : public base::RefCounted<Registration> {
     waiting_ = std::move(installing_);
     installing_ = nullptr;
     Changed(true, true, false);
+    version->scripts().sealed = true;
     version->SetState(State::kInstalled);
     MaybeActivate();
   }
@@ -684,6 +801,7 @@ class Registration final : public base::RefCounted<Registration> {
       mojom::ServiceWorkerUpdateViaCache::kImports;
   scoped_refptr<Version> installing_, waiting_, active_;
   std::vector<RegistrationObject*> objects_;
+  base::TimeTicks updated_;
 };
 
 blink::WebServiceWorkerObjectInfo ToWeb(mojom::ServiceWorkerObjectInfoPtr info) {
@@ -1038,7 +1156,15 @@ void RegistrationObject::Update(mojom::FetchClientSettingsObjectPtr,
     std::move(callback).Run(ErrorType::kState, "There is no script.");
     return;
   }
-  std::move(callback).Run(ErrorType::kNone, std::nullopt);
+  registration_->Update(base::BindOnce(
+      [](UpdateCallback callback, Problem problem) {
+        std::move(callback).Run(problem.type,
+                                problem.type == ErrorType::kNone
+                                    ? std::nullopt
+                                    : std::make_optional(problem.message));
+      },
+      mojo::WrapCallbackWithDefaultInvokeIfNotRun(
+          std::move(callback), ErrorType::kAbort, "The page has gone.")));
 }
 void RegistrationObject::Unregister(UnregisterCallback callback) {
   registration_->Unregister();
@@ -1057,7 +1183,7 @@ Version::Version(Registration* registration,
 
 scoped_refptr<blink::WebServiceWorkerFetchContext>
 Version::CreateWorkerFetchContextOnInitiatorThread() {
-  return CreateServiceWorkerFetchContext(registration_->site());
+  return CreateServiceWorkerFetchContext(registration_->site(), scripts_);
 }
 
 void Version::StartNow() {
@@ -1208,9 +1334,238 @@ void Registration::MaybeActivate() {
             // However that went.
             if (self->active_ == version) {
               version->SetState(State::kActivated);
+              Save(self->site_);
             }
           },
           self, version));
+}
+
+constexpr char kSites[] = "manganese:service-workers";
+constexpr char kList[] = "list";
+
+std::string PartitionOf(const Site& site) {
+  return site.partition.empty() ? "service workers"
+                                : "service workers " + site.partition;
+}
+
+// The origins that have service workers, as far as is known. Only for those is
+// anything else read.
+struct Known {
+  bool loaded = false;
+  std::vector<base::OnceClosure> waiting;
+  std::set<std::string> origins;
+  std::set<std::string> read;  // Of them.
+
+  static Known& Get() {
+    static base::NoDestructor<Known> known;
+    return *known;
+  }
+};
+
+std::optional<base::Value> ReadJson(bool ok, const std::vector<uint8_t>& bytes) {
+  return ok ? base::JSONReader::Read(base::as_string_view(base::span(bytes)),
+                                     base::JSON_PARSE_RFC)
+            : std::nullopt;
+}
+
+void Registration::Save(const Site& site) {
+  // Those within other sites' pages last as long as manganese runs.
+  if (!site.partition.empty() || site.origin->IsOpaque()) {
+    return;
+  }
+  const std::string origin = site.origin->ToString().Utf8();
+  const std::string partition = PartitionOf(site);
+  base::ListValue list;
+  for (const auto& one : All()) {
+    if (!IsOf(*one, site) || !one->active_) {
+      continue;
+    }
+    const Version& version = *one->active_;
+    base::DictValue value;
+    value.Set("scope", one->scope_.spec());
+    value.Set("script", version.script().spec());
+    value.Set("type", static_cast<int>(version.type()));
+    value.Set("cache", static_cast<int>(one->via_cache_));
+    value.Set("fetch", version.handles_fetch());
+    base::ListValue scripts;
+    for (KeptScripts::Script& script : version.scripts().scripts) {
+      if (script.file.empty()) {
+        script.file =
+            "script-" + base::Uuid::GenerateRandomV4().AsLowercaseString();
+        HostFile(origin, partition, "write", script.file, script.body,
+                 base::DoNothing());
+      }
+      base::DictValue kept;
+      kept.Set("url", script.url);
+      kept.Set("status", script.status);
+      kept.Set("mime", script.mime_type);
+      kept.Set("charset", script.charset);
+      kept.Set("file", script.file);
+      base::ListValue headers;
+      for (const auto& [name, text] : script.headers) {
+        headers.Append(base::ListValue().Append(name).Append(text));
+      }
+      kept.Set("headers", std::move(headers));
+      scripts.Append(std::move(kept));
+    }
+    value.Set("scripts", std::move(scripts));
+    list.Append(std::move(value));
+  }
+  const bool any = !list.empty();
+  // After the scripts, as the host does these in turn.
+  HostFile(origin, partition, "write", kList,
+           base::as_byte_span(base::WriteJson(list).value_or("[]")),
+           base::DoNothing());
+  Known& known = Known::Get();
+  known.read.insert(origin);
+  if (any ? known.origins.insert(origin).second : known.origins.erase(origin)) {
+    base::ListValue origins;
+    for (const std::string& one : known.origins) {
+      origins.Append(one);
+    }
+    HostFile(kSites, "", "write", kList,
+             base::as_byte_span(base::WriteJson(origins).value_or("[]")),
+             base::DoNothing());
+  }
+}
+
+// Reads the bodies of `scripts` from number `at` on.
+void ReadScripts(std::string origin,
+                 std::string partition,
+                 scoped_refptr<KeptScripts> scripts,
+                 size_t at,
+                 base::OnceCallback<void(bool)> done) {
+  if (at == scripts->scripts.size()) {
+    std::move(done).Run(at > 0);
+    return;
+  }
+  const std::string file = scripts->scripts[at].file;
+  HostFile(origin, partition, "read", file, {},
+           base::BindOnce(
+               [](std::string origin, std::string partition,
+                  scoped_refptr<KeptScripts> scripts, size_t at,
+                  base::OnceCallback<void(bool)> done, bool ok,
+                  std::vector<uint8_t> bytes) {
+                 if (!ok) {
+                   std::move(done).Run(false);
+                   return;
+                 }
+                 scripts->scripts[at].body = std::move(bytes);
+                 ReadScripts(std::move(origin), std::move(partition), scripts,
+                             at + 1, std::move(done));
+               },
+               origin, partition, scripts, at, std::move(done)));
+}
+
+void Registration::Load(const GURL& url, base::OnceClosure then) {
+  Known& known = Known::Get();
+  if (!known.loaded) {
+    known.waiting.push_back(
+        base::BindOnce(&Registration::Load, url, std::move(then)));
+    if (known.waiting.size() == 1) {
+      HostFile(kSites, "", "read", kList, {},
+               base::BindOnce([](bool ok, std::vector<uint8_t> bytes) {
+                 Known& known = Known::Get();
+                 const std::optional<base::Value> value = ReadJson(ok, bytes);
+                 if (value && value->is_list()) {
+                   for (const base::Value& one : value->GetList()) {
+                     if (one.is_string()) {
+                       known.origins.insert(one.GetString());
+                     }
+                   }
+                 }
+                 known.loaded = true;
+                 std::vector<base::OnceClosure> waiting =
+                     std::move(known.waiting);
+                 for (base::OnceClosure& one : waiting) {
+                   std::move(one).Run();
+                 }
+               }));
+    }
+    return;
+  }
+  Site site;
+  site.origin =
+      blink::SecurityOrigin::CreateFromUrlOrigin(url::Origin::Create(url));
+  const std::string origin = site.origin->ToString().Utf8();
+  site.asking = origin;
+  if (!known.origins.contains(origin) || !known.read.insert(origin).second) {
+    std::move(then).Run();
+    return;
+  }
+  const std::string partition = PartitionOf(site);
+  HostFile(
+      origin, partition, "read", kList, {},
+      base::BindOnce(
+          [](Site site, std::string origin, std::string partition,
+             base::OnceClosure then, bool ok, std::vector<uint8_t> bytes) {
+            const std::optional<base::Value> value = ReadJson(ok, bytes);
+            if (!value || !value->is_list()) {
+              std::move(then).Run();
+              return;
+            }
+            const base::RepeatingClosure arrived = base::BarrierClosure(
+                static_cast<int>(value->GetList().size()), std::move(then));
+            for (const base::Value& one : value->GetList()) {
+              const base::DictValue* dict = one.GetIfDict();
+              const std::string* scope =
+                  dict ? dict->FindString("scope") : nullptr;
+              const std::string* main =
+                  dict ? dict->FindString("script") : nullptr;
+              const base::ListValue* kept =
+                  dict ? dict->FindList("scripts") : nullptr;
+              if (!scope || !main || !kept) {
+                arrived.Run();
+                continue;
+              }
+              auto scripts = base::MakeRefCounted<KeptScripts>();
+              scripts->sealed = true;
+              for (const base::Value& item : *kept) {
+                const base::DictValue& from = item.GetDict();
+                const auto text = [&](const char* name) {
+                  const std::string* found = from.FindString(name);
+                  return found ? *found : std::string();
+                };
+                KeptScripts::Script script;
+                script.url = text("url");
+                script.status = from.FindInt("status").value_or(200);
+                script.mime_type = text("mime");
+                script.charset = text("charset");
+                script.file = text("file");
+                if (const base::ListValue* headers = from.FindList("headers")) {
+                  for (const base::Value& header : *headers) {
+                    const base::ListValue& pair = header.GetList();
+                    if (pair.size() == 2) {
+                      script.headers.emplace_back(pair[0].GetString(),
+                                                  pair[1].GetString());
+                    }
+                  }
+                }
+                scripts->scripts.push_back(std::move(script));
+              }
+              auto registration =
+                  base::MakeRefCounted<Registration>(site, GURL(*scope));
+              auto version = base::MakeRefCounted<Version>(
+                  registration.get(), GURL(*main),
+                  static_cast<mojom::ScriptType>(
+                      dict->FindInt("type").value_or(0)));
+              version->Restore(scripts, dict->FindBool("fetch").value_or(true));
+              registration->Restore(
+                  version, static_cast<mojom::ServiceWorkerUpdateViaCache>(
+                               dict->FindInt("cache").value_or(0)));
+              ReadScripts(origin, partition, scripts, 0,
+                          base::BindOnce(
+                              [](scoped_refptr<Registration> registration,
+                                 base::RepeatingClosure arrived, bool ok) {
+                                if (ok) {
+                                  All().push_back(std::move(registration));
+                                }
+                                arrived.Run();
+                              },
+                              std::move(registration), arrived));
+            }
+          },
+          site, origin, partition, std::move(then)));
 }
 
 // One request that a service worker is asked about. It lives until all is said.
@@ -1290,7 +1645,12 @@ class Asking final : public mojom::ServiceWorkerFetchResponseCallback,
     callback_.set_disconnect_handler(base::DoNothing());
     headed_ = true;
     HostResponse head;
-    head.ok = response.response_type != network::mojom::FetchResponseType::kError;
+    using Type = network::mojom::FetchResponseType;
+    // Also if it could not say: then there is no status.
+    head.ok = response.response_type != Type::kError &&
+              (response.status_code ||
+               response.response_type == Type::kOpaque ||
+               response.response_type == Type::kOpaqueRedirect);
     head.status = response.status_code;
     head.url = response.url_list.empty() ? url_ : response.url_list.back();
     for (const auto& [name, value] : response.headers) {
@@ -1441,7 +1801,19 @@ bool AskServiceWorkerForDocument(blink::WebLocalFrame* web_frame,
   }
   Asking::Start(registration->active(), EventFor(request), request.url,
                 /*document=*/true, std::move(answer));
+  registration->UpdateSoon();
   return true;
+}
+
+void LoadServiceWorkers(const GURL& url, base::OnceClosure then) {
+  if (!ManganeseHasThreads() || !url.SchemeIsHTTPOrHTTPS()) {
+    std::move(then).Run();
+    return;
+  }
+  if (!Runner()) {
+    Runner() = base::SingleThreadTaskRunner::GetCurrentDefault();
+  }
+  Registration::Load(url, std::move(then));
 }
 
 void NoteServiceWorkerClient(blink::WebLocalFrame* frame) {

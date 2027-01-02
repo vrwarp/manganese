@@ -59,6 +59,10 @@ bool AskServiceWorkerForDocument(blink::WebLocalFrame* frame,
                                  const network::ResourceRequest& request,
                                  ServiceWorkerAnswer& answer);
 
+// Runs `then` once it is known what service workers there are for `url`: those
+// that were kept have to be read first. It may run before this returns.
+void LoadServiceWorkers(const GURL& url, base::OnceClosure then);
+
 // `frame` has a new document, whose service worker is settled now; and whoever
 // was there has left.
 void NoteServiceWorkerClient(blink::WebLocalFrame* frame);

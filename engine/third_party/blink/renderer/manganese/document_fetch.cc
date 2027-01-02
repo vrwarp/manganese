@@ -214,9 +214,19 @@ void DocumentFetch::Start(const GURL& url,
       weak_factory_.GetWeakPtr(), url);
   answer.none = base::BindOnce(&DocumentFetch::Send, weak_factory_.GetWeakPtr(),
                                url, headers, body);
-  if (!AskServiceWorkerForDocument(frame_, request, answer)) {
-    Send(url, std::move(headers), std::move(body));
-  }
+  LoadServiceWorkers(
+      url,
+      base::BindOnce(
+          [](base::WeakPtr<DocumentFetch> self, network::ResourceRequest request,
+             ServiceWorkerAnswer answer, std::string headers,
+             std::string body) {
+            if (self && !AskServiceWorkerForDocument(self->frame_, request,
+                                                     answer)) {
+              self->Send(request.url, std::move(headers), std::move(body));
+            }
+          },
+          weak_factory_.GetWeakPtr(), std::move(request), std::move(answer),
+          std::move(headers), std::move(body)));
 }
 
 void DocumentFetch::Send(const GURL& url,

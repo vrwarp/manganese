@@ -5,9 +5,15 @@
 #ifndef THIRD_PARTY_BLINK_RENDERER_MANGANESE_WORKERS_H_
 #define THIRD_PARTY_BLINK_RENDERER_MANGANESE_WORKERS_H_
 
+#include <stdint.h>
+
 #include <memory>
+#include <string>
+#include <utility>
+#include <vector>
 
 #include "base/functional/callback_forward.h"
+#include "base/memory/ref_counted.h"
 #include "base/memory/scoped_refptr.h"
 #include "mojo/public/cpp/bindings/pending_remote.h"
 #include "third_party/blink/public/mojom/browser_interface_broker.mojom-forward.h"
@@ -39,9 +45,37 @@ std::unique_ptr<base::MessagePump> CreateMainMessagePump();
 std::unique_ptr<blink::WebDedicatedWorkerHostFactoryClient>
 CreateWorkerHostFactoryClient(blink::WebDedicatedWorker* worker);
 
+// The scripts of a service worker, which it starts from again, also without a
+// network. Any thread may hold this. It is used on the main one.
+class KeptScripts : public base::RefCountedThreadSafe<KeptScripts> {
+ public:
+  struct Script {
+    std::string url;
+    int status = 200;
+    std::string mime_type;
+    std::string charset;
+    std::vector<std::pair<std::string, std::string>> headers;
+    std::vector<uint8_t> body;
+    std::string file;  // Where the host has it, once it does.
+  };
+
+  KeptScripts();
+  const Script* Find(const std::string& url) const;
+
+  // The first is the worker's own; the others are those that it imports.
+  std::vector<Script> scripts;
+  // It has been installed: there are to be no others.
+  bool sealed = false;
+
+ private:
+  friend class base::RefCountedThreadSafe<KeptScripts>;
+  ~KeptScripts();
+};
+
 // What a service worker of `site` has: its network, and what else it may ask for.
 scoped_refptr<blink::WebServiceWorkerFetchContext>
-CreateServiceWorkerFetchContext(const Site& site);
+CreateServiceWorkerFetchContext(const Site& site,
+                                scoped_refptr<KeptScripts> scripts);
 mojo::PendingRemote<blink::mojom::BrowserInterfaceBroker>
 CreateServiceWorkerBroker(const Site& site);
 
