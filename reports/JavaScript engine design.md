@@ -284,8 +284,12 @@ check goes on until all is equal or the simulator is out of built-in code.
 - **Each run against the simulator:** `manganese_verify_translation = true` in
   `args.gn`. What translated code wrote is undone, the simulator carries out the same
   instructions one at a time, and registers and memory are compared.
-- V8's `mjsunit` in `d8`, on and off, with the same failures. `d8` has yet to be
-  built for this.
+- **V8's `mjsunit` in `d8`**, each test with translation and without
+  (`tools/check_mjsunit.mjs`). Of 8577 tests, 8184 pass both ways and 391 fail both
+  ways. Two were only too slow without, and pass there given 33 s. Of the 391, 122
+  run out of time, and 269 say the same both ways: most ask for flags of debug
+  builds. Left out are the tests of pages' WebAssembly, the sandbox and `d8`'s
+  workers.
 - All of AGENTS.md's checks on and off, also with `#stack=40`, and Speedometer.
 
 ## Where each decision comes from
