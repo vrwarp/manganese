@@ -51,6 +51,7 @@
 #include "third_party/blink/renderer/manganese/page_drag.h"
 #include "third_party/blink/renderer/manganese/site_permissions.h"
 #include "third_party/blink/renderer/manganese/websocket.h"
+#include "third_party/blink/renderer/manganese/sharing.h"
 #include "third_party/blink/renderer/platform/storage/blink_storage_key.h"
 #include "third_party/blink/renderer/platform/weborigin/security_origin.h"
 
@@ -496,6 +497,9 @@ bool BindForContext(blink::ExecutionContext* context,
   }
   if (auto location = receiver.As<mojom::GeolocationService>()) {
     BindLocation(AskingOrigin(context), std::move(location));
+    return true;
+  }
+  if (SharingBinderFor(context).Run(receiver)) {
     return true;
   }
   return BindFileSystem(context, receiver);

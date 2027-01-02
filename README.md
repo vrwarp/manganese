@@ -113,8 +113,8 @@ Chromium.
 
 - No video calls (WebRTC), camera, microphone, passkeys or WebGPU for pages. They
   look absent to a page, which can then do without.
-- Tabs cannot talk to each other (`BroadcastChannel`) or wait for each other
-  (`navigator.locks`): what a page asks of these is never answered.
+- Two windows of manganese are two browsers: `BroadcastChannel` and
+  `navigator.locks` reach the tabs of one.
 - Web workers need shared memory, which the published page has from its second
   visit on. No shared workers or service workers, and no more than 32 at once.
 - Tabs share one thread, so a busy page stalls all of them, and all are in one

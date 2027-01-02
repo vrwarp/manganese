@@ -6,7 +6,7 @@ import { keepFastDuringInput } from './display-rate.js';
 import { openDevice } from './gpu-device.js';
 import { servePage } from './gpu-remote.js';
 import { createHome } from './home.js';
-import { keepUpdated } from './updates.js';
+import { keepUpdated, useNextVersion } from './updates.js';
 import { createFields } from './autofill.js';
 import { createKeyboard } from './keyboard.js';
 import { createSettings } from './settings.js';
@@ -340,8 +340,9 @@ const crashReport = createCrashReport({
   view: $('view'),
   about: () => ({ page: tabs.active.pending ?? tabs.active.url, scale,
                   size: viewSize(), version: $('version').textContent }),
-  reload() {
+  async reload() {
     tabs.save();
+    await useNextVersion();
     location.reload();
   },
 });

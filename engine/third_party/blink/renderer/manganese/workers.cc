@@ -57,6 +57,7 @@
 #include "third_party/blink/renderer/manganese/fetch_loader.h"
 #include "third_party/blink/renderer/manganese/indexed_db.h"
 #include "third_party/blink/renderer/manganese/interface_binder.h"
+#include "third_party/blink/renderer/manganese/sharing.h"
 #include "third_party/blink/renderer/manganese/websocket.h"
 #include "third_party/blink/renderer/platform/blob/blob_data.h"
 #include "third_party/blink/renderer/platform/loader/fetch/back_forward_cache_loader_helper.h"
@@ -728,6 +729,7 @@ scoped_refptr<Access> AccessFor(blink::ExecutionContext* context) {
   binders.push_back(IndexedDbBinderFor(context));
   binders.push_back(WebSocketBinderFor(context));
   binders.push_back(WorkerBinderFor(context));
+  binders.push_back(SharingBinderFor(context));
   return base::MakeRefCounted<Access>(std::move(binders));
 }
 

@@ -874,6 +874,11 @@ const checks = {
             o.onsuccess = () => postMessage(o.result.name)\`)));
         all.push(await next(from(\`let deep = () => deep();
             try { deep() } catch ({ name }) { postMessage(name) }\`)));
+        // What only the main thread could do looks absent.
+        all.push(await next(from(\`navigator.mediaCapabilities.decodingInfo({
+            type: 'file', audio: { contentType: 'audio/mpeg' } }).then(() =>
+            postMessage(['MediaSource', 'RTCDataChannel'].filter((one) => one in self)
+                .concat('gpu' in navigator ? 'gpu' : []).join('+') || 'none'))\`)));
         // More than may run at once: each goes on only when others have ended.
         await Promise.all(Array.from({ length: 40 }, async (_, i) => {
           const one = from('postMessage(0)' + (i % 4 ? '' : '; for (;;);'));
@@ -893,7 +898,7 @@ const checks = {
     if (options['no-threads']) {
       await app.hears('workers NotSupportedError');
     } else {
-      await app.hears('workers 42,data 2 7 w RangeError many', 40000);
+      await app.hears('workers 42,data 2 7 w RangeError none many', 40000);
       await app.hears('workers left');
     }
     return app;
@@ -916,6 +921,11 @@ const checks = {
       onload = async () => console.log('T answers ' + [
         await answer(navigator.mediaDevices.enumerateDevices()),
         await answer(navigator.mediaDevices.getUserMedia({ audio: true })),
+        // Gmail asks this.
+        await answer(navigator.mediaCapabilities.decodingInfo({ type: 'webrtc',
+          audio: { contentType: 'audio/opus' } }).then((one) => one.supported)),
+        await answer(navigator.mediaCapabilities.encodingInfo({ type: 'webrtc',
+          audio: { contentType: 'audio/opus' } }).then((one) => one.supported)),
         await answer(navigator.requestMediaKeySystemAccess('com.widevine.alpha',
             [{ videoCapabilities: [{ contentType: 'video/mp4' }] }]))]);
       // Choosing where sound goes stopped the whole page.
@@ -934,12 +944,37 @@ const checks = {
     // To the end: what should be missing would follow.
     await app.hears('is true,Linux,Linux x86_64.');
     await app.hears('sinks fine,NotFoundError');
-    await app.hears('answers [],NotFoundError,NotSupportedError');
+    await app.hears('answers [],NotFoundError,false,false,NotSupportedError');
     await app.click(50, 30);
     await app.hears('sent same-origin,cors,empty,,true');
     equal(app.asked('/').map((one) => [one['sec-fetch-site'], one['sec-fetch-mode'],
       one['sec-fetch-dest'], /"Manganese"/.test(one['sec-ch-ua'])]),
       [['none', 'navigate', 'document', true]], 'the page');
+    return app;
+  },
+  // A click in its track and a drag of its thumb.
+  async scrollbar(name) {
+    const app = await App.open(name, { '/': `<style>
+      ::-webkit-scrollbar { width: 20px; background: #ddd }
+      ::-webkit-scrollbar-thumb { background: #888 }</style>
+      <body style="margin:0;height:6000px">${READY}<script>
+      let timer;
+      onscroll = () => { clearTimeout(timer); timer = setTimeout(
+          () => console.log('T at ' + Math.round(scrollY)), 500); };</script>` });
+    const { page } = app;
+    const box = await page.locator('#page').boundingBox();
+    const at = async () => Number((await app.hears('at ')).split(' ')[1]);
+    await app.click(box.width - 8, box.height - 60);
+    const clicked = await at();
+    if (!(clicked > 300 && clicked < 5000)) throw new Error(`a click: ${clicked}`);
+    // The thumb is where the page is.
+    const y = box.y + (clicked + 200) / 6000 * box.height;
+    await page.mouse.move(box.x + box.width - 8, y);
+    await page.mouse.down();
+    await page.mouse.move(box.x + box.width - 8, y + 200, { steps: 8 });
+    await page.mouse.up();
+    const dragged = await at();
+    if (!(dragged > clicked + 1000)) throw new Error(`a drag: ${clicked} to ${dragged}`);
     return app;
   },
   // On an iPad a touchpad's scrolling goes on by itself only if we see to it.
@@ -977,6 +1012,101 @@ const checks = {
         await app.page.mouse.up();
       })]);
     if (next - at > 400) throw new Error(`a click did not stop it: ${next - at}`);
+    return app;
+  },
+  // What a site's tabs, frames and workers say to each other, and hold back from
+  // each other. Another site, the same page under another name, gets none of it.
+  async sharing(name) {
+    const common = `<script>
+      const channel = new BroadcastChannel('c');
+      const others = [];
+      const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+      const until = async (test) => {
+        for (let i = 0; i < 100 && !test(); i++) await pause(50);
+      };</script>`;
+    const app = await App.open(name, {
+      '/': `<body style="margin:0">${common}
+        <a href=/second target=_blank ${BUTTON}>second</a>
+        <iframe src=/frame></iframe><iframe id=f></iframe>${READY}<script>
+        f.src = location.href.replace('127.0.0.1', 'localhost') + 'stranger';
+        channel.onmessage = ({ data }) => others.push(data);
+        const work = (body) => new Promise((done) => {
+          const code = '(' + body + ')().then(postMessage, (e) => postMessage(String(e)))';
+          new Worker(URL.createObjectURL(new Blob([code]))).onmessage =
+              ({ data }) => done(data);
+        });
+        const locks = async () => {
+          const said = [];
+          let release;
+          const first = navigator.locks.request('l', () =>
+              new Promise((resolve) => { release = resolve; }));
+          await until(() => release);
+          said.push(await navigator.locks.request('l', { ifAvailable: true },
+              (lock) => lock === null));
+          const second = navigator.locks.request('l', () => said.push('second'));
+          const { held, pending } = await navigator.locks.query();
+          said.push(held.length, pending.length);
+          release();
+          await Promise.all([first, second]);
+          // Two may share.
+          said.push(await navigator.locks.request('l', { mode: 'shared' }, () =>
+              navigator.locks.request('l', { mode: 'shared' }, () => 'shared')));
+          // Given up waiting, and taken away.
+          const held2 = navigator.locks.request('l', () => pause(60000)).catch(
+              ({ name }) => name);
+          said.push(await navigator.locks.request('l',
+              { signal: AbortSignal.timeout(100) }, () => 1).catch(({ name }) => name));
+          await navigator.locks.request('l', { steal: true }, () => 1);
+          said.push(await held2);
+          return said.join();
+        };
+        b = document.querySelector('a');
+        b.addEventListener('click', () => navigator.locks.request('tab', async () => {
+          await until(() => others.includes('second waits'));
+          await pause(200);
+          console.log('T in turn ' + !others.includes('second has it'));
+        }));
+        onload = async () => {
+          console.log('T locks ' + await locks());
+          await until(() => others.includes('frame'));
+          channel.postMessage({ blob: new Blob(['blob']), list: [1, 2] });
+          await until(() => others.includes('frame got blob 2'));
+          console.log('T heard ' + others.join());
+          if (typeof Worker === 'function') try {
+            console.log('T worker ' + await work(\`async () => {
+              const channel = new BroadcastChannel('c');
+              const page = new Promise((done) => { channel.onmessage =
+                  ({ data }) => data === 'page' && done(data); });
+              channel.postMessage('worker');
+              return [await page, await navigator.locks.request('w', () => 'lock')].join();
+            }\`));
+          } catch ({ name }) { console.log('T worker ' + name); }
+        };
+        channel.addEventListener('message', ({ data }) => {
+          if (data === 'worker') channel.postMessage('page');
+        });
+        </script>`,
+      '/frame': `${common}<script>
+        channel.onmessage = async ({ data }) => data.blob && channel.postMessage(
+            'frame got ' + await data.blob.text() + ' ' + data.list.length);
+        channel.postMessage('frame');</script>`,
+      '/stranger': `${common}<script>channel.postMessage('stranger');
+        channel.onmessage = () => console.log('T a stranger heard it');</script>`,
+      '/second': `${common}<script>
+        navigator.locks.request('tab', () => {
+          channel.postMessage('second has it');
+          console.log('T second tab');
+        });
+        channel.postMessage('second waits');</script>`,
+    });
+    await app.hears('locks true,1,1,second,shared,TimeoutError,AbortError');
+    await app.hears('heard frame,frame got blob 2');
+    await app.hears(options['no-threads'] ? 'worker NotSupportedError'
+                                          : 'worker page,lock');
+    await app.click(50, 30);
+    await app.hears('in turn true');
+    await app.hears('second tab');
+    equal(app.said.filter((one) => /stranger/.test(one)), [], 'strangers');
     return app;
   },
   // The compositor draws the next picture without having heard from the page.

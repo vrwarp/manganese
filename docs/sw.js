@@ -97,12 +97,13 @@ function update() {
   return updating;
 }
 
-// At launch, unless another window still runs what there was.
-async function useNext() {
+// At launch, unless another window still runs what there was. `leaving` are those
+// that are about to go.
+async function useNext(leaving = 0) {
   const next = await readList('next');
   if (!next) return;
   const windows = await self.clients.matchAll({ type: 'window' });
-  if (windows.some(({ url }) => isApp(url))) return;
+  if (windows.filter(({ url }) => isApp(url)).length > leaving) return;
   await writeList('current', next);
   await (await caches.open(LISTS)).delete(`${ROOT}next`);
   await dropUnused(next);
@@ -144,6 +145,11 @@ const commands = {
   async check() {
     const ready = await update();
     return { ready, version: (await readList('current'))?.version };
+  },
+  // The window that asks is about to start again.
+  async next() {
+    await useNext(1);
+    return {};
   },
   // Gets everything again, whatever is here, and uses it at once. What there
   // is stays unless that works.

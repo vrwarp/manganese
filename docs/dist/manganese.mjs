@@ -2380,35 +2380,11 @@ function __ZN6webrtc14RTCStatsReport6CreateENS_9TimestampE(...args) {
 
 __ZN6webrtc14RTCStatsReport6CreateENS_9TimestampE.stub = true;
 
-function __ZN6webrtc14SdpAudioFormatC1ENSt3__217basic_string_viewIcNS1_11char_traitsIcEEEEim(...args) {
-  abort("missing function: _ZN6webrtc14SdpAudioFormatC1ENSt3__217basic_string_viewIcNS1_11char_traitsIcEEEEim");
-}
-
-__ZN6webrtc14SdpAudioFormatC1ENSt3__217basic_string_viewIcNS1_11char_traitsIcEEEEim.stub = true;
-
-function __ZN6webrtc14SdpAudioFormatC1EOS0_(...args) {
-  abort("missing function: _ZN6webrtc14SdpAudioFormatC1EOS0_");
-}
-
-__ZN6webrtc14SdpAudioFormatC1EOS0_.stub = true;
-
-function __ZN6webrtc14SdpAudioFormatD1Ev(...args) {
-  abort("missing function: _ZN6webrtc14SdpAudioFormatD1Ev");
-}
-
-__ZN6webrtc14SdpAudioFormatD1Ev.stub = true;
-
 function __ZN6webrtc14SdpVideoFormatC1ENSt3__217basic_string_viewIcNS1_11char_traitsIcEEEE(...args) {
   abort("missing function: _ZN6webrtc14SdpVideoFormatC1ENSt3__217basic_string_viewIcNS1_11char_traitsIcEEEE");
 }
 
 __ZN6webrtc14SdpVideoFormatC1ENSt3__217basic_string_viewIcNS1_11char_traitsIcEEEE.stub = true;
-
-function __ZN6webrtc14SdpVideoFormatC1ENSt3__217basic_string_viewIcNS1_11char_traitsIcEEEEONS_17CodecParameterMapE(...args) {
-  abort("missing function: _ZN6webrtc14SdpVideoFormatC1ENSt3__217basic_string_viewIcNS1_11char_traitsIcEEEEONS_17CodecParameterMapE");
-}
-
-__ZN6webrtc14SdpVideoFormatC1ENSt3__217basic_string_viewIcNS1_11char_traitsIcEEEEONS_17CodecParameterMapE.stub = true;
 
 function __ZN6webrtc14SdpVideoFormatC1ENSt3__217basic_string_viewIcNS1_11char_traitsIcEEEESt16initializer_listINS1_4pairIS5_S5_EEE(...args) {
   abort("missing function: _ZN6webrtc14SdpVideoFormatC1ENSt3__217basic_string_viewIcNS1_11char_traitsIcEEEESt16initializer_listINS1_4pairIS5_S5_EEE");
@@ -6944,7 +6920,7 @@ var UTF8ToString_cache = {};
    */ var UTF8ToString = (ptr, maxBytesToRead, ignoreNul) => {
   // Only cache full string reads (when maxBytesToRead is omitted).
   // We use `== null` here since its shorter than `=== undefined`
-  var useCache = maxBytesToRead == null && ptr >= 1024 && ptr < 21590096;
+  var useCache = maxBytesToRead == null && ptr >= 1024 && ptr < 21592e3;
   if (useCache) {
     var rtn = UTF8ToString_cache[ptr];
     if (rtn != null) {
@@ -12282,7 +12258,9 @@ function manganese_js_source_append(id, buffer, seq, data, length) {
 }
 
 function manganese_js_is_type_supported(type) {
-  return Module["host"]["isTypeSupported"](UTF8ToString(type));
+  const source = self["MediaSource"] ?? self["ManagedMediaSource"];
+  const host = Module["host"];
+  return (host ? host["isTypeSupported"](UTF8ToString(type)) : source?.["isTypeSupported"](UTF8ToString(type))) ? 1 : 0;
 }
 
 function manganese_js_audio_start(id, sample_rate, channels, frames) {
@@ -12330,7 +12308,12 @@ function manganese_js_media_taken(id) {
 }
 
 function manganese_js_can_play(type, codecs) {
-  return Module["host"]["canPlayType"](UTF8ToString(type), UTF8ToString(codecs));
+  const host = Module["host"];
+  if (host) {
+    return host["canPlayType"](UTF8ToString(type), UTF8ToString(codecs));
+  }
+  const source = self["MediaSource"] ?? self["ManagedMediaSource"];
+  return source?.["isTypeSupported"](`${UTF8ToString(type)}; codecs="${UTF8ToString(codecs)}"`) ? 2 : 0;
 }
 
 function manganese_js_media_send(player, video, width, height) {
@@ -13401,11 +13384,7 @@ function assignWasmImports() {
     /** @export */ _ZN6webrtc14RTCStatsReport13ConstIteratorD1Ev: __ZN6webrtc14RTCStatsReport13ConstIteratorD1Ev,
     /** @export */ _ZN6webrtc14RTCStatsReport13ConstIteratorppEv: __ZN6webrtc14RTCStatsReport13ConstIteratorppEv,
     /** @export */ _ZN6webrtc14RTCStatsReport6CreateENS_9TimestampE: __ZN6webrtc14RTCStatsReport6CreateENS_9TimestampE,
-    /** @export */ _ZN6webrtc14SdpAudioFormatC1ENSt3__217basic_string_viewIcNS1_11char_traitsIcEEEEim: __ZN6webrtc14SdpAudioFormatC1ENSt3__217basic_string_viewIcNS1_11char_traitsIcEEEEim,
-    /** @export */ _ZN6webrtc14SdpAudioFormatC1EOS0_: __ZN6webrtc14SdpAudioFormatC1EOS0_,
-    /** @export */ _ZN6webrtc14SdpAudioFormatD1Ev: __ZN6webrtc14SdpAudioFormatD1Ev,
     /** @export */ _ZN6webrtc14SdpVideoFormatC1ENSt3__217basic_string_viewIcNS1_11char_traitsIcEEEE: __ZN6webrtc14SdpVideoFormatC1ENSt3__217basic_string_viewIcNS1_11char_traitsIcEEEE,
-    /** @export */ _ZN6webrtc14SdpVideoFormatC1ENSt3__217basic_string_viewIcNS1_11char_traitsIcEEEEONS_17CodecParameterMapE: __ZN6webrtc14SdpVideoFormatC1ENSt3__217basic_string_viewIcNS1_11char_traitsIcEEEEONS_17CodecParameterMapE,
     /** @export */ _ZN6webrtc14SdpVideoFormatC1ENSt3__217basic_string_viewIcNS1_11char_traitsIcEEEESt16initializer_listINS1_4pairIS5_S5_EEE: __ZN6webrtc14SdpVideoFormatC1ENSt3__217basic_string_viewIcNS1_11char_traitsIcEEEESt16initializer_listINS1_4pairIS5_S5_EEE,
     /** @export */ _ZN6webrtc14SdpVideoFormatC1EOS0_: __ZN6webrtc14SdpVideoFormatC1EOS0_,
     /** @export */ _ZN6webrtc14SdpVideoFormatC1ERKS0_: __ZN6webrtc14SdpVideoFormatC1ERKS0_,

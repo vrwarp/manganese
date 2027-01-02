@@ -118,8 +118,14 @@ EM_JS(int,
       manganese_js_can_play,
       (const char* type, const char* codecs),
       {
-        return Module["host"]["canPlayType"](UTF8ToString(type),
-                                             UTF8ToString(codecs));
+        const host = Module["host"];
+        if (host) {
+          return host["canPlayType"](UTF8ToString(type), UTF8ToString(codecs));
+        }
+        // A web worker's thread, whose browser can answer part of it there.
+        const source = self["MediaSource"] ?? self["ManagedMediaSource"];
+        return source?.["isTypeSupported"](
+            `${UTF8ToString(type)}; codecs="${UTF8ToString(codecs)}"`) ? 2 : 0;
       });
 
 // For HTMLMediaElement::canPlayType() and MediaCapabilities, which are in
