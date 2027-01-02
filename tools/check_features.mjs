@@ -787,8 +787,21 @@ const checks = {
         // What only the main thread could do looks absent.
         all.push(await next(from(\`navigator.mediaCapabilities.decodingInfo({
             type: 'file', audio: { contentType: 'audio/mpeg' } }).then(() =>
-            postMessage(['MediaSource', 'RTCDataChannel'].filter((one) => one in self)
+            postMessage(['MediaSource', 'RTCDataChannel', 'caches'].filter((one) => one in self)
                 .concat('gpu' in navigator ? 'gpu' : []).join('+') || 'none'))\`)));
+        // Direct access to a file, for one at a time; and frames, as a page has.
+        all.push(await next(from(\`(async () => {
+            const folder = await navigator.storage.getDirectory();
+            const file = await folder.getFileHandle('direct', { create: true });
+            const one = await file.createSyncAccessHandle();
+            one.write(new Uint8Array([1, 2, 3]), { at: 1 });
+            const other = await file.createSyncAccessHandle().catch(({ name }) => name);
+            one.close();
+            (await file.createSyncAccessHandle()).close();
+            const bytes = await (await file.getFile()).arrayBuffer();
+            await new Promise(requestAnimationFrame);
+            return [other, new Uint8Array(bytes).join('')].join();
+        })().then(postMessage, (error) => postMessage(String(error)))\`)));
         // More than may run at once: each goes on only when others have ended.
         await Promise.all(Array.from({ length: 40 }, async (_, i) => {
           const one = from('postMessage(0)' + (i % 4 ? '' : '; for (;;);'));
@@ -808,7 +821,8 @@ const checks = {
     if (options['no-threads']) {
       await app.hears('workers NotSupportedError');
     } else {
-      await app.hears('workers 42,data 2 7 w RangeError none many', 40000);
+      await app.hears('workers 42,data 2 7 w RangeError none ' +
+          'NoModificationAllowedError,0123 many', 40000);
       await app.hears('workers left');
     }
     return app;
@@ -817,7 +831,9 @@ const checks = {
   async identity(name) {
     const app = await App.open(name, { '/': `${READY}<button id=b ${BUTTON}>go</button>
       <script>
-      const { brands, platform } = navigator.userAgentData;
+          const { brands, platform } = navigator.userAgentData;
+      console.log('T zone ' + [Intl.DateTimeFormat().resolvedOptions().timeZone,
+          new Date(2027, 6, 1).getTimezoneOffset()]);
       console.log('T is ' + [brands.map((one) => one.brand).includes('Manganese') &&
           navigator.userAgent.includes(' Manganese/'),
           platform, navigator.platform,
@@ -850,7 +866,8 @@ const checks = {
             /"Manganese"/.test(headers['sec-ch-ua'])).join();
       };
       b.onclick = async () => console.log('T sent ' + await seen('/headers'));
-      </script>` });
+      </script>` }, { context: { timezoneId: 'America/Los_Angeles' } });
+    await app.hears('zone America/Los_Angeles,420');
     // To the end: what should be missing would follow.
     await app.hears('is true,Linux,Linux x86_64.');
     await app.hears('sinks fine,NotFoundError');
