@@ -50,6 +50,8 @@
 #include "third_party/blink/public/platform/web_audio_device.h"
 #include "third_party/blink/renderer/manganese/browser_interfaces.h"
 #include "third_party/blink/renderer/manganese/engine_crypto.h"
+#include "third_party/blink/renderer/manganese/workers.h"
+#include "third_party/blink/public/platform/web_dedicated_worker_host_factory_client.h"
 #include "third_party/skia/include/core/SkGraphics.h"
 #include "ui/base/l10n/l10n_util.h"
 #include "ui/base/l10n/l10n_util.h"
@@ -247,6 +249,12 @@ class EnginePlatform final : public blink::Platform {
     return io_task_runner_;
   }
   blink::WebCrypto* Crypto() override { return &crypto_; }
+  std::unique_ptr<blink::WebDedicatedWorkerHostFactoryClient>
+  CreateDedicatedWorkerHostFactoryClient(
+      blink::WebDedicatedWorker* worker,
+      const blink::BrowserInterfaceBrokerProxy&) override {
+    return CreateWorkerHostFactoryClient(worker);
+  }
   blink::WebString UserAgent() override {
     return blink::WebString::FromUtf8(OwnUserAgent());
   }
@@ -311,7 +319,7 @@ blink::scheduler::WebThreadScheduler* InitializeRuntime() {
   static base::NoDestructor<
       std::unique_ptr<blink::scheduler::WebThreadScheduler>>
       scheduler(blink::scheduler::WebThreadScheduler::CreateMainThreadScheduler(
-          base::MessagePump::Create(base::MessagePumpType::DEFAULT)));
+          CreateMainMessagePump()));
   base::ThreadPool::SetSingleThreadRunner(
       base::SingleThreadTaskRunner::GetCurrentDefault());
 

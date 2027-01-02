@@ -5641,30 +5641,35 @@ index cfc4a25..8272fa2 100644
                                    ("mark_fully_loaded"));
    DEFINE_THREAD_SAFE_STATIC_LOCAL(const AtomicString, mark_fully_visible,
 diff --git a/third_party/blink/renderer/core/workers/dedicated_worker.cc b/third_party/blink/renderer/core/workers/dedicated_worker.cc
-index 15b3286..b897a44 100644
+index 15b3286..04fad47 100644
 --- a/third_party/blink/renderer/core/workers/dedicated_worker.cc
 +++ b/third_party/blink/renderer/core/workers/dedicated_worker.cc
-@@ -80,6 +80,12 @@ DedicatedWorker* DedicatedWorker::Create(
+@@ -65,6 +65,11 @@
+ #include "third_party/blink/renderer/platform/weborigin/security_policy.h"
+ #include "third_party/blink/renderer/platform/wtf/casting.h"
+ 
++#if defined(__EMSCRIPTEN__)
++// In renderer/manganese/workers.cc.
++bool ManganeseHasThreads();
++#endif
++
+ namespace blink {
+ 
+ DedicatedWorker* DedicatedWorker::Create(
+@@ -80,6 +85,13 @@ DedicatedWorker* DedicatedWorker::Create(
      return nullptr;
    }
  
 +#if defined(__EMSCRIPTEN__)
-+  // There is no second thread to run it on.
-+  exception_state.ThrowDOMException(DOMExceptionCode::kNotSupportedError,
-+                                    "Workers are not supported.");
-+  return nullptr;
-+#else
++  if (!ManganeseHasThreads()) {
++    exception_state.ThrowDOMException(DOMExceptionCode::kNotSupportedError,
++                                      "There are no threads here.");
++    return nullptr;
++  }
++#endif
    String compliant_url = TrustedTypesCheckForScriptURL(
        url, context, trusted_types_names::kWorker,
        trusted_types_names::kConstructor, exception_state);
-@@ -103,6 +109,7 @@ DedicatedWorker* DedicatedWorker::Create(
-   worker->UpdateStateIfNeeded();
-   worker->Start();
-   return worker;
-+#endif
- }
- 
- DedicatedWorker::DedicatedWorker(ExecutionContext* context,
 diff --git a/third_party/blink/renderer/modules/accessibility/BUILD.gn b/third_party/blink/renderer/modules/accessibility/BUILD.gn
 index 12a864b..9ae848b 100644
 --- a/third_party/blink/renderer/modules/accessibility/BUILD.gn

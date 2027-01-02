@@ -250,6 +250,9 @@ const host = {
   chooseFiles(id, accept, multiple) {
     postMessage({ type: 'chooseFiles', id, accept, multiple });
   },
+  hasThreads: () => threads,
+  // Another of the engine's threads has given this one something to do.
+  wake() { schedule(0); },
 };
 
 Object.assign(host, webSocketHost({

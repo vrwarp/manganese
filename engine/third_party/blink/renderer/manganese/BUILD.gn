@@ -152,6 +152,8 @@ executable("engine") {
     "touch_input.h",
     "websocket.cc",
     "websocket.h",
+    "workers.cc",
+    "workers.h",
   ]
   sources += get_target_outputs(":embedded_paks")
 
@@ -211,6 +213,8 @@ executable("engine") {
     "-sINCOMING_MODULE_JS_API=instantiateWasm,noExitRuntime,print,printErr,wasmMemory",
     "-sENVIRONMENT=web,worker,node",
     "-sSTACK_SIZE=8388608",
+    # For each thread. Blink asks for no size of its own.
+    "-sDEFAULT_PTHREAD_STACK_SIZE=4194304",
     "-sINITIAL_MEMORY=268435456",
     "-sMAXIMUM_MEMORY=2GB",
     "-sEXPORTED_FUNCTIONS=_malloc,_free",

@@ -55,6 +55,8 @@
 #include "third_party/blink/renderer/manganese/popups.h"
 #include "third_party/blink/renderer/manganese/session_history.h"
 #include "third_party/blink/renderer/manganese/tab.h"
+#include "third_party/blink/renderer/manganese/workers.h"
+#include "third_party/blink/public/platform/web_worker_fetch_context.h"
 #include "v8/include/v8-context.h"
 #include "v8/include/v8-object.h"
 #include "v8/include/v8-primitive.h"
@@ -331,6 +333,10 @@ class FrameClientImpl final : public FrameClient {
       scoped_refptr<base::TaskRunner>) override {
     return CreateHostMediaPlayer(
         static_cast<blink::WebLocalFrame*>(frame_), client);
+  }
+  scoped_refptr<blink::WebWorkerFetchContext> CreateWorkerFetchContext(
+      blink::WebDedicatedWorkerHostFactoryClient*) override {
+    return manganese::CreateWorkerFetchContext(frame_);
   }
   std::unique_ptr<blink::URLLoader> CreateURLLoaderForTesting() override {
     return std::make_unique<FetchLoader>();
