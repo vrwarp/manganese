@@ -258,11 +258,15 @@ const checks = {
     await app.until('highlight', async () =>
         !before.equals(await app.page.screenshot({ clip: marked })));
     await app.button('Close developer tools').click();
-    // Scrolling does not wait for the page, which is longer now, to be laid out.
-    await app.rest(1500);
+    // The page is longer now. Scrolling does not wait for it to be laid out, and so
+    // may end where it used to: as a person would, this goes on until nothing moves.
     await app.page.mouse.move(300, 400);
-    await app.page.mouse.wheel(0, 9000);
-    await app.rest(800);
+    for (let last, now; !last || !now.equals(last);) {
+      last = now;
+      await app.page.mouse.wheel(0, 9000);
+      await app.rest(800);
+      now = await app.page.locator('#page').screenshot();
+    }
     await inspects(20, height - 30, 'inner');
     for (const dock of ['Dock to left', 'Float over the page']) {
       await app.button(dock).click();
@@ -1669,6 +1673,36 @@ const checks = {
       }, 6000);</script>` });
     const [, steps, slow] = (await app.hears('timers ', 30000)).split(' ').map(Number);
     if (steps < 120 || slow < 70) throw new Error(`${steps} a second, ${slow} of 100`);
+    return app;
+  },
+  // A page whose timers take longer than they wait is never done. It still has to
+  // react, load and draw, and what it throws away has to be collected.
+  async busy(name) {
+    const app = await App.open(name, {
+      '/data': ['text/plain', 'data'],
+      '/': `<body style="margin:0"><button id=b ${BUTTON}>0</button><div id=d></div>
+        ${READY}<script>
+        d.innerHTML = Array.from({ length: 600 }, (_, i) =>
+            '<p>Some words ' + i + ' that <b>may wrap</b> and <i>more</i> here</p>').join('');
+        let times = 0;
+        onload = () => setInterval(() => {
+          for (let i = 0; i < 3; ++i) {
+            d.style.width = 500 + times++ % 40 * 7 + 'px';
+            d.offsetHeight;
+          }
+          b.style.background = times % 2 ? 'red' : 'blue';
+        });
+        b.onclick = async () => console.log('T clicked ' +
+            await (await fetch('/data')).text() + ' ' + times);</script>` });
+    await app.rest(9000);
+    let last = 0;
+    for (let i = 0; i < 2; ++i) {
+      await app.click(50, 20);
+      const [, , times] = (await app.hears('clicked data', 10000)).split(' ');
+      if (!(times - last > 30)) throw new Error(`laid out ${last}, then ${times} times`);
+      last = Number(times);
+      await app.rest(2000);
+    }
     return app;
   },
   // What V8 made of a script is kept with it, and only with it.

@@ -188,7 +188,12 @@ class MainMessagePump final : public base::MessagePump {
   // base::MessagePump:
   void Run(Delegate* delegate) override {
     base::AutoReset<bool> keep_running(&keep_running_, true);
+    const bool nested = running_;
     base::AutoReset<bool> running(&running_, true);
+    // A page whose timers take longer than they wait always has one that is due.
+    // The host has to get its turn nevertheless, to draw, to pass on what the user
+    // does and what the network brings, and to collect garbage.
+    const base::TimeTicks enough = base::TimeTicks::Now() + kTurn;
     for (;;) {
       asked_ = false;
       const Delegate::NextWorkInfo next = delegate->DoWork();
@@ -198,6 +203,10 @@ class MainMessagePump final : public base::MessagePump {
         return;
       }
       if (next.is_immediate()) {
+        if (!nested && base::TimeTicks::Now() >= enough) {
+          asked_ = true;
+          return;
+        }
         continue;
       }
       delegate->DoIdleWork();
@@ -235,6 +244,8 @@ class MainMessagePump final : public base::MessagePump {
   }
 
  private:
+  static constexpr base::TimeDelta kTurn = base::Milliseconds(8);
+
   bool keep_running_ = true;
   bool running_ = false;
   bool asked_ = false;  // For work that came when it was not running.
