@@ -121,3 +121,19 @@ GPU: they compare builds, and say little about an iPad.
   `copyExternalImageToTexture()`. Set aside: by WebKit's bug 258637 Safari goes
   through memory there itself, and a direct way is being worked on (bug 294602).
   To look at again when that is out.
+- 11:41 WebGL passes its check in all five modes, and so do canvases that workers draw
+  on. The check found a fault of ours first: what was drawn only once went blank
+  when something beside it was painted.
+- 11:43 **Idea 5, start from a saved memory: does not hold.** Of 1.6 s from opening to
+  ready, 1.2 s go to fetching and compiling the engine and 0.15 s to the work that a
+  saved memory would skip. Dropped. **Found instead:** fonts are fetched one after
+  another, 170 to 220 ms here. All at once beside the engine: 21 ms. For the next
+  release.
+- 11:45 **Before the wild idea (8), what would putting tabs away give back? Less than
+  it should.** BBC, YouTube, Wikipedia, Cloudflare and an empty page in five tabs:
+  516 MB in use. After closing all but the empty one: 402 MB; after three more
+  collections 383 MB. The profiler: 136 MB are script heaps, of which the page's own
+  are 58, so that workers seem to run on; 101 MB are texts and files. Service workers
+  stop only after 30 idle seconds, and the test ended before. Being measured again.
+- 11:48 Release with WebGL and Brotli: the optimizer has been running since 11:41, the
+  checks follow.
