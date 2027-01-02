@@ -119,7 +119,7 @@ Chromium.
   `navigator.locks` reach the tabs of one.
 - Web workers need shared memory, which the published page has from its second
   visit on. Shared workers are
-  for all tabs of a site. No more than 32 workers run at once. Service workers answer for pages, but not for those
+  for all tabs of a site. No more than 100 workers run at once. Service workers answer for pages, but not for those
   within another site's page nor for web workers, and get no push messages.
 - Tabs share one thread, so a busy page stalls all of them, and all are in one
   process. Pop-ups, which are windows that a page gives a size, lie over the page
@@ -197,7 +197,8 @@ Chromium.
 - YouTube's pages load and search, but whether its videos play depends on
   YouTube accepting where you connect from: from the build machine it refused
   them.
-- Files are kept as HTTP says, up to 300 MB, for each site apart.
+- Files are kept as HTTP says, up to 300 MB, for each site apart, and with
+  scripts what V8 compiled of them.
 - WebSockets, server-sent events and streamed `fetch` bodies work, over
   HTTP/1.1. WebSockets have no `permessage-deflate`. A Wisp
   client cannot slow a sender, so what a page is slow to read waits in the
