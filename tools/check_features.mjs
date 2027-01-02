@@ -10,7 +10,7 @@
 //
 //   --page-gpu      draw from the page, as in Safari
 //   --compositor    draw through Chromium's compositor
-//   --translated    with V8's built-in functions as WebAssembly
+//   --no-translated  with V8's built-in functions in its simulator
 //   --compositor-thread  the same, on a thread of its own
 //   --no-threads    without shared memory, as where browsers give none
 //   --shots DIR     screenshots of the end of each check
@@ -31,7 +31,7 @@ const { values: options, positionals } = parseArgs({
   options: {
     'page-gpu': { type: 'boolean', default: false },
     compositor: { type: 'boolean', default: false },
-    translated: { type: 'boolean', default: false },
+    'no-translated': { type: 'boolean', default: false },
     'no-threads': { type: 'boolean', default: false },
     'compositor-thread': { type: 'boolean', default: false },
     shots: { type: 'string' },
@@ -100,7 +100,7 @@ class App {
     await page.goto(`http://127.0.0.1:${port}/#scale=${scale}${hash}` +
         (options['page-gpu'] ? '&gpu=page' : '') +
         (options.compositor ? '&compositor=1' : '') +
-        (options.translated ? '&translated=1' : '') +
+        (options['no-translated'] ? '&translated=0' : '') +
         (options['compositor-thread'] ? '&compositor=1&compositor-thread=1' : '') +
         (options['no-threads'] ? '&threads=0' : '') +
         `&url=${encodeURIComponent(app.url('/'))}`);
@@ -386,6 +386,60 @@ const checks = {
       throw new Error(`${shots.size} different frames while the page was busy`);
     }
     await app.hears('done', 20000);
+    return app;
+  },
+
+  // The memory report says what there is, and sees a picture come and go.
+  async memory(name) {
+    const app = await App.open(name, {
+      '/': `<body>Hello<script>
+        const canvas = new OffscreenCanvas(3000, 2000);
+        const context = canvas.getContext('2d');
+        for (let i = 0; i < 300; ++i) {
+          context.fillStyle = 'hsl(' + i * 7 + ' 90% 50%)';
+          context.fillRect(i * 10, i * 6 % 2000, 500, 300);
+        }
+        onkeydown = async () => {
+          const image = new Image();
+          image.src = URL.createObjectURL(await canvas.convertToBlob());
+          await image.decode();
+          document.body.replaceChildren(image);
+          requestAnimationFrame(() => setTimeout(() => console.log('T shown'), 500));
+        };</script>${READY}`,
+    });
+    const { page } = app;
+    const report = async () => {
+      await page.locator('#settings-button').click();
+      await page.locator('#tab-developer').click();
+      await page.locator('#memory-show').click();
+      const area = page.locator('textarea[aria-label="Memory report"]');
+      await area.waitFor();
+      const text = await area.inputValue();
+      await page.locator('dialog[open] button:has-text("Close")').click();
+      return (name) => {
+        const found = new RegExp(`^ *${name} +([\\d.]+)`, 'm').exec(text);
+        if (!found) throw new Error(`no ${name} in the report:\n${text}`);
+        return Number(found[1]);
+      };
+    };
+    const before = await report();
+    if (before('Engine, in all') < 200 || before('in use') < 20 ||
+        before('scripts') <= 0 || before('pages') <= 0) {
+      throw new Error('the engine has too little');
+    }
+    if (before('Graphics') < 1 || before('textures') < 1) {
+      throw new Error('the GPU has nothing');
+    }
+    await app.click(300, 400);
+    await page.keyboard.press('a');
+    await app.hears('shown');
+    const after = await report();
+    // 24 MB, as pixels.
+    if (after('Graphics') - before('Graphics') < 20 &&
+        after('uploaded pictures') - before('uploaded pictures') < 20) {
+      throw new Error(`a picture of 24 MB, and the GPU went from ${
+          before('Graphics')} to ${after('Graphics')}`);
+    }
     return app;
   },
 
@@ -800,9 +854,9 @@ const checks = {
     await app.page.click('#settings-save');
     equal(await app.hears('sums', 40000), wanted, 'the same once switched');
     await app.page.click('#settings-button');
-    // The address has the last word, as in runs of this with --translated.
+    // The address has the last word, as in runs of this with --no-translated.
     equal(await app.page.locator('#translated').isChecked(),
-          options.translated ? true : !before, 'the setting');
+          options['no-translated'] ? false : !before, 'the setting');
     return app;
   },
   // Scripts of a page and of four workers at once, each on a thread of its own.
@@ -1276,10 +1330,15 @@ const checks = {
     await app.page.click('#timing-start');
     await app.hears('laid out');
     await app.page.click('text=Stop and show');
-    const report = app.page.locator('dialog.timing textarea');
+    const report = app.page.locator('textarea[aria-label="Timing report"]');
     await report.waitFor();
     const count = Number(/^collect.*?(\d+)$/m.exec(await report.inputValue())[1]);
     if (count > 40) throw new Error(`${count} collections for 100 layouts`);
+    // The compositor's thread has its own part, with the frames.
+    if (options['compositor-thread'] &&
+        !/compositor's thread\nFrames: \d+/.test(await report.inputValue())) {
+      throw new Error('nothing of the compositor in the report');
+    }
     return app;
   },
   // A first visit to the published site: nothing starts until this is answered.

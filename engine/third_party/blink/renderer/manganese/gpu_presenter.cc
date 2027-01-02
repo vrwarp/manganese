@@ -84,6 +84,7 @@ class UploadedImages final : public graphite::ImageProvider {
       by_key_.erase(images_.back().first);
       images_.pop_back();
     }
+    GetGpuMemory().uploaded = bytes_;
     return texture;
   }
 
@@ -147,6 +148,11 @@ std::unique_ptr<VideoTexture> VideoTexture::Create(int width, int height) {
   }
   return std::make_unique<GraphiteVideoTexture>(std::move(texture),
                                                 std::move(image));
+}
+
+GpuMemory& GetGpuMemory() {
+  static GpuMemory memory;
+  return memory;
 }
 
 bool InitializeGpu() {
@@ -214,6 +220,8 @@ bool EndGpuFrame() {
   }
   g_gpu->surface = nullptr;
   g_gpu->texture = nullptr;
+  GetGpuMemory().skia = g_gpu->context->currentBudgetedBytes() +
+                        g_gpu->recorder->currentBudgetedBytes();
   manganese_js_frame_drawn();
   return drawn;
 }

@@ -1,7 +1,8 @@
 # Design: V8's ARM code as WebAssembly
 
 Status, 2027-01-01: the user has approved the direction, and the iPad's numbers
-allow it. Stage 1 runs, off by default: 1.67 became 2.7 on the iPad. See "What
+allow it. Stage 1 is released and on by default, with a setting
+to turn it off: 1.67 became 2.7 on the iPad. See "What
 stage 1 gives so far". Stage 2 is next. It answers "JavaScript engine brief.md".
 
 ## In short
@@ -139,7 +140,7 @@ recursion stays a `RangeError`.
 does not know ends the translation there with its address.
 
 **Switching it off** empties the map from addresses to translations. It is a
-setting, off until the checks pass with it on.
+setting, "Faster scripts".
 
 ### Stage 1: built-in functions
 

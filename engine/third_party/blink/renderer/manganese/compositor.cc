@@ -62,7 +62,10 @@ class ManganeseSharedImageInterface final : public SharedImageInterface {
   }
   void SetSurface(const gpu::Mailbox& mailbox, sk_sp<SkSurface> surface) {
     base::AutoLock hold(lock_);
-    surfaces_[mailbox] = std::move(surface);
+    manganese::GetGpuMemory().tiles += BytesOf(surface.get());
+    sk_sp<SkSurface>& held = surfaces_[mailbox];
+    manganese::GetGpuMemory().tiles -= BytesOf(held.get());
+    held = std::move(surface);
   }
 
   // gpu::SharedImageInterface:
@@ -118,7 +121,11 @@ class ManganeseSharedImageInterface final : public SharedImageInterface {
   void DestroySharedImage(const gpu::SyncToken&,
                           const gpu::Mailbox& mailbox) override {
     base::AutoLock hold(lock_);
-    surfaces_.erase(mailbox);
+    const auto found = surfaces_.find(mailbox);
+    if (found != surfaces_.end()) {
+      manganese::GetGpuMemory().tiles -= BytesOf(found->second.get());
+      surfaces_.erase(found);
+    }
   }
   void DestroySharedImage(
       const gpu::SyncToken& token,
@@ -145,7 +152,15 @@ class ManganeseSharedImageInterface final : public SharedImageInterface {
   }
 
  private:
-  ~ManganeseSharedImageInterface() override = default;
+  ~ManganeseSharedImageInterface() override {
+    for (const auto& [_, surface] : surfaces_) {
+      manganese::GetGpuMemory().tiles -= BytesOf(surface.get());
+    }
+  }
+
+  static size_t BytesOf(const SkSurface* surface) {
+    return surface ? size_t{4} * surface->width() * surface->height() : 0;
+  }
 
   scoped_refptr<gpu::ClientSharedImage> Create(
       const gpu::SharedImageInfo& info) {
@@ -214,7 +229,9 @@ class Tiles final : public cc::RasterBufferProvider {
                   const gfx::AxisTransform2d& transform,
                   const cc::RasterSource::PlaybackSettings& settings,
                   const GURL& url) override {
-      MANGANESE_TIMED(kDraw);
+      // On the compositor's thread nothing else is painted, so that the report
+      // can tell tiles from frames there.
+      const Timed timed(CompositorThreadRunner() ? Work::kPaint : Work::kDraw);
       const gfx::Size size = image_->size();
       sk_sp<SkSurface> surface = images_->SurfaceOf(image_->mailbox());
       if (!surface) {

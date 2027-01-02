@@ -5,6 +5,8 @@
 #ifndef THIRD_PARTY_BLINK_RENDERER_MANGANESE_GPU_PRESENTER_H_
 #define THIRD_PARTY_BLINK_RENDERER_MANGANESE_GPU_PRESENTER_H_
 
+#include <atomic>
+#include <cstddef>
 #include <memory>
 
 #include "third_party/skia/include/core/SkRefCnt.h"
@@ -28,6 +30,15 @@ bool InitializeGpu();
 SkCanvas* BeginGpuFrame(int width, int height);
 // False if it could not be drawn. What surfaces were to get is lost then as well.
 bool EndGpuFrame();
+
+// What is known here to hold GPU memory, in bytes, for the memory report. Any
+// thread may read it.
+struct GpuMemory {
+  std::atomic<size_t> tiles = 0;
+  std::atomic<size_t> uploaded = 0;  // Pictures.
+  std::atomic<size_t> skia = 0;      // All that Graphite counts to its budgets.
+};
+GpuMemory& GetGpuMemory();
 
 // A surface to draw into outside of the frame, or null, and what has been drawn
 // there, without a copy. Drawn in the order of the calls, with the frames.

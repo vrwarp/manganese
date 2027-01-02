@@ -9,7 +9,7 @@ import createEngine from './dist/manganese.mjs';
 import { after, canSuspend, orderCalls, prepareImports, timeCalls } from './calls.js';
 import createTls from './dist/tls.mjs';
 import { unshare } from './unshare.js';
-import { openDevice } from './gpu-device.js';
+import { gpuMemory, openDevice } from './gpu-device.js';
 import { createPace } from './pace.js';
 import { receive, remoteDevice } from './gpu-remote.js';
 import { clipboardWorker } from './clipboard-worker.js';
@@ -35,6 +35,7 @@ let shown = 0;  // The tab that the next frame is of.
 let popupDrawn = false;  // Since the page was last told of a frame.
 let remote = null;
 let gpuQueue;
+let ownDevice = null;  // Unless the page or the compositor's thread has it.
 let compositorThread;  // Its Worker, if it has one. It then has the GPU.
 let http;  // HttpClient
 let threads = false;  // Whether the engine's memory is shared.
@@ -303,6 +304,7 @@ async function openGpu(canvas, popupCanvas) {
       (text) => host.console(3, text),
       (text) => postMessage({ type: 'crash', text }));
   if (!device) return null;
+  ownDevice = device;
   const configuration = {
     device,
     format: navigator.gpu.getPreferredCanvasFormat(),
@@ -662,11 +664,11 @@ const commands = {
     postMessage({ type: 'timing', json, frames,
                   move: (performance.now() - began) / MOVES });
   },
-  // For finding out what holds memory: in the console of this browser,
-  // send('memory').
+  // For the memory report: memory.js.
   async memory() {
-    const parts = engine.UTF8ToString(await engine._manganese_memory() >>> 0);
-    host.console(1, `Memory: ${engine.HEAPU8.length} ${parts}`);
+    const json = engine.UTF8ToString(await engine._manganese_memory() >>> 0);
+    postMessage({ type: 'memory', json, size: engine.HEAPU8.length,
+                  gpu: ownDevice && gpuMemory(ownDevice) });
   },
   clearCookies() {
     engine._manganese_cookies_clear();

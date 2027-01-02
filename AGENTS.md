@@ -171,9 +171,10 @@ Behind an HTTP proxy, the relay needs `NODE_USE_ENV_PROXY=1` for pages from the
 internet, and must not have it for pages of a local server. Both scripts see to
 that; mind it in tests of your own, and set `ALLOW_PRIVATE=1` for local pages.
 
-`#translated=1` runs V8's built-in functions as WebAssembly (`engine/manganese/
-translator/`; "JavaScript engine design.md" in `reports/`), and `--translated` does
-so in both scripts. After changing how they are made, set
+V8's built-in functions run as WebAssembly (`engine/manganese/translator/`;
+"JavaScript engine design.md" in `reports/`), unless the setting Faster scripts is
+off. `#translated=0` puts them back into the simulator, and `--no-translated` does
+so in both scripts: try that when scripts come to something wrong. After changing how they are made, set
 `manganese_verify_translation = true` in `out/w/args.gn` and run Speedometer
 (`tools/speedometer.mjs`): each run is compared with the simulator's. V8's own tests
 run with them and without: `ninja -C out/w wasm/d8.mjs`, then
@@ -189,7 +190,10 @@ functions of the published file, and a build of the same commit has the names.
 ## Measuring
 
 Settings → Developer → Timing report says what the engine spends its time on, and for
-Speedometer how each suite divides. Put `MANGANESE_TIMED`
+Speedometer how each suite divides. With the compositor on its own thread,
+that has a part of its own, which has the frames. The Memory report next to it says
+what holds memory, the GPU's too (`shell/memory.js`, and `countMemory()` in
+`shell/gpu-device.js`). Put `MANGANESE_TIMED`
 (`v8/include/manganese-timing.h`) where a kind of work begins. `compare.html` does
 the same small jobs in any browser, so Safari and manganese can be set side by
 side. Times from a container are a hint at most: ask for a run on the iPad.

@@ -3,7 +3,7 @@
 // found in the LICENSE file.
 
 import { keepFastDuringInput } from './display-rate.js';
-import { openDevice } from './gpu-device.js';
+import { gpuMemory, openDevice } from './gpu-device.js';
 import { servePage } from './gpu-remote.js';
 import { createHome } from './home.js';
 import { keepUpdated, useNextVersion } from './updates.js';
@@ -23,6 +23,7 @@ import { createDevTools } from './devtools.js';
 import { createPopups } from './popups.js';
 import { addIcon } from './favicons.js';
 import { createTiming } from './timing.js';
+import { createMemory } from './memory.js';
 import { ask, askFor } from './dialog.js';
 import { offerInstall } from './install.js';
 import { createFullscreen } from './fullscreen.js';
@@ -470,6 +471,8 @@ const handlers = {
     if (over) cursor.set(over, data);
   },
   timing: (data) => timing.show(data),
+  memory: (data) => memory.show(data),
+  threadTiming: (data) => threadTiming(data),
   devtools: ({ message }) => devtools.message(message),
   cookies({ id, cookies }) {
     cookieAsks.get(id)(cookies);
@@ -530,6 +533,7 @@ const handlers = {
   frame(data) {
     if (data.popupDrawn) popups.drawn();
     countFrame(data);
+    gpuHeld = data.gpuMemory ?? gpuHeld;
   },
   fullscreen({ on }) { fullscreen.set(on); },
   console({ level, text }) {
@@ -560,8 +564,8 @@ const compositor = parameters.has('compositor')
 // V8's built-in functions as WebAssembly, and not in its simulator.
 const TRANSLATED = 'manganese:translated';
 const translated = parameters.has('translated')
-    ? parameters.get('translated') === '1'
-    : localStorage.getItem(TRANSLATED) === 'on';
+    ? parameters.get('translated') !== '0'
+    : localStorage.getItem(TRANSLATED) !== 'off';
 const COMPOSITOR_THREAD = 'manganese:compositor-thread';
 const compositorThread = parameters.has('compositor-thread')
     ? parameters.get('compositor-thread') === '1'
@@ -621,17 +625,32 @@ const siteSettings = createSiteSettings({
   },
 });
 $('sites').onclick = () => siteSettings.open();
-const timing = createTiming({
-  send, focusPage, prompts: document.querySelector('.prompts'),
-  about() {
-    const { width, height } = viewSize();
-    return `manganese: ${$('version').textContent}. View: ${width}x${height} at ` +
+let gpuHeld = null;  // What the compositor's thread last said of its device.
+const about = () => {
+  const { width, height } = viewSize();
+  return `manganese: ${$('version').textContent}. View: ${width}x${height} at ` +
         `${scale}. Compositor: ${
             !compositor ? 'off' : line ? 'on its own thread' : 'on'}. ` +
         `Faster scripts: ${translated ? 'on' : 'off'}\n` +
         `Browser: ${navigator.userAgent}`;
+};
+let threadTiming;
+const timing = createTiming({
+  askThread(on) {
+    if (!line) return null;
+    line.port1.postMessage({ type: 'timing', on });
+    return on ? null : new Promise((resolve) => { threadTiming = resolve; });
   },
+  send, focusPage, about, prompts: document.querySelector('.prompts'),
 });
+const memory = createMemory({
+  send, about, view: viewSize, own: () => gpuMemory(device) ?? gpuHeld,
+  countTabs: () => document.querySelectorAll('#tabs .tab').length,
+});
+$('memory-show').onclick = () => {
+  $('settings').close();
+  if (ready) memory.ask();
+};
 $('timing-start').onclick = () => {
   $('settings').close();
   if (ready) timing.start();

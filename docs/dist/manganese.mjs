@@ -6920,7 +6920,7 @@ var UTF8ToString_cache = {};
    */ var UTF8ToString = (ptr, maxBytesToRead, ignoreNul) => {
   // Only cache full string reads (when maxBytesToRead is omitted).
   // We use `== null` here since its shorter than `=== undefined`
-  var useCache = maxBytesToRead == null && ptr >= 1024 && ptr < 21592576;
+  var useCache = maxBytesToRead == null && ptr >= 1024 && ptr < 21589760;
   if (useCache) {
     var rtn = UTF8ToString_cache[ptr];
     if (rtn != null) {
@@ -14288,6 +14288,7 @@ if (ENVIRONMENT_IS_PTHREAD && typeof WebAssembly.Suspending === "function" && ty
     await serve(data, Module, () => (({
       frame: _manganese_video_frame,
       ready: _manganese_gpu_ready,
+      timing: on => UTF8ToString(_manganese_timing(on)),
       input: _manganese_compositor_input,
       malloc: _malloc,
       free: _free,

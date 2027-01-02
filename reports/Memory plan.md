@@ -1,6 +1,6 @@
 # Memory plan
 
-Status, 2027-01-02: asked for by the owner, not started. It follows the compositor's own thread (see "Compositor and threads plan.md").
+Status, 2027-01-02: asked for by the owner. Step 1 is there (Settings → Developer → Memory report), and waits for a baseline from an iPad. It followed the compositor's own thread (see "Compositor and threads plan.md").
 
 Goal: lower peak memory, so that Safari is less likely to end the app or take away the GPU. The engine's memory never shrinks once it has grown, so avoiding peaks matters more than freeing later. Each step is published separately, for testing on an iPad.
 
