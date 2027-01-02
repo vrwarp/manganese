@@ -132,9 +132,16 @@ Chromium.
 - The engine needs JavaScript Promise Integration (Safari 27, Chrome 137): with
   it, deep recursion goes on from an empty stack, and a dialog can wait. Without
   it, pages that nest deeply crash in Safari, and dialogs are as if cancelled.
-- Sites can ask for the location, and the settings list what each may do. Other
-  permissions are denied unasked, notifications, camera and microphone among
+- Sites can ask for the location and for notifications, and the settings list what
+  each may do. Other permissions are denied unasked, camera and microphone among
   them.
+- Notifications are shown by the browser the page runs in, which has to allow them
+  too; on an iPad it does so only from the Home Screen. They come only while
+  manganese runs, as there is no push. A site can ask for them only after a tap
+  or a click.
+- On an iPad the page asks not to be zoomed as a whole, and whether a pinch on a
+  trackpad then does anything is up to Safari, which tells pages only of pinches
+  on the screen.
 - DevTools is Chromium's own (`tools/devtools/`), without breakpoints, the
   Performance, Memory and Lighthouse panels, and device emulation. Its Network
   panel does not show documents, only what they load.

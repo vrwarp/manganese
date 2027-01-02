@@ -60,12 +60,15 @@ const char* NameOf(SitePermission permission) {
       return "popups";
     case SitePermission::kLocation:
       return "location";
+    case SitePermission::kNotifications:
+      return "notifications";
   }
 }
 
 std::optional<SitePermission> PermissionNamed(std::string_view name) {
   for (SitePermission permission :
-       {SitePermission::kPopups, SitePermission::kLocation}) {
+       {SitePermission::kPopups, SitePermission::kLocation,
+        SitePermission::kNotifications}) {
     if (name == NameOf(permission)) {
       return permission;
     }
@@ -85,6 +88,18 @@ SiteAnswer AnswerFor(const std::string& origin, SitePermission permission) {
 
 bool SiteAllows(const std::string& origin, SitePermission permission) {
   return AnswerFor(origin, permission) == SiteAnswer::kAllow;
+}
+
+blink::mojom::PermissionStatus StatusFor(const std::string& origin,
+                                         SitePermission permission) {
+  switch (AnswerFor(origin, permission)) {
+    case SiteAnswer::kAllow:
+      return blink::mojom::PermissionStatus::GRANTED;
+    case SiteAnswer::kBlock:
+      return blink::mojom::PermissionStatus::DENIED;
+    case SiteAnswer::kNone:
+      return blink::mojom::PermissionStatus::ASK;
+  }
 }
 
 void AskForSite(const std::string& origin,

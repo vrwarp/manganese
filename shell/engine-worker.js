@@ -164,6 +164,10 @@ const host = {
   },
   icon(url, bytes) { postMessage({ type: 'icon', url, bytes }, [bytes.buffer]); },
   tabShown(tab) { shown = tab; },
+  notify(id, json, pixels, width, height) {
+    postMessage({ type: 'notify', id, json, pixels, width, height }, [pixels.buffer]);
+  },
+  closeNotification(id) { postMessage({ type: 'closeNotification', id }); },
   location(id, on, high) { postMessage({ type: 'location', id, on, high }); },
   fullscreen: (on) => postMessage({ type: 'fullscreen', on }),
   async fetch(id, url, method, headers, body) {
@@ -743,6 +747,13 @@ const commands = {
   },
   permissionAnswer({ id, allowed }) {
     engine._manganese_permission_answer(id, allowed);
+  },
+  // `kind`: see manganese_notification_event(). Only a click has a `url`, for
+  // when the page that it is for is gone.
+  async notificationEvent({ id, kind, action, url }) {
+    const told = await engine._manganese_notification_event(id, kind, action);
+    if (!told && url) postMessage({ type: 'unclaimedNotification', url });
+    schedule(0);
   },
   position({ id, error, latitude = 0, longitude = 0, accuracy = 0,
              altitude = NaN, altitudeAccuracy = NaN, heading = NaN,

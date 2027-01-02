@@ -8,6 +8,8 @@
 #include <stdint.h>
 
 #include <memory>
+#include <optional>
+#include <string>
 #include <vector>
 
 #include "base/functional/callback.h"
@@ -20,6 +22,7 @@ struct ResourceRequest;
 
 namespace blink {
 class LocalDOMWindow;
+struct PlatformNotificationData;
 class WebLocalFrame;
 class WebServiceWorkerProvider;
 }  // namespace blink
@@ -62,6 +65,17 @@ bool AskServiceWorkerForDocument(blink::WebLocalFrame* frame,
 // Runs `then` once it is known what service workers there are for `url`: those
 // that were kept have to be read first. It may run before this returns.
 void LoadServiceWorkers(const GURL& url, base::OnceClosure then);
+
+// The scope of a registration of `origin`'s, which pages know by `id`, or "".
+std::string ServiceWorkerScope(int64_t id, const std::string& origin);
+// Has its worker hear of a click on a notification of its own, on the button
+// `action` if that is not -1; or that it was closed, without `action`. False if
+// there is no such worker.
+bool TellServiceWorkerOfNotification(
+    int64_t registration,
+    const std::string& id,
+    const blink::PlatformNotificationData& data,
+    std::optional<int> action);
 
 // `frame` has a new document, whose service worker is settled now; and whoever
 // was there has left.
