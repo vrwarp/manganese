@@ -302,8 +302,9 @@ class Scroller final : public ui::GestureProviderClient {
   base::TimeTicks Time(double host_ms) {
     const base::TimeTicks now = base::TimeTicks::Now();
     base::TimeTicks time = origin_ + base::Milliseconds(host_ms);
-    // The host's clock is another's: its first touch sets the difference.
-    if (origin_.is_null() || time > now || now - time > base::Seconds(1)) {
+    // The clocks are the same but for a little. A touch may be long past: a busy
+    // page gets many at once, and how fast they were must not come from that.
+    if (time > now || now - time > base::Minutes(1)) {
       origin_ = now - base::Milliseconds(host_ms);
       time = now;
     }

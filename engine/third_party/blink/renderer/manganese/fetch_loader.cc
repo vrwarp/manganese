@@ -4,6 +4,8 @@
 
 #include "mojo/public/cpp/system/data_pipe.h"
 #include "base/strings/strcat.h"
+#include "net/http/http_status_code.h"
+#include "net/base/load_flags.h"
 #include "net/base/schemeful_site.h"
 #include "services/network/public/cpp/is_potentially_trustworthy.h"
 #include "services/network/public/cpp/request_destination.h"
@@ -41,6 +43,7 @@
 #include "third_party/blink/public/platform/resource_load_info_notifier_wrapper.h"
 #include "third_party/blink/public/platform/web_url_error.h"
 #include "third_party/blink/renderer/manganese/preflight.h"
+#include "third_party/blink/renderer/manganese/service_workers.h"
 #include "third_party/blink/renderer/platform/weborigin/security_origin.h"
 #include "third_party/blink/renderer/platform/loader/fetch/url_loader/url_loader_client.h"
 #include "third_party/blink/renderer/platform/blob/blob_data.h"
@@ -275,6 +278,37 @@ std::string MetadataHeaders(const RequestContext& context, const GURL& url) {
   return headers;
 }
 
+// For shell/http-cache.js, and not sent: how the answer may be kept, and whose
+// it is then. Each site's page has what it gets to itself, and so does a frame,
+// and a page that another site leads to.
+std::string KeepLine(const RequestContext& context, const GURL& url) {
+  const net::SchemefulSite site(context.top_frame_origin);
+  if (context.method != "GET" || site.opaque()) {
+    return std::string();
+  }
+  const int flags = context.load_flags;
+  const char* mode = flags & net::LOAD_DISABLE_CACHE           ? "no-store"
+                     : flags & net::LOAD_ONLY_FROM_CACHE       ? "only-if-cached"
+                     : flags & net::LOAD_BYPASS_CACHE          ? "reload"
+                     : flags & net::LOAD_SKIP_CACHE_VALIDATION ? "force-cache"
+                     : flags & net::LOAD_VALIDATE_CACHE        ? "no-cache"
+                                                               : "default";
+  const bool navigation =
+      context.mode == network::mojom::RequestMode::kNavigate;
+  const char* part = "";
+  if (navigation && !context.main_frame_navigation) {
+    part = "|frame";
+  } else if (navigation && context.initiator &&
+             net::SchemefulSite(*context.initiator) != net::SchemefulSite(url)) {
+    part = "|led";
+  } else if (context.credentials ==
+             network::mojom::CredentialsMode::kOmit) {
+    part = "|anonymous";
+  }
+  return base::StrCat(
+      {"x-manganese-keep: ", mode, " ", site.Serialize(), part, "\n"});
+}
+
 int SendToHost(const GURL& url,
                const std::string& method,
                const std::string& headers,
@@ -361,6 +395,12 @@ void ReadRequestBody(scoped_refptr<network::ResourceRequestBody> body,
 blink::WebURLResponse ToWebURLResponse(const HostResponse& host) {
   blink::WebURLResponse response(blink::WebURL(blink::KURL(host.url)));
   response.SetHttpStatusCode(host.status);
+  // The host does not pass on what the server called it.
+  const std::optional<net::HttpStatusCode> known =
+      net::TryToGetHttpStatusCode(host.status);
+  response.SetHttpStatusText(blink::WebString::FromUtf8(
+      known ? net::GetHttpReasonPhrase(*known) : ""));
+  response.SetAlpnNegotiatedProtocol(blink::WebString::FromUtf8("http/1.1"));
   std::string mime_type;
   std::string charset;
   bool had_charset = false;
@@ -380,7 +420,7 @@ blink::WebURLResponse ToWebURLResponse(const HostResponse& host) {
   return response;
 }
 
-FetchLoader::FetchLoader() = default;
+FetchLoader::FetchLoader(blink::LocalDOMWindow* page) : page_(page) {}
 
 FetchLoader::~FetchLoader() {
   if (fetch_id_) {
@@ -431,6 +471,7 @@ void FetchLoader::LoadAsynchronously(
   context.site_for_cookies = request->site_for_cookies;
   context.initiator = request->request_initiator;
   context.destination = request->destination;
+  context.load_flags = request->load_flags;
   if (top_frame_origin) {
     context.top_frame_origin = top_frame_origin->ToUrlOrigin();
   }
@@ -451,6 +492,37 @@ void FetchLoader::LoadAsynchronously(
     Post(base::BindOnce(&FetchLoader::Fail, weak_factory_.GetWeakPtr()));
     return;
   }
+  if (page_) {
+    ServiceWorkerAnswer answer;
+    answer.head =
+        base::BindOnce(&FetchLoader::OnWorkerHead, weak_factory_.GetWeakPtr());
+    answer.data =
+        base::BindRepeating(&FetchLoader::OnData, weak_factory_.GetWeakPtr());
+    answer.end =
+        base::BindOnce(&FetchLoader::OnEnd, weak_factory_.GetWeakPtr());
+    // It has what it needs from the request by the time that this runs.
+    answer.none =
+        base::BindOnce(&FetchLoader::Load, weak_factory_.GetWeakPtr(),
+                       std::make_unique<network::ResourceRequest>(*request),
+                       client, headers);
+    if (AskServiceWorker(page_.Get(), *request, answer)) {
+      request_ = std::move(request);
+      client_ = client;
+      return;
+    }
+  }
+  Load(std::move(request), client, std::move(headers));
+}
+
+void FetchLoader::OnWorkerHead(HostResponse head,
+                               network::mojom::FetchResponseType type) {
+  worker_type_ = type;
+  OnHead(std::move(head), -1);
+}
+
+void FetchLoader::Load(std::unique_ptr<network::ResourceRequest> request,
+                       blink::URLLoaderClient* client,
+                       std::string headers) {
   // The request is moved into the callback, but its body stays where it is.
   const network::ResourceRequestBody* body_source = request->request_body.get();
   BodyReader::Read(
@@ -568,7 +640,7 @@ FetchLoader::GetTaskRunnerForBodyLoader() {
 void FetchLoader::OnHead(HostResponse head, int64_t length) {
   std::optional<network::mojom::FetchResponseType> type;
   if (head.ok) {
-    type = ResponseTypeFor(*request_, head);
+    type = worker_type_ ? worker_type_ : ResponseTypeFor(*request_, head);
   }
   if (!type) {
     if (fetch_id_) {
@@ -580,6 +652,7 @@ void FetchLoader::OnHead(HostResponse head, int64_t length) {
   }
   blink::WebURLResponse response = ToWebURLResponse(head);
   response.SetType(*type);
+  response.SetWasFetchedViaServiceWorker(worker_type_.has_value());
   response.SetExpectedContentLength(length);
   if (request_->destination == network::mojom::RequestDestination::kScript) {
     // Whole, so that Blink does not stream it to a parser on another thread.
@@ -587,8 +660,9 @@ void FetchLoader::OnHead(HostResponse head, int64_t length) {
     return;
   }
   // A pipe, as from the network service: not every consumer takes a buffer.
-  pipe_ = std::make_unique<BodyPipe>(base::BindRepeating(
-      &FetchLoader::OnBodyWritten, weak_factory_.GetWeakPtr()));
+  pipe_ = std::make_unique<BodyPipe>(
+      length, base::BindRepeating(&FetchLoader::OnBodyWritten,
+                                  weak_factory_.GetWeakPtr()));
   client_->DidReceiveResponse(response, pipe_->TakeConsumer(), std::nullopt);
 }
 
@@ -617,7 +691,9 @@ void FetchLoader::OnEnd(bool ok) {
   }
   if (ok && whole_) {
     blink::WebURLResponse response = ToWebURLResponse(*whole_);
-    response.SetType(*ResponseTypeFor(*request_, *whole_));
+    response.SetType(worker_type_ ? *worker_type_
+                                  : *ResponseTypeFor(*request_, *whole_));
+    response.SetWasFetchedViaServiceWorker(worker_type_.has_value());
     blink::SegmentedBuffer body;
     body.Append(base::span(whole_->body));
     base::WeakPtr<FetchLoader> self = weak_factory_.GetWeakPtr();
@@ -639,8 +715,11 @@ void FetchLoader::Finish(bool ok) {
 }
 
 void FetchLoader::Fail() {
+  // Blink asks for a font from the cache alone at first. This tells it to ask
+  // again without.
+  const bool missed = request_->load_flags & net::LOAD_ONLY_FROM_CACHE;
   client_->DidFail(
-      blink::WebURLError(net::ERR_FAILED,
+      blink::WebURLError(missed ? net::ERR_CACHE_MISS : net::ERR_FAILED,
                          blink::WebURL(blink::KURL(request_->url))),
       base::TimeTicks::Now(), 0, 0, 0);
 }
@@ -661,8 +740,9 @@ EMSCRIPTEN_KEEPALIVE char* manganese_hop_request(int id,
   manganese::RequestContext& context = it->second.context;
   const std::string headers =
       manganese::RequestHopHeaders(context, GURL(url), method);
-  return strdup(
-      (headers + manganese::MetadataHeaders(context, GURL(url))).c_str());
+  return strdup((headers + manganese::MetadataHeaders(context, GURL(url)) +
+                 manganese::KeepLine(context, GURL(url)))
+                    .c_str());
 }
 
 // And with each hop's answer, Set-Cookie headers included.

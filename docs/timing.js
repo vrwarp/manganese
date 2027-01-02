@@ -6,6 +6,7 @@
 // as text to send. Steps of Speedometer are told apart, by the marks it makes.
 // The engine keeps the times (renderer/manganese/timing.cc).
 
+import { recordWork } from './page-work.js';
 import { createReport } from './report.js';
 
 const SAMPLED = 64;  // Every how many-th call from script into C++ is timed.
@@ -43,12 +44,44 @@ function describeFrames({ frames, ticks, held, parts }) {
 }
 
 // What the compositor's own thread says: paint is that of tiles there.
-function describeThread({ json, frames }) {
+function describeThread({ json, frames, swiped }) {
   const { all, length } = JSON.parse(json);
-  const names = { paint: 'tiles', draw: 'frames', other: 'other', waiting: 'waiting' };
+  const names = { paint: 'tiles', html: 'pictures', style: 'planning',
+                  layout: 'taking over', draw: 'frames', other: 'other',
+                  waiting: 'waiting' };
   return ['', '', "The compositor's thread", ...describeFrames(frames),
     ...Object.entries(names).map(([name, text]) => text.padEnd(10) +
-        ms(all[name], 9) + cell(`${Math.round(100 * (all[name] ?? 0) / length)}%`, 6))];
+        ms(all[name], 9) + cell(`${Math.round(100 * (all[name] ?? 0) / length)}%`, 6)),
+    ...swiped ? describeSwipes(swiped) : []];
+}
+
+// What the app's own page did meanwhile.
+function describePage(works) {
+  const rows = Object.entries(works).filter(([, { total }]) => total >= 1)
+      .sort(([, a], [, b]) => b.total - a.total).slice(0, 8);
+  return ['', '', "The app's page (ms)        in all    times  longest  over 8 ms",
+    ...rows.map(([name, { total, count, longest, long }]) =>
+        name.padEnd(22) + cell(Math.round(total), 11) + cell(count, 9) +
+        cell(longest.toFixed(1), 9) + cell(long, 11))];
+}
+
+// The longest waits for a frame while something was scrolled, and what was done
+// in them. What is not that thread's: how long the GPU was waited for, how long
+// no touch came, and how late the latest of them was.
+function describeSwipes({ frames, over, gaps, hitches }) {
+  const names = Object.keys(hitches[0]?.parts ?? {});
+  const heads = [...names, 'GPU', 'no input', 'late'];
+  const row = (values) => values.map((value) =>
+      cell(value < 1 ? '.' : Math.round(value), 9)).join('');
+  return ['', `While scrolling: ${frames} frames, ${over} of them after more than 25 ms`,
+    `  apart by ${gaps.map((gap) => gap.toFixed(1)).join(' / ')}` +
+        '   (middle / a tenth is above / a hundredth / longest)',
+    ...hitches.length ? ['The longest (ms):',
+      cell('apart', 7) + heads.map((name) => cell(name.slice(0, 8), 9)).join('')] : [],
+    ...hitches.map(({ gap, parts, waited, moved, late, touched }) =>
+        cell(Math.round(gap), 7) + row([...names.map((name) => parts[name]),
+                                        waited, moved, late]) +
+        (touched ? '' : '   after the finger'))];
 }
 
 export function describeTiming(report, about, frames, move) {
@@ -113,15 +146,18 @@ export function createTiming({ send, askThread, prompts, about, focusPage }) {
 
   const report = createReport('Timing report');
   let thread = null;
+  let works = null;
 
   stop.onclick = () => {
     notice.hidden = true;
     thread = askThread(false);
+    works = recordWork(false);
     send('timing', { on: false });
   };
   return {
     start() {
       askThread(true);
+      recordWork(true);
       send('timing', { on: true });
       notice.hidden = false;
       focusPage();
@@ -131,7 +167,8 @@ export function createTiming({ send, askThread, prompts, about, focusPage }) {
       const part = await thread;
       report.show(describeTiming(JSON.parse(json), about(),
                                  part ? null : frames, move) +
-                  (part ? describeThread(part).join('\n') : ''));
+                  (part ? describeThread(part).join('\n') : '') +
+                  describePage(works).join('\n'));
     },
   };
 }

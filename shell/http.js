@@ -5,10 +5,18 @@
 // HTTP/1.1, with TLS where the address says so, over a Wisp relay. The relay
 // sees which hosts are asked, but not what is said over HTTPS.
 
+import { LARGEST, mayKeep } from './http-cache.js';
 import { Wisp } from './wisp.js';
 
 const MAX_PER_ORIGIN = 6;
 const MAX_REDIRECTS = 10;
+const REDIRECTS = new Set([301, 302, 303, 307, 308]);
+const PIECE = 256 * 1024;  // Of a kept body.
+// Not a header, but what the engine says besides: how to keep the answer.
+const KEEP = 'x-manganese-keep';
+
+const find = (headers, name) =>
+    headers.find(([n]) => n.toLowerCase() === name)?.[1];
 const IDLE_MS = 30000;   // How long to keep an unused connection.
 // How long to wait for bytes that should come, as Chromium does. A stream of
 // server-sent events is waited for as long as it lasts.
@@ -310,12 +318,15 @@ class Connection {
 export class HttpClient {
   #wisp;
   #tls;
+  #cache;
   #origins = new Map();  // To { idle, count, waiting }.
 
   // `relay` is as Wisp takes it; `tls` is the module that tools/build_tls.sh makes.
-  constructor(relay, tls) {
+  // `cache` is an HttpCache, or null.
+  constructor(relay, tls, cache = null) {
     this.#wisp = new Wisp(relay);
     this.#tls = tls;
+    this.#cache = cache;
   }
 
   // A connection of the caller's own to a URL's host, with TLS where its
@@ -421,29 +432,13 @@ export class HttpClient {
         throw new Error(`${target.protocol} is not supported`);
       }
       signal.throwIfAborted();
+      const said = await hop.send(target.href, method);
       const sent = [...headers.filter(([name]) =>
           !/^(cookie|referer|origin|sec-ch-ua(-mobile|-platform)?)$/i.test(name)),
-          ...await hop.send(target.href, method)];
-      let redirect;
-      await this.#once(target, method, sent, body, signal, (reply) => {
-        hop.receive(reply.status, reply.headers);
-        const location =
-            reply.headers.find(([n]) => n.toLowerCase() === 'location')?.[1];
-        if ([301, 302, 303, 307, 308].includes(reply.status) && location) {
-          redirect = { status: reply.status, location };
-          return null;
-        }
-        // Content-Length is kept only where it is that of what the page gets.
-        const decoded = reply.headers.some(([n, v]) =>
-            n.toLowerCase() === 'content-encoding' && !/^identity$/i.test(v));
-        const dropped = decoded
-            ? /^(content-encoding|content-length|transfer-encoding|set-cookie2?)$/i
-            : /^(content-encoding|transfer-encoding|set-cookie2?)$/i;
-        sink.head({ status: reply.status, url, length: reply.length,
-                    headers: reply.headers.filter(
-                        ([name]) => !dropped.test(name)) });
-        return (bytes) => sink.data(bytes);
-      });
+          ...said.filter(([name]) => name !== KEEP)];
+      const redirect = await this.#answer(
+          target, url, method, sent, body, signal, hop, sink,
+          said.find(([name]) => name === KEEP)?.[1]);
       if (!redirect) return;
       const next = new URL(redirect.location, url);
       if (next.origin !== target.origin) {
@@ -459,5 +454,90 @@ export class HttpClient {
       }
     }
     throw new Error('too many redirects');
+  }
+
+  // One hop, by way of what is kept. Gives the page the answer, or returns where
+  // it leads: { status, location }. `keep` is the cache mode and the site that it
+  // is kept for.
+  async #answer(target, url, method, sent, body, signal, hop, sink, keep = '') {
+    const [mode, site] = keep.split(' ');
+    const plan = this.#cache && site && method === 'GET'
+        ? await this.#cache.plan(site, url, sent, mode) : null;
+    let redirect = null;
+    // False if it has gone.
+    const give = async (entry) => {
+      const bytes = await this.#cache.read(entry);
+      if (!bytes) return false;
+      signal.throwIfAborted();
+      const location = find(entry.headers, 'location');
+      if (REDIRECTS.has(entry.status) && location) {
+        hop.receive(entry.status, entry.headers);
+        redirect = { status: entry.status, location };
+        return true;
+      }
+      sink.head({ status: entry.status, url, length: bytes.length,
+                  headers: entry.headers });
+      for (let at = 0; at < bytes.length; at += PIECE) {
+        await sink.data(bytes.subarray(at, at + PIECE));
+      }
+      return true;
+    };
+    if (plan?.entry && await give(plan.entry)) return redirect;
+
+    const conditions = plan?.headers ?? [];
+    let unchanged = false;
+    let gathered = null;  // { status, headers, pieces, length }, to be kept.
+    try {
+      await this.#once(target, method, [...sent, ...conditions], body, signal,
+                       (reply) => {
+        hop.receive(reply.status, reply.headers);
+        if (reply.status === 304 && plan?.old) {
+          unchanged = true;
+          plan.settle(reply);
+          return null;
+        }
+        const location = find(reply.headers, 'location');
+        const keeps = plan?.settle && reply.length <= LARGEST &&
+            mayKeep(reply.status, reply.headers);
+        if (!keeps) plan?.settle?.();
+        if (REDIRECTS.has(reply.status) && location) {
+          redirect = { status: reply.status, location };
+          if (keeps) plan.settle({ ...reply, body: new Uint8Array() });
+          return null;
+        }
+        // Content-Length is kept only where it is that of what the page gets.
+        const decoded = reply.headers.some(([n, v]) =>
+            n.toLowerCase() === 'content-encoding' && !/^identity$/i.test(v));
+        const dropped = decoded
+            ? /^(content-encoding|content-length|transfer-encoding|set-cookie2?)$/i
+            : /^(content-encoding|transfer-encoding|set-cookie2?)$/i;
+        const passed = reply.headers.filter(([name]) => !dropped.test(name));
+        if (keeps) {
+          gathered = { status: reply.status, headers: passed, pieces: [], length: 0 };
+        }
+        sink.head({ status: reply.status, url, length: reply.length,
+                    headers: passed });
+        return (bytes) => {
+          if (gathered) {
+            gathered.length += bytes.length;
+            if (gathered.length <= LARGEST) {
+              gathered.pieces.push(bytes.slice());
+            } else {
+              gathered = null;
+              plan.settle();
+            }
+          }
+          return sink.data(bytes);
+        };
+      });
+      if (gathered) {
+        const { status, headers, pieces } = gathered;
+        plan.settle({ status, headers, body: join(pieces) });
+      }
+    } finally {
+      plan?.settle?.();  // It failed or was given up, if that is still to do.
+    }
+    if (unchanged && !await give(plan.old)) throw new Error('a kept file is gone');
+    return redirect;
   }
 }

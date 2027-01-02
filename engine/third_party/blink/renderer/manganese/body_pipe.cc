@@ -4,6 +4,8 @@
 
 #include "third_party/blink/renderer/manganese/body_pipe.h"
 
+#include <algorithm>
+
 #include <utility>
 
 #include "base/check_op.h"
@@ -15,7 +17,15 @@ namespace manganese {
 
 namespace {
 
-constexpr uint32_t kCapacity = 1024 * 1024;
+// All of a pipe is there from the start, and a page can have thousands of them.
+constexpr int64_t kMostCapacity = 1024 * 1024;
+constexpr int64_t kUsualCapacity = 128 * 1024;
+
+uint32_t CapacityFor(int64_t length) {
+  return static_cast<uint32_t>(
+      length < 0 ? kUsualCapacity
+                 : std::clamp<int64_t>(length, 1024, kMostCapacity));
+}
 
 void RunIfAlive(base::WeakPtr<BodyPipe> pipe, base::OnceClosure done) {
   if (pipe) {
@@ -25,12 +35,13 @@ void RunIfAlive(base::WeakPtr<BodyPipe> pipe, base::OnceClosure done) {
 
 }  // namespace
 
-BodyPipe::BodyPipe(base::RepeatingCallback<void(size_t)> written)
+BodyPipe::BodyPipe(int64_t length,
+                   base::RepeatingCallback<void(size_t)> written)
     : written_(std::move(written)),
       watcher_(FROM_HERE, mojo::SimpleWatcher::ArmingPolicy::MANUAL) {
   const MojoCreateDataPipeOptions options{
       sizeof(MojoCreateDataPipeOptions), MOJO_CREATE_DATA_PIPE_FLAG_NONE, 1,
-      kCapacity};
+      CapacityFor(length)};
   CHECK_EQ(mojo::CreateDataPipe(&options, producer_, consumer_),
            MOJO_RESULT_OK);
   watcher_.Watch(

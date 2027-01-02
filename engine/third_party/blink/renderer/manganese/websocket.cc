@@ -529,7 +529,10 @@ void Post(int id, Socket::Event event) {
 
 }  // namespace
 
-InterfaceBinder WebSocketBinderFor(blink::ExecutionContext* context) {
+namespace {
+
+InterfaceBinder BinderFor(scoped_refptr<const blink::SecurityOrigin> origin,
+                          RequestContext request) {
   return base::BindRepeating(
       [](scoped_refptr<const blink::SecurityOrigin> origin,
          const RequestContext& request,
@@ -542,9 +545,28 @@ InterfaceBinder WebSocketBinderFor(blink::ExecutionContext* context) {
         Bind(origin, request, std::move(connector));
         return true;
       },
-      scoped_refptr<const blink::SecurityOrigin>(
-          context->GetSecurityOrigin()->IsolatedCopy()),
-      ContextOf(context));
+      std::move(origin), std::move(request));
+}
+
+}  // namespace
+
+InterfaceBinder WebSocketBinderFor(blink::ExecutionContext* context) {
+  return BinderFor(context->GetSecurityOrigin()->IsolatedCopy(),
+                   ContextOf(context));
+}
+
+InterfaceBinder WebSocketBinderFor(const Site& site) {
+  RequestContext request;
+  request.mode = network::mojom::RequestMode::kNoCors;
+  request.credentials = network::mojom::CredentialsMode::kInclude;
+  request.initiator = site.origin->ToUrlOrigin();
+  request.top_frame_origin = *request.initiator;
+  // Within another site's page it gets none of the cookies for its own.
+  if (site.partition.empty()) {
+    request.site_for_cookies = net::SiteForCookies::FromOrigin(
+        *request.initiator);
+  }
+  return BinderFor(site.origin, std::move(request));
 }
 
 void InitializeWebSockets(

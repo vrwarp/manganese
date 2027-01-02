@@ -7,6 +7,7 @@
 
 #include <string>
 
+#include "third_party/blink/renderer/manganese/site.h"
 #include "third_party/blink/renderer/manganese/interface_binder.h"
 
 namespace blink {
@@ -29,7 +30,7 @@ namespace manganese {
 void InitializeBrowserInterfaces();
 
 // For the workers that `context` starts: what depends on whose they are.
-InterfaceBinder WorkerBinderFor(blink::ExecutionContext* context);
+InterfaceBinder WorkerBinderFor(const Site& site);
 
 // A tab's sessionStorage is its own, named `session`. One that a page opens
 // starts with a copy of its opener's.

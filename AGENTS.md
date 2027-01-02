@@ -27,7 +27,7 @@ on one thread but for the pages' own workers. Where to look, in `third_party/bli
 `engine.cc` (what the page calls), `tab.cc` and `frame_client.cc` (views, frames,
 navigation), `browser_interfaces.cc` (what a browser process would answer),
 `fetch_loader.cc` (the network), `compositor.cc`, `workers.cc` (web workers,
-each on a thread of its own). In `shell/`: `shell.js` (the
+each on a thread of its own), `service_workers.cc`, `shared_workers.cc`. In `shell/`: `shell.js` (the
 page), `engine-worker.js` (the Worker), `calls.js` (how the Worker calls the
 engine, which every such call goes through).
 
@@ -207,6 +207,7 @@ GitHub Pages serves `docs/` from `main`, a minute after a push: it is live for
 its users at once.
 
     tools/export_patches.sh /path/to/work/src     # engine/ and patches/; minutes
+    tools/optimize.sh /path/to/work/emsdk         # dist/, before the checks; minutes
     tools/build_site.sh /path/to/work/emsdk       # docs/ from dist/ and shell/
 
 1. Run the checks on exactly what you will publish, and do not edit `shell/`

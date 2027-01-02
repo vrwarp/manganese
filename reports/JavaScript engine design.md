@@ -335,9 +335,23 @@ Small loops in `d8`, in ms:
 | Without TurboFan | 594 | 1050 | 627 | 799 | 251 | 230 |
 | The interpreter alone | 1166 | 3504 | 1679 | 788 | 143 | 281 |
 
+Three more runs each gave 1.77 as released and 1.80 without TurboFan: **2% faster**,
+less than the first two had it. V8's mode for Maglev as the last compiler, which has
+it put more functions into one, gave 1.79.
+
 **TurboFan can go**: it costs time to compile and gains nothing, also in loops of
 numbers. Maglev has to stay for those. They are also where stage 2 would gain most,
 far more than in Speedometer: all of their time is in simulated code.
+
+### Other things that were tried
+
+| | Score on x86, four runs each, against without |
+| --- | --- |
+| Binaryen's optimizer on the finished engine (`tools/optimize.sh`) | 1.87 against 1.80 |
+| A comparison and the branch behind it in one step of the simulator | 1.77 against 1.78: dropped |
+
+Outside the simulator and the translated functions no function has more than 1% of
+the time. Style and layout have some 7%, Maglev 5%, garbage collection 4%.
 
 ## Checking
 

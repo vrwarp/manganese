@@ -48,6 +48,8 @@ struct RequestContext {
   network::mojom::RequestDestination destination =
       network::mojom::RequestDestination::kEmpty;
   bool user_activated = false;
+  // Of net::LOAD_*: what it may get from what the host has kept.
+  int load_flags = 0;
   GURL referrer;
   net::ReferrerPolicy referrer_policy =
       net::ReferrerPolicy::REDUCE_GRANULARITY_ON_TRANSITION_CROSS_ORIGIN;

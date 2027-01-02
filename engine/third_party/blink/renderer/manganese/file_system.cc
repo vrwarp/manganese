@@ -1253,14 +1253,40 @@ bool BindInScope(const std::optional<Scope>& scope,
 
 }  // namespace
 
+void HostFile(
+    const std::string& origin,
+    const std::string& partition,
+    const char* op,
+    const std::string& file,
+    base::span<const uint8_t> data,
+    base::OnceCallback<void(bool ok, std::vector<uint8_t>)> callback) {
+  Scope scope;
+  scope.origin = origin;
+  scope.partition = partition;
+  Call(scope, op, {file}, base::DictValue(), data,
+       base::BindOnce(
+           [](base::OnceCallback<void(bool, std::vector<uint8_t>)> callback,
+              Reply reply) {
+             std::move(callback).Run(reply.status == Status::kOk,
+                                     std::move(reply.data));
+           },
+           std::move(callback)));
+}
+
 // The scope is the engine's own knowledge of the document: nothing the page says
 // can change whose files it sees.
 bool BindFileSystem(blink::ExecutionContext* context,
                     mojo::GenericPendingReceiver& receiver) {
   return BindInScope(ScopeOf(context), receiver);
 }
-InterfaceBinder FileSystemBinderFor(blink::ExecutionContext* context) {
-  return base::BindRepeating(&BindInScope, ScopeOf(context));
+InterfaceBinder FileSystemBinderFor(const Site& site) {
+  std::optional<Scope> scope;
+  if (!site.origin->IsOpaque()) {
+    scope.emplace();
+    scope->origin = site.origin->ToString().Utf8();
+    scope->partition = site.partition;
+  }
+  return base::BindRepeating(&BindInScope, std::move(scope));
 }
 
 void InitializeFileSystem(

@@ -663,6 +663,18 @@ EMSCRIPTEN_KEEPALIVE void manganese_start(int width,
   Engine::Get().Start(width, height, scale, use_compositor);
 }
 
+// Before manganese_start(), in megabytes: see GpuLimits. For finding good ones.
+EMSCRIPTEN_KEEPALIVE void manganese_set_graphics_limits(int context,
+                                                        int recorder,
+                                                        int uploaded,
+                                                        int tiles) {
+  manganese::GpuLimits& limits = manganese::GetGpuLimits();
+  limits.context = size_t{1024} * 1024 * context;
+  limits.recorder = size_t{1024} * 1024 * recorder;
+  limits.uploaded = size_t{1024} * 1024 * uploaded;
+  limits.tiles = size_t{1024} * 1024 * tiles;
+}
+
 EMSCRIPTEN_KEEPALIVE void manganese_resize(int width, int height, float scale) {
   Engine::Get().Resize(width, height, scale);
 }

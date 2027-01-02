@@ -6,6 +6,7 @@
 #define THIRD_PARTY_BLINK_RENDERER_MANGANESE_FRAME_RENDERER_H_
 
 #include <map>
+#include <vector>
 
 #include "base/containers/flat_map.h"
 #include "base/functional/callback.h"
@@ -61,6 +62,15 @@ class FrameRenderer {
   void DrawBackdrop(const viz::CompositorRenderPassDrawQuad& quad,
                     const viz::CompositorRenderPass& pass,
                     SkCanvas* canvas);
+  // The pass that `quad` draws, if what is below it is to be filtered.
+  const viz::CompositorRenderPass* BackdropPass(
+      const viz::DrawQuad& quad) const;
+  // Takes what backdrops filter, for the one at `index` of `quads` and for all
+  // later ones that nothing between them is drawn into.
+  void TakeBackdrops(const std::vector<const viz::DrawQuad*>& quads,
+                     size_t index,
+                     const gfx::Vector2d& offset,
+                     SkCanvas* canvas);
   sk_sp<SkImage> ImageOf(viz::ResourceId id) const;
 
   const ImageLookup images_;
@@ -69,6 +79,13 @@ class FrameRenderer {
   base::flat_map<viz::CompositorRenderPassId,
                  const viz::CompositorRenderPass*>
       passes_;
+  // Of the pass being drawn: a part of what is there already, by the quad that
+  // filters it, and where it is from.
+  struct Backdrop {
+    sk_sp<SkImage> image;
+    gfx::Rect rect;  // On the canvas.
+  };
+  std::map<const viz::DrawQuad*, Backdrop> backdrops_;
   // What passes other than the last are drawn into, kept between frames.
   std::map<viz::CompositorRenderPassId, sk_sp<SkSurface>> surfaces_;
 };

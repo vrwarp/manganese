@@ -34,6 +34,7 @@
 #include "third_party/blink/public/mojom/dom_storage/storage_area.mojom-blink.h"
 #include "third_party/blink/public/mojom/permissions/permission.mojom-blink.h"
 #include "third_party/blink/public/mojom/permissions/permission_status.mojom-blink.h"
+#include "third_party/blink/public/mojom/worker/shared_worker_connector.mojom-blink.h"
 #include "third_party/blink/public/platform/browser_interface_broker_proxy.h"
 #include "third_party/blink/public/web/web_local_frame.h"
 #include "third_party/blink/renderer/core/frame/local_dom_window.h"
@@ -51,6 +52,8 @@
 #include "third_party/blink/renderer/manganese/page_drag.h"
 #include "third_party/blink/renderer/manganese/site_permissions.h"
 #include "third_party/blink/renderer/manganese/websocket.h"
+#include "third_party/blink/renderer/manganese/cache_storage.h"
+#include "third_party/blink/renderer/manganese/shared_workers.h"
 #include "third_party/blink/renderer/manganese/sharing.h"
 #include "third_party/blink/renderer/platform/storage/blink_storage_key.h"
 #include "third_party/blink/renderer/platform/weborigin/security_origin.h"
@@ -499,7 +502,14 @@ bool BindForContext(blink::ExecutionContext* context,
     BindLocation(AskingOrigin(context), std::move(location));
     return true;
   }
-  if (SharingBinderFor(context).Run(receiver)) {
+  if (auto connector = receiver.As<mojom::SharedWorkerConnector>()) {
+    BindSharedWorkerConnector(blink::To<blink::LocalDOMWindow>(context),
+                              std::move(connector));
+    return true;
+  }
+  const Site site = Site::Of(context);
+  if (CacheStorageBinderFor(site).Run(receiver) ||
+      SharingBinderFor(site).Run(receiver)) {
     return true;
   }
   return BindFileSystem(context, receiver);
@@ -507,7 +517,7 @@ bool BindForContext(blink::ExecutionContext* context,
 
 }  // namespace
 
-InterfaceBinder WorkerBinderFor(blink::ExecutionContext* context) {
+InterfaceBinder WorkerBinderFor(const Site& site) {
   return base::BindRepeating(
       [](const std::string& origin, const InterfaceBinder& files,
          mojo::GenericPendingReceiver& receiver) {
@@ -519,7 +529,7 @@ InterfaceBinder WorkerBinderFor(blink::ExecutionContext* context) {
         }
         return files.Run(receiver);
       },
-      AskingOrigin(context), FileSystemBinderFor(context));
+      site.asking, FileSystemBinderFor(site));
 }
 
 void InitializeBrowserInterfaces() {

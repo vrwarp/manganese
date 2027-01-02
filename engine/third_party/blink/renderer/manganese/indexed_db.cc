@@ -1476,8 +1476,8 @@ void BindFactory(const blink::String& origin,
 
 }  // namespace
 
-InterfaceBinder IndexedDbBinderFor(blink::ExecutionContext* context) {
-  const blink::SecurityOrigin* origin = context->GetSecurityOrigin();
+InterfaceBinder IndexedDbBinderFor(const Site& site) {
+  const blink::SecurityOrigin* origin = site.origin.get();
   return base::BindRepeating(
       [](const std::string& origin, mojo::GenericPendingReceiver& receiver) {
         auto factory = receiver.As<mojom::IDBFactory>();

@@ -10,6 +10,7 @@
 import { gpuMemory, openDevice } from './gpu-device.js';
 import { receive, remoteDevice } from './gpu-remote.js';
 import { createPace } from './pace.js';
+import { createSwipes } from './swipes.js';
 
 // `exports` returns the engine's functions, which are there once it runs.
 export async function serve({ port, canvases, gpu }, Module, exports) {
@@ -22,7 +23,7 @@ export async function serve({ port, canvases, gpu }, Module, exports) {
   let inFlight = 0;  // Frames that the GPU has not finished.
   let waiting = false;  // The engine, for it to do so.
   let gpuTime = null;
-  let pace = null;  // While the timing report is recorded.
+  let pace = null, swipes = null;  // While the timing report is recorded.
   let began = 0;
   let frame;  // A video's, which is being copied.
   let remote, device;
@@ -75,10 +76,12 @@ export async function serve({ port, canvases, gpu }, Module, exports) {
       const shown = remote?.shown();
       if (pace) {
         pace.frame(began, submitted);
+        swipes.frame(submitted);
         shown?.then(() => pace?.add('shown', performance.now() - submitted));
       }
       Promise.allSettled([done, shown]).then(() => {
         --inFlight;
+        swipes?.gpuReady(performance.now());
         if (!waiting) return;
         waiting = false;
         exports().ready();
@@ -94,6 +97,7 @@ export async function serve({ port, canvases, gpu }, Module, exports) {
     gpuBehind() {
       waiting = inFlight >= 2;
       pace?.tick(performance.now(), waiting);
+      if (waiting) swipes?.gpuBehind(performance.now());
       return waiting;
     },
     sentUpload(texture) {
@@ -116,6 +120,7 @@ export async function serve({ port, canvases, gpu }, Module, exports) {
   // Touches and the wheel, before the engine's main thread has them: see
   // compositor_input.h.
   function input(data) {
+    swipes?.input(performance.now(), data);
     const { scale } = data;
     const values = data.type === 'touch' ? data.samples.flat()
         : [data.x / scale, data.y / scale, data.dx / scale, data.dy / scale,
@@ -132,8 +137,10 @@ export async function serve({ port, canvases, gpu }, Module, exports) {
   function timing(on) {
     const json = exports().timing(on ? 1 : 0);
     const frames = pace?.report();
+    const swiped = swipes?.report();
     pace = on ? createPace() : null;
-    if (!on) post({ type: 'threadTiming', json, frames });
+    swipes = on ? createSwipes(() => exports().times()) : null;
+    if (!on) post({ type: 'threadTiming', json, frames, swiped });
   }
   port.onmessage = ({ data }) => {
     if (data.type === 'gpu') receive(data);

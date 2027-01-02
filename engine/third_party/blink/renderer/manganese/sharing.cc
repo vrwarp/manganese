@@ -264,18 +264,9 @@ bool Bind(const Group& group, mojo::GenericPendingReceiver& receiver) {
 
 }  // namespace
 
-InterfaceBinder SharingBinderFor(blink::ExecutionContext* context) {
-  // The engine's own knowledge of the document: nothing that a page says can
-  // change whom it talks to.
-  Group group;
-  group.origin = context->GetSecurityOrigin()->ToUrlOrigin();
-  if (auto* window = blink::DynamicTo<blink::LocalDOMWindow>(context)) {
-    const blink::BlinkStorageKey& key = window->GetStorageKey();
-    if (key.IsThirdPartyContext()) {
-      group.partition = key.ToDebugString().Utf8();
-    }
-  }
-  return base::BindRepeating(&Bind, std::move(group));
+InterfaceBinder SharingBinderFor(const Site& site) {
+  return base::BindRepeating(
+      &Bind, Group{site.origin->ToUrlOrigin(), site.partition});
 }
 
 }  // namespace manganese
