@@ -160,3 +160,22 @@ shrinks. Storage does not count.
 - The release of 5:15 failed in three checks: a new thread is started by a pointer to a function, before it had its own list of what is missing. It looks from the first call on now.
 - The other session published caches that give back memory, texts and arrays from `malloc()`, and its own way of putting tabs away. That one closes the page's view and asks the page first, so it is taken; when a tab sleeps stays as the owner agreed. Both sessions' checks pass with the two together.
 
+### 21. Six real sites in six tabs, before and after (5:42)
+
+- BBC, YouTube, Wikipedia, The Verge, Reddit, Hacker News, 14 seconds each, one run each. "Before" is what was live at 2:15; "after" has both sessions' work, without the split of the program, which is outside of these numbers.
+
+| Tabs | Engine before | Engine after | In use before | In use after |
+| --- | --- | --- | --- | --- |
+| 1 | 307 | 256 | 177 | 126 |
+| 3 | 729 | 352 | 477 | 300 |
+| 6 | **1,118** | **512** | 696 | 402 |
+
+### 22. The program in Safari's engine, as it is to be published (5:48)
+
+| | Program alone | with 3 threads | at the peak |
+| --- | --- | --- | --- |
+| as it was live at 2:15 | 734 | 917 | 1,092 |
+| now | 147 | **182** | **234** |
+
+To it come the pieces that a page needs (9 for Hacker News, 52 for YouTube: 20 to 40 MB there by the earlier measurements), what each thread fills of its table, and 22 MB of compressed pieces in the engine's own memory.
+
