@@ -5,8 +5,8 @@
 // Splits the engine: split IN USED OUT PIECES DATA MAP [BYTES]
 //
 // A browser keeps several times as much for a module as its file has, for every
-// function, and most of ours never run. OUT has those that did (USED, a byte for
-// each, from profile.cc). The others are in PIECES, modules of about BYTES of
+// function, and most of ours never run. OUT has those that nearly everything needs:
+// for which USED, 32 bits for each (used.py), has 0. The others are in PIECES, modules of about BYTES of
 // code each, whose functions are called by way of the table. The host puts them
 // there when it is told to load a piece (manganese_load_piece()), and until then
 // their places are empty: even a stub costs much in each of them. So whoever
@@ -408,12 +408,15 @@ int main(int argc, char** argv) {
   const size_t limit = argc > 7 ? atoi(argv[7]) : 128 * 1024;
   const uint32_t all = m.functions.size();
   const uint32_t imported = m.imported_functions;
-  hot.resize(all);
+  std::vector<uint32_t> order(all, ~0u);
   FILE* f = fopen(argv[2], "rb");
-  if (!f || fread(hot.data(), 1, all, f) == 0) {
+  if (!f || fread(order.data(), 4, all, f) == 0) {
     Fail("cannot read which are used");
   }
   fclose(f);
+  for (uint32_t i : order) {
+    hot.push_back(i == 0);
+  }
   for (uint32_t i = 0, n = 0; i < m.imports.size(); ++i) {
     if (m.imports[i].kind == 0) {
       hot[n] = 1;
@@ -502,14 +505,20 @@ int main(int argc, char** argv) {
     Fail("the engine cannot look for functions");
   }
 
-  // Neighbors come from the same source, and are needed together.
+  // USED also says which are needed together: those with the same number, and then
+  // those with the next. Neighbors among them come from the same source.
   piece_of.assign(all, -1);
   std::vector<std::vector<uint32_t>> pieces;
-  size_t size = limit;
+  std::vector<uint32_t> leaving;
   for (uint32_t i = imported; i < all; ++i) {
-    if (hot[i]) {
-      continue;
+    if (!hot[i]) {
+      leaving.push_back(i);
     }
+  }
+  std::stable_sort(leaving.begin(), leaving.end(),
+                   [&](uint32_t a, uint32_t b) { return order[a] < order[b]; });
+  size_t size = limit;
+  for (uint32_t i : leaving) {
     if (size >= limit) {
       pieces.emplace_back();
       size = 0;

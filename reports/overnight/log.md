@@ -98,3 +98,14 @@ shrinks. Storage does not count.
 - Transient attachments work in Chromium (WebGPU has them there since version 146; for Safari nothing was found, and where they are missing nothing changes). Depth and the samples of edges, 17 MB for the screen and 12 to 30 for tiles, take no memory then.
 - The second and third attempt to publish: another agent was faster; and a check looked for function numbers where there are names now.
 
+### 9. Smaller things looked at (3:45)
+
+- A web worker takes 6 MB in the engine, 4 of them a stack that it hardly touches, and in Safari 31 more for its instance of the program, for the function table. To try: fill a thread's table only with what it calls.
+- Scripts' source is not kept twice. Chromium can compress it while nothing uses it; no figures were found. In Google Chat it might save 25 MB of 37, and each function that is first called later would have all of it unpacked, in the middle of something. Put off.
+
+### 10. Large blocks, and arrays that nobody collects (3:55)
+
+- Expected: pictures, files and arrays from the same pool as the pages of the heaps, so that one can use what the other gave back.
+- Found while measuring: **a page that makes 40 files (`Blob`) of 2 to 16 MB, each for a moment, brought the engine to 1,536 MB with 80 in use.** Arrays by themselves were wrongly suspected first: without the files it is 256, and having V8 collect sooner changed nothing (taken out again). Blink takes a Blob for a small object, as its bytes are elsewhere, and so sees no reason to collect; and there are some three copies of each. Perhaps what the crash at 2,048 MB was.
+- Done: bytes of Blobs count when Blink decides whether to collect between tasks. 40 files of two arrays: **640 MB and not 1,536**; files of 6 MB alone: 512 and not 1,024. Large blocks of all kinds (from 512 KB) come from the pool: YouTube 256 MB and not 288 (one run each).
+

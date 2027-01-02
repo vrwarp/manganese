@@ -760,6 +760,31 @@ const checks = {
     return app;
   },
 
+  // Files that a page makes are collected, though to Blink each is a small object.
+  async blobs(name) {
+    const app = await App.open(name, {
+      '/': `<script>onkeydown = async () => {
+          for (let i = 0; i < 60; ++i) {
+            await new Blob([new Uint8Array(8 << 20).fill(i)]).arrayBuffer();
+            await new Promise((resolve) => setTimeout(resolve, 10));
+          }
+          console.log('T made them');
+        };</script>${READY}`,
+    });
+    const { page } = app;
+    await app.click(300, 400);
+    await page.keyboard.press('a');
+    await app.hears('made them', 30000);
+    await page.locator('#settings-button').click();
+    await page.locator('#tab-developer').click();
+    await page.locator('#memory-show').click();
+    const area = page.locator('textarea[aria-label="Memory report"]');
+    await area.waitFor();
+    const held = Number(/Engine, in all +([\d.]+)/.exec(await area.inputValue())[1]);
+    if (held > 800) throw new Error(`480 MB of files left the engine with ${held}`);
+    return app;
+  },
+
   // While two fingers zoom, tiles are stretched and not drawn anew for each step,
   // for which there is no time: a page would have holes.
   async pinch(name) {
