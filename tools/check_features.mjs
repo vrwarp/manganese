@@ -1293,19 +1293,29 @@ const checks = {
           'another engine');
     return app;
   },
-  // More downloads that wait to be read than there was memory for, or files.
+  // More downloads in one burst than there was memory for, or files: a worker
+  // answers faster than the page reads.
   async flood(name) {
     const app = await App.open(name, {
+      '/sw.js': ['text/javascript', `
+        addEventListener('install', () => skipWaiting());
+        addEventListener('activate', (e) => e.waitUntil(clients.claim()));
+        const text = 'x'.repeat(20000);
+        addEventListener('fetch', (e) => {
+          if (e.request.url.includes('/file')) e.respondWith(new Response(text));
+        });`],
       '/file': ['text/plain', 'x'.repeat(20000)],
       '/': `${READY}<script>onload = async () => {
-        const all = [];
-        for (let i = 0; i < 2400; i += 100) {
-          all.push(...await Promise.all(Array.from({ length: 100 },
-              (_, j) => fetch('/file?' + (i + j)))));
+        const workers = navigator.serviceWorker;
+        if (workers) {
+          await workers.register('/sw.js');
+          while (!workers.controller) {
+            await new Promise((done) => setTimeout(done, 50));
+          }
         }
-        let size = 0;
-        for (const one of all) size += (await one.text()).length;
-        console.log('T flood ' + size);
+        const all = await Promise.all(Array.from({ length: 2400 }, async (_, i) =>
+            (await (await fetch('/file?' + i)).text()).length));
+        console.log('T flood ' + all.reduce((a, b) => a + b));
       };</script>` });
     equal(await app.hears('flood ', 60000), 'flood 48000000', 'it');
     return app;
