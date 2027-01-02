@@ -1476,6 +1476,20 @@ void BindFactory(const blink::String& origin,
 
 }  // namespace
 
+InterfaceBinder IndexedDbBinderFor(blink::ExecutionContext* context) {
+  const blink::SecurityOrigin* origin = context->GetSecurityOrigin();
+  return base::BindRepeating(
+      [](const std::string& origin, mojo::GenericPendingReceiver& receiver) {
+        auto factory = receiver.As<mojom::IDBFactory>();
+        if (!factory || origin.empty() || !Runner()) {
+          return false;
+        }
+        BindFactory(blink::String::FromUtf8(origin), std::move(factory));
+        return true;
+      },
+      origin->IsOpaque() ? std::string() : origin->ToString().Utf8());
+}
+
 void ProvideIndexedDb(blink::LocalDOMWindow* window,
                       scoped_refptr<base::SingleThreadTaskRunner> task_runner) {
   if (window->GetSecurityOrigin()->IsOpaque()) {

@@ -745,6 +745,12 @@ class FileSystemManager final : public mojom::FileSystemManager {
 // Both are called with [Sync] methods right after they are requested, so they
 // must be bound here and now.
 void BindBlobRegistry(mojo::ScopedMessagePipeHandle pipe) {
+  if (!Runner()->BelongsToCurrentThread()) {
+    // From a worker, which can wait for this thread's answers.
+    Runner()->PostTask(FROM_HERE,
+                       base::BindOnce(&BindBlobRegistry, std::move(pipe)));
+    return;
+  }
   mojo::MakeSelfOwnedReceiver(
       std::make_unique<BlobRegistry>(),
       mojo::PendingReceiver<mojom::BlobRegistry>(std::move(pipe)), Runner());
@@ -807,6 +813,16 @@ void ProvideBlobUrlStore(blink::WebLocalFrame* frame) {
       std::make_unique<BlobUrlStore>(),
       remote.BindNewEndpointAndPassDedicatedReceiver(), Runner());
   window->GetPublicURLManager().SetURLStoreForTesting(std::move(remote));
+}
+
+bool BindBlobUrlStoreForWorker(mojo::GenericPendingReceiver& receiver) {
+  auto store = receiver.As<mojom::BlobURLStore>();
+  if (!store) {
+    return false;
+  }
+  mojo::MakeSelfOwnedReceiver(std::make_unique<BlobUrlStore>(),
+                              std::move(store), Runner());
+  return true;
 }
 
 void ReadBlobUrl(

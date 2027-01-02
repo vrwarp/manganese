@@ -1008,11 +1008,10 @@ class Quota final : public mojom::QuotaManagerHost {
 
 }  // namespace
 
-bool BindFileSystem(blink::ExecutionContext* context,
-                    mojo::GenericPendingReceiver& receiver) {
-  // The scope is the engine's own knowledge of the document: nothing the page
-  // says can change whose files it sees.
-  const std::optional<Scope> scope = ScopeOf(context);
+namespace {
+
+bool BindInScope(const std::optional<Scope>& scope,
+                 mojo::GenericPendingReceiver& receiver) {
   if (!scope) {
     return false;
   }
@@ -1027,6 +1026,18 @@ bool BindFileSystem(blink::ExecutionContext* context,
     return true;
   }
   return false;
+}
+
+}  // namespace
+
+// The scope is the engine's own knowledge of the document: nothing the page says
+// can change whose files it sees.
+bool BindFileSystem(blink::ExecutionContext* context,
+                    mojo::GenericPendingReceiver& receiver) {
+  return BindInScope(ScopeOf(context), receiver);
+}
+InterfaceBinder FileSystemBinderFor(blink::ExecutionContext* context) {
+  return base::BindRepeating(&BindInScope, ScopeOf(context));
 }
 
 void InitializeFileSystem(

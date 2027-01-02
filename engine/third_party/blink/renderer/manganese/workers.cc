@@ -23,7 +23,10 @@
 #include "base/message_loop/message_pump_default.h"
 #include "base/no_destructor.h"
 #include "base/synchronization/waitable_event.h"
+#include "base/threading/sequence_local_storage_slot.h"
 #include "base/task/single_thread_task_runner.h"
+#include "mojo/public/cpp/bindings/generic_pending_receiver.h"
+#include "mojo/public/cpp/bindings/self_owned_receiver.h"
 #include "mojo/public/cpp/system/data_pipe_drainer.h"
 #include "net/base/net_errors.h"
 #include "net/cookies/site_for_cookies.h"
@@ -48,7 +51,13 @@
 #include "third_party/blink/renderer/core/frame/local_dom_window.h"
 #include "third_party/blink/renderer/core/frame/local_frame.h"
 #include "third_party/blink/renderer/core/frame/web_local_frame_impl.h"
+#include "third_party/blink/renderer/core/workers/dedicated_worker.h"
+#include "third_party/blink/renderer/manganese/blob_store.h"
+#include "third_party/blink/renderer/manganese/browser_interfaces.h"
 #include "third_party/blink/renderer/manganese/fetch_loader.h"
+#include "third_party/blink/renderer/manganese/indexed_db.h"
+#include "third_party/blink/renderer/manganese/interface_binder.h"
+#include "third_party/blink/renderer/manganese/websocket.h"
 #include "third_party/blink/renderer/platform/blob/blob_data.h"
 #include "third_party/blink/renderer/platform/loader/fetch/back_forward_cache_loader_helper.h"
 #include "third_party/blink/renderer/platform/loader/fetch/resource_response.h"
@@ -96,6 +105,60 @@ scoped_refptr<base::SingleThreadTaskRunner>& MainRunner() {
 }
 
 std::atomic<bool> g_wake_sent = false;
+
+// What a page's workers may ask of the main thread, which goes by whose they are
+// and not by what they say. Any thread may hold it. It is used, and goes, on the
+// main one.
+class Access;
+struct AccessTraits {
+  static void Destruct(const Access* access);
+};
+class Access final : public base::RefCountedThreadSafe<Access, AccessTraits> {
+ public:
+  explicit Access(std::vector<InterfaceBinder> binders)
+      : binders_(std::move(binders)) {}
+
+  void Bind(mojo::GenericPendingReceiver receiver) const {
+    for (const InterfaceBinder& binder : binders_) {
+      if (binder.Run(receiver)) {
+        return;
+      }
+    }
+    // Dropped, as that of a service that there is not.
+  }
+
+ private:
+  friend class base::DeleteHelper<Access>;
+  friend class base::RefCountedThreadSafe<Access, AccessTraits>;
+  friend struct AccessTraits;
+  ~Access() = default;
+
+  const std::vector<InterfaceBinder> binders_;
+};
+void AccessTraits::Destruct(const Access* access) {
+  if (emscripten_is_main_runtime_thread()) {
+    delete access;
+  } else {
+    MainRunner()->DeleteSoon(FROM_HERE, access);
+  }
+}
+
+// Of the worker that this thread is, for those that it starts.
+scoped_refptr<Access>& AccessOfThread() {
+  static base::SequenceLocalStorageSlot<scoped_refptr<Access>> access;
+  return access.GetOrCreateValue();
+}
+
+class Broker final : public blink::mojom::BrowserInterfaceBroker {
+ public:
+  explicit Broker(scoped_refptr<Access> access) : access_(std::move(access)) {}
+  void GetInterface(mojo::GenericPendingReceiver receiver) override {
+    access_->Bind(std::move(receiver));
+  }
+
+ private:
+  const scoped_refptr<Access> access_;
+};
 
 class MainMessagePump final : public base::MessagePumpDefault {
  public:
@@ -450,14 +513,16 @@ class WorkerLoaderFactory final : public blink::URLLoaderFactory {
 class WorkerFetchContext final : public blink::WebWorkerFetchContext {
  public:
   WorkerFetchContext(net::SiteForCookies site_for_cookies,
-                     std::optional<url::Origin> top_frame_origin)
+                     std::optional<url::Origin> top_frame_origin,
+                     scoped_refptr<Access> access)
       : WebWorkerFetchContext(blink::RendererPreferences()),
+        access_(std::move(access)),
         site_for_cookies_(std::move(site_for_cookies)),
         top_frame_origin_(std::move(top_frame_origin)) {}
 
   scoped_refptr<WorkerFetchContext> Clone() const {
-    auto clone = base::MakeRefCounted<WorkerFetchContext>(site_for_cookies_,
-                                                          top_frame_origin_);
+    auto clone = base::MakeRefCounted<WorkerFetchContext>(
+        site_for_cookies_, top_frame_origin_, access_);
     clone->on_subframe_ = on_subframe_;
     return clone;
   }
@@ -468,6 +533,7 @@ class WorkerFetchContext final : public blink::WebWorkerFetchContext {
   }
   void InitializeOnWorkerThread(blink::AcceptLanguagesWatcher*) override {
     factory_ = std::make_unique<WorkerLoaderFactory>(terminated_);
+    AccessOfThread() = access_;
   }
   blink::URLLoaderFactory* GetURLLoaderFactory() override {
     return factory_.get();
@@ -510,6 +576,7 @@ class WorkerFetchContext final : public blink::WebWorkerFetchContext {
  private:
   ~WorkerFetchContext() override = default;
 
+  const scoped_refptr<Access> access_;
   const net::SiteForCookies site_for_cookies_;
   const std::optional<url::Origin> top_frame_origin_;
   bool on_subframe_ = false;
@@ -563,8 +630,9 @@ class ThreadPreparation {
 class WorkerHostFactoryClient final
     : public blink::WebDedicatedWorkerHostFactoryClient {
  public:
-  explicit WorkerHostFactoryClient(blink::WebDedicatedWorker* worker)
-      : worker_(worker) {}
+  WorkerHostFactoryClient(blink::WebDedicatedWorker* worker,
+                          scoped_refptr<Access> access)
+      : worker_(worker), access_(std::move(access)) {}
 
   // blink::WebDedicatedWorkerHostFactoryClient:
   void CreateWorkerHost(
@@ -592,10 +660,19 @@ class WorkerHostFactoryClient final
 
  private:
   void Answer(url::Origin origin) {
-    // Nobody is at the other end of these: what a worker asks for that is not
-    // served here fails.
     mojo::PendingRemote<blink::mojom::BrowserInterfaceBroker> broker;
-    std::ignore = broker.InitWithNewPipeAndPassReceiver();
+    MainRunner()->PostTask(
+        FROM_HERE,
+        base::BindOnce(
+            [](scoped_refptr<Access> access,
+               mojo::PendingReceiver<blink::mojom::BrowserInterfaceBroker>
+                   receiver) {
+              mojo::MakeSelfOwnedReceiver(
+                  std::make_unique<Broker>(std::move(access)),
+                  std::move(receiver), MainRunner());
+            },
+            access_, broker.InitWithNewPipeAndPassReceiver()));
+    // Nobody is at the other end of this.
     mojo::PendingRemote<blink::mojom::DedicatedWorkerHost> host;
     std::ignore = host.InitWithNewPipeAndPassReceiver();
     base::WeakPtr<WorkerHostFactoryClient> self = weak_factory_.GetWeakPtr();
@@ -613,8 +690,18 @@ class WorkerHostFactoryClient final
   }
 
   const raw_ptr<blink::WebDedicatedWorker> worker_;  // It owns this.
+  const scoped_refptr<Access> access_;
   base::WeakPtrFactory<WorkerHostFactoryClient> weak_factory_{this};
 };
+
+scoped_refptr<Access> AccessFor(blink::ExecutionContext* context) {
+  std::vector<InterfaceBinder> binders;
+  binders.push_back(base::BindRepeating(&BindBlobUrlStoreForWorker));
+  binders.push_back(IndexedDbBinderFor(context));
+  binders.push_back(WebSocketBinderFor(context));
+  binders.push_back(WorkerBinderFor(context));
+  return base::MakeRefCounted<Access>(std::move(binders));
+}
 
 }  // namespace
 
@@ -628,7 +715,11 @@ CreateWorkerHostFactoryClient(blink::WebDedicatedWorker* worker) {
   if (!MainRunner()) {
     MainRunner() = base::SingleThreadTaskRunner::GetCurrentDefault();
   }
-  return std::make_unique<WorkerHostFactoryClient>(worker);
+  blink::ExecutionContext* context =
+      static_cast<blink::DedicatedWorker*>(worker)->GetExecutionContext();
+  return std::make_unique<WorkerHostFactoryClient>(
+      worker, emscripten_is_main_runtime_thread() ? AccessFor(context)
+                                                  : AccessOfThread());
 }
 
 scoped_refptr<blink::WebWorkerFetchContext> CreateWorkerFetchContext(
@@ -638,7 +729,8 @@ scoped_refptr<blink::WebWorkerFetchContext> CreateWorkerFetchContext(
   const blink::SecurityOrigin* top =
       local->Top()->GetSecurityContext()->GetSecurityOrigin();
   return base::MakeRefCounted<WorkerFetchContext>(
-      local->GetDocument()->SiteForCookies(), top->ToUrlOrigin());
+      local->GetDocument()->SiteForCookies(), top->ToUrlOrigin(),
+      AccessFor(local->DomWindow()));
 }
 
 }  // namespace manganese

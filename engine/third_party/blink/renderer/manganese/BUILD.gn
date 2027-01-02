@@ -121,6 +121,7 @@ executable("engine") {
     "host_fonts.h",
     "indexed_db.cc",
     "indexed_db.h",
+    "interface_binder.h",
     "fullscreen.cc",
     "host_media_source.cc",
     "host_media_source.h",
@@ -202,6 +203,8 @@ executable("engine") {
     "//v8",
   ]
 
+  inputs = [ "thread_stack.js" ]
+
   ldflags = [
     "--no-entry",
     # No thread is started in advance. shell/unshare.js runs the same file where
@@ -224,6 +227,8 @@ executable("engine") {
     "-sERROR_ON_UNDEFINED_SYMBOLS=0",
     "-Wl,--unresolved-symbols=ignore-all",
     "-sMODULARIZE",
+    "--post-js",
+    rebase_path("thread_stack.js", root_build_dir),
     "-sEXPORT_ES6",
     "-sFILESYSTEM=1",
     "-O1",
