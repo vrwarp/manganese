@@ -462,6 +462,10 @@ const checks = {
         }
         onkeydown = async ({ key }) => {
           if (key === 'c') return document.body.replaceChildren();
+          if (key === 'g') {
+            window.held = new Uint8Array(300 << 20);
+            return console.log('T held');
+          }
           const image = new Image();
           image.src = URL.createObjectURL(await canvas.convertToBlob());
           await image.decode();
@@ -478,11 +482,11 @@ const checks = {
       await area.waitFor();
       const text = await area.inputValue();
       await page.locator('dialog[open] button:has-text("Close")').click();
-      return (name) => {
+      return Object.assign((name) => {
         const found = new RegExp(`^ *${name} +([\\d.]+)`, 'm').exec(text);
         if (!found) throw new Error(`no ${name} in the report:\n${text}`);
         return Number(found[1]);
-      };
+      }, { text });
     };
     const before = await report();
     if (before('Engine, in all') < 200 || before('in use') < 20 ||
@@ -503,6 +507,7 @@ const checks = {
           before('Graphics')} to ${after('Graphics')}`);
     }
     // Nothing is drawn with it any more, nor is there any other frame.
+    await app.click(300, 400);
     await page.keyboard.press('c');
     await app.rest(27000);
     const left = await report();
@@ -510,6 +515,13 @@ const checks = {
         left('Graphics') > after('Graphics') - 15) {
       throw new Error(`of ${after('Graphics')} MB the GPU keeps ${
           left('Graphics')}, ${left('uploaded pictures')} of it pictures`);
+    }
+    // More than it starts with. The report says when it grew, and for what.
+    await app.click(300, 400);
+    await page.keyboard.press('g');
+    await app.hears('held');
+    if (!/^\d+ s: \d+ to \d+ MB: \d+ \d+/m.test((await report()).text)) {
+      throw new Error('the report does not say why the memory grew');
     }
     return app;
   },

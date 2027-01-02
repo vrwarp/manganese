@@ -8943,19 +8943,6 @@ WebRTC (third_party/webrtc_overrides)
 // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ==============================================================================
-Widevine Content Decryption Module (third_party/widevine)
-  https://chrome-internal.googlesource.com/chrome/deps/widevine/scripts.git
-
-Google LLC and its affiliates ("Google") own all legal right, title and
-interest in and to the content decryption module software ("Software") and
-related documentation, including any intellectual property rights in the
-Software. You may not use, modify, sell, or otherwise distribute the Software
-without a separate license agreement with Google.  The Software is not open
-source software.
-
-If you are interested in licensing the Software, please contact www.widevine.com
-
-==============================================================================
 woff2 (third_party/woff2)
   https://github.com/google/woff2
 

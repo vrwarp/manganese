@@ -57,7 +57,7 @@ export function createMemory({ send, about, own, view, countTabs }) {
     grew(text) {
       growth.push(`${Math.round(performance.now() / 1000)} s: ` +
                   text.replace('Memory grew from ', ''));
-      if (growth.length > 30) growth.shift();
+      if (growth.length > 60) growth.shift();
     },
     async show({ json, size, gpu }) {
       const { width, height } = view();

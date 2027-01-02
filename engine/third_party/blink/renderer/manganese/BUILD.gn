@@ -243,6 +243,10 @@ executable("engine") {
     # For each thread. Blink asks for no size of its own.
     "-sDEFAULT_PTHREAD_STACK_SIZE=4194304",
     "-sINITIAL_MEMORY=268435456",
+
+    # 32 MB more at a time. Otherwise it is a fifth of what there is, up to 96 MB,
+    # and what was once taken is never given back.
+    "-sMEMORY_GROWTH_LINEAR_STEP=33554432",
     "-sMAXIMUM_MEMORY=2GB",
     "-sEXPORTED_FUNCTIONS=_malloc,_free",
     "-sEXPORTED_RUNTIME_METHODS=HEAPU8,UTF8ToString,stringToUTF8,lengthBytesUTF8",

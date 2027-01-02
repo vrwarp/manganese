@@ -13,7 +13,8 @@ const line = (name, bytes, more = '') =>
     `${name.padEnd(30)}${mb(bytes)}${more && `   ${more}`}`;
 
 // `screen` is the bytes of one picture of the whole view.
-export function describeMemory({ parts, size, gpu, screen, tabs, about }) {
+export function describeMemory({ parts, size, gpu, screen, tabs, about,
+                                 growth = [] }) {
   return [
     about,
     `Tabs: ${tabs}. Started ${Math.round(performance.now() / 1000)} s ago. ` +
@@ -42,6 +43,7 @@ export function describeMemory({ parts, size, gpu, screen, tabs, about }) {
       line("  Skia's own, with pictures", parts.skia),
       line('And the screen, about', 3 * screen, 'three pictures of it'),
     ] : ['No GPU is used'],
+    ...growth.length ? ['', 'How the engine came to its size:', ...growth] : [],
   ].join('\n');
 }
 
@@ -49,12 +51,18 @@ export function describeMemory({ parts, size, gpu, screen, tabs, about }) {
 // what runs the engine.
 export function createMemory({ send, about, own, view, countTabs }) {
   const report = createReport('Memory report');
+  const growth = [];  // What the engine said, with when.
   return {
     ask() { send('memory'); },
+    grew(text) {
+      growth.push(`${Math.round(performance.now() / 1000)} s: ` +
+                  text.replace('Memory grew from ', ''));
+      if (growth.length > 60) growth.shift();
+    },
     async show({ json, size, gpu }) {
       const { width, height } = view();
       report.show(describeMemory({
-        parts: JSON.parse(json), size, gpu: gpu ?? await own(), about: about(),
+        growth, parts: JSON.parse(json), size, gpu: gpu ?? await own(), about: about(),
         screen: width * height * 4, tabs: countTabs(),
       }));
     },

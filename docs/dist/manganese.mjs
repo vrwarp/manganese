@@ -6920,7 +6920,7 @@ var UTF8ToString_cache = {};
    */ var UTF8ToString = (ptr, maxBytesToRead, ignoreNul) => {
   // Only cache full string reads (when maxBytesToRead is omitted).
   // We use `== null` here since its shorter than `=== undefined`
-  var useCache = maxBytesToRead == null && ptr >= 1024 && ptr < 21624304;
+  var useCache = maxBytesToRead == null && ptr >= 1024 && ptr < 21654240;
   if (useCache) {
     var rtn = UTF8ToString_cache[ptr];
     if (rtn != null) {
@@ -9421,10 +9421,8 @@ var _emscripten_resize_heap = requestedSize => {
   // reservation that fails, cut down on the attempted size and reserve a
   // smaller bump instead. (max 3 times, chosen somewhat arbitrarily)
   for (var cutDown = 1; cutDown <= 4; cutDown *= 2) {
-    var overGrownHeapSize = oldSize * (1 + .2 / cutDown);
-    // ensure geometric growth
-    // but limit overreserving (default to capping at +96MB overgrowth at most)
-    overGrownHeapSize = Math.min(overGrownHeapSize, requestedSize + 100663296);
+    var overGrownHeapSize = oldSize + 33554432 / cutDown;
+    // ensure linear growth
     var newSize = Math.min(maxHeapSize, alignMemory(Math.max(requestedSize, overGrownHeapSize), 65536));
     var replacement = growMemory(newSize);
     if (replacement) {
@@ -14356,6 +14354,22 @@ if (!ENVIRONMENT_IS_PTHREAD) {
       // The one that has just come, as others can be promised (workers.cc).
       terminateWorker(PThread.unusedWorkers.pop());
     }
+  };
+}
+
+// The engine's memory never shrinks, so what made it grow is worth knowing. Says
+// how far and for what, by the numbers of the functions: a build of the same
+// version has their names. Any thread may be the one. For the memory report.
+{
+  // Not emscripten_resize_heap, which the engine has been given by now.
+  const grow = growMemory;
+  growMemory = size => {
+    const before = wasmMemory.buffer.byteLength;
+    const grown = grow(size);
+    const functions = [ ...(new Error).stack.matchAll(/wasm-function\[(\d+)\]/g) ].map(match => match[1]);
+    const all = functions.filter((one, i) => one !== functions[i - 1]);
+    err(`Memory grew from ${before >> 20} to ${wasmMemory.buffer.byteLength >> 20} MB: ${all.slice(0, 24).join(" ")}`);
+    return grown;
   };
 }
 
