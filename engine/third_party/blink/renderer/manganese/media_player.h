@@ -27,6 +27,9 @@ std::unique_ptr<blink::WebMediaPlayer> CreateHostMediaPlayer(
 // wants its pixels.
 void SetPaintingForGpu(bool painting);
 
+// Whether videos have layers of the compositor's, for good.
+void SetVideoLayers(bool on);
+
 }  // namespace manganese
 
 #endif  // THIRD_PARTY_BLINK_RENDERER_MANGANESE_MEDIA_PLAYER_H_

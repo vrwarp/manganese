@@ -1,0 +1,37 @@
+# Copyright 2027 The Manganese Authors
+# Use of this source code is governed by a BSD-style license that can be
+# found in the LICENSE file.
+
+declare_args() {
+  # Runs each piece of translated code a second time in the simulator and aborts
+  # if they differ. Very slow.
+  manganese_verify_translation = false
+}
+
+action("translate_builtins") {
+  script = "translate_builtins.py"
+  inputs = [
+    "$root_gen_dir/v8/embedded.S",
+    "builtins.txt",
+  ]
+  outputs = [ "$target_gen_dir/translated_builtins.cc" ]
+  args = [
+    rebase_path(inputs[0], root_build_dir),
+    rebase_path(inputs[1], root_build_dir),
+    rebase_path(outputs[0], root_build_dir),
+  ]
+  deps = [ "//v8:run_mksnapshot_default" ]
+}
+
+source_set("translator") {
+  sources = [
+    "translated-code-internal.h",
+    "translated-code.cc",
+    "translated-code.h",
+  ]
+  sources += get_target_outputs(":translate_builtins")
+  deps = [ ":translate_builtins" ]
+  if (manganese_verify_translation) {
+    defines = [ "MANGANESE_VERIFY_TRANSLATION" ]
+  }
+}

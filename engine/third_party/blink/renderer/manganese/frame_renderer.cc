@@ -15,8 +15,10 @@
 #include "components/viz/common/quads/solid_color_draw_quad.h"
 #include "components/viz/common/quads/texture_draw_quad.h"
 #include "components/viz/common/quads/tile_draw_quad.h"
+#include "components/viz/common/quads/video_hole_draw_quad.h"
 #include "components/viz/common/resources/transferable_resource.h"
 #include "third_party/blink/renderer/manganese/gpu_presenter.h"
+#include "third_party/blink/renderer/manganese/video_layer.h"
 #include "third_party/skia/include/core/SkColorFilter.h"
 #include "third_party/skia/include/core/SkImageFilter.h"
 #include "third_party/skia/include/core/SkMaskFilter.h"
@@ -184,12 +186,23 @@ void FrameRenderer::DrawQuad(const viz::DrawQuad& quad, SkCanvas* canvas) {
                     texture.nearest_neighbor, paint, canvas);
       break;
     }
+    case viz::DrawQuad::Material::kVideoHole: {
+      sk_sp<SkImage> image = FindVideoPicture(
+          viz::VideoHoleDrawQuad::MaterialCast(&quad)->overlay_plane_id);
+      if (!image) {
+        break;
+      }
+      const gfx::RectF whole(image->width(), image->height());
+      DrawImageQuad(quad, std::move(image), VisibleSource(quad, whole),
+                    /*nearest=*/false, paint, canvas);
+      break;
+    }
     case viz::DrawQuad::Material::kCompositorRenderPass:
       DrawPassQuad(*viz::CompositorRenderPassDrawQuad::MaterialCast(&quad),
                    paint, canvas);
       break;
     default:
-      // Borders are a debugging aid, and the rest is video or other processes'.
+      // Borders are a debugging aid, and the rest is other processes'.
       break;
   }
 }

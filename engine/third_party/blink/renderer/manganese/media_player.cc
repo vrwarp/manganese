@@ -30,6 +30,7 @@
 #include "cc/paint/paint_canvas.h"
 #include "cc/paint/paint_flags.h"
 #include "cc/paint/paint_image.h"
+#include "cc/layers/layer.h"
 #include "cc/paint/paint_image_builder.h"
 #include "media/base/media_track.h"
 #include "media/base/video_frame.h"
@@ -51,6 +52,7 @@
 #include "third_party/blink/renderer/manganese/compositor_thread.h"
 #include "third_party/blink/renderer/manganese/gpu_presenter.h"
 #include "third_party/blink/renderer/manganese/sent_video.h"
+#include "third_party/blink/renderer/manganese/video_layer.h"
 #include "third_party/blink/renderer/manganese/host_media_source.h"
 #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
 #include "third_party/blink/renderer/platform/heap/persistent.h"
@@ -141,6 +143,7 @@ namespace {
 class HostMediaPlayer;
 
 bool g_painting_for_gpu = false;
+bool g_video_layers = false;
 
 std::map<int, HostMediaPlayer*>& Players() {
   static base::NoDestructor<std::map<int, HostMediaPlayer*>> players;
@@ -352,7 +355,11 @@ class HostMediaPlayer final : public blink::WebMediaPlayer,
     media_time_ = media_time;
     presented_ = static_cast<uint32_t>(presented);
     base::WeakPtr<HostMediaPlayer> self = weak_factory_.GetWeakPtr();
-    client_->Repaint();
+    if (!g_video_layers) {
+      client_->Repaint();
+    } else if (ShowInLayer()) {
+      client_->Repaint();  // Its place in the page is new, or its shape.
+    }
     if (self && frame_wanted_) {
       frame_wanted_ = false;
       // A page that only listens for frames still uses them.
@@ -613,8 +620,11 @@ class HostMediaPlayer final : public blink::WebMediaPlayer,
     if (frame_size_.IsEmpty()) {
       return;
     }
-    const cc::PaintImage& image =
-        g_painting_for_gpu ? TextureImage() : BitmapImage();
+    // The page has a layer for it where there are any: then this is for a canvas,
+    // or for what else draws on the CPU.
+    const cc::PaintImage& image = g_painting_for_gpu && !g_video_layers
+                                      ? TextureImage()
+                                      : BitmapImage();
     if (!image) {
       return;
     }
@@ -741,6 +751,33 @@ class HostMediaPlayer final : public blink::WebMediaPlayer,
 
   void PaintAgain() { client_->Repaint(); }
 
+  // Gives the newest frame to the compositor. Returns whether the page has to be
+  // painted again for it.
+  bool ShowInLayer() {
+    const bool resized = texture_size_ != frame_size_;
+    TextureImage();
+    if (!texture_) {
+      return true;
+    }
+    const bool is_first = !picture_;
+    if (is_first) {
+      // The host sends no more frames until the last was drawn.
+      picture_ = std::make_unique<VideoPicture>(base::BindRepeating(
+          [](base::WeakPtr<HostMediaPlayer> self) {
+            if (self) {
+              manganese_js_media_taken(self->id_);
+            }
+          },
+          weak_factory_.GetWeakPtr()));
+    }
+    picture_->Show(texture_->image());
+    if (is_first) {
+      layer_ = picture_->CreateLayer();
+      client_->SetCcLayer(layer_.get());
+    }
+    return is_first || resized;
+  }
+
   // The newest frame, copied by the host straight into a texture.
   const cc::PaintImage& TextureImage() {
     const bool resized = texture_size_ != frame_size_;
@@ -770,7 +807,9 @@ class HostMediaPlayer final : public blink::WebMediaPlayer,
       if (!texture_->Upload(id_)) {
         texture_size_ = gfx::Size();  // The next frame may fare better.
       }
-      manganese_js_media_taken(id_);
+      if (!g_video_layers) {
+        manganese_js_media_taken(id_);
+      }
     }
     return texture_image_;
   }
@@ -794,6 +833,11 @@ class HostMediaPlayer final : public blink::WebMediaPlayer,
   void Close() {
     if (!client_) {
       return;
+    }
+    if (layer_) {
+      client_->SetCcLayer(nullptr);
+      layer_ = nullptr;
+      picture_ = nullptr;
     }
     client_ = nullptr;
     Players().erase(id_);
@@ -851,6 +895,9 @@ class HostMediaPlayer final : public blink::WebMediaPlayer,
   std::unique_ptr<VideoTexture> texture_;
   cc::PaintImage texture_image_;
   gfx::Size texture_size_;
+  // With the compositor: shows that texture.
+  std::unique_ptr<VideoPicture> picture_;
+  scoped_refptr<cc::Layer> layer_;
   unsigned texture_frame_ = 0;  // `frames_` when it was last copied.
   cc::PaintImage bitmap_image_;
   unsigned bitmap_frame_ = 0;
@@ -861,6 +908,10 @@ class HostMediaPlayer final : public blink::WebMediaPlayer,
 };
 
 }  // namespace
+
+void SetVideoLayers(bool on) {
+  g_video_layers = on;
+}
 
 void SetPaintingForGpu(bool painting) {
   g_painting_for_gpu = painting;

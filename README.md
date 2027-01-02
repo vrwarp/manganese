@@ -77,13 +77,15 @@ not offered with a `#token=` in the address, which an installed app would lose.
 | Part | What it is |
 | --- | --- |
 | `engine/` | The embedder: Blink's renderer with no browser process or threads, a compositor behind a setting, and stand-ins for the services those provide |
-| `patches/` | Changes to Chromium. V8 generates 32-bit ARM code and runs it in its own ARM simulator, compiled to WebAssembly; pages can use WebAssembly too |
+| `patches/` | Changes to Chromium. V8 generates 32-bit ARM code and runs it in its own ARM simulator, compiled to WebAssembly. Its built-in functions are WebAssembly themselves, made of their ARM code when the engine is built; pages can use WebAssembly too |
 | `shell/` | The page around the engine, and the Worker it runs in. In Safari the page makes the engine's WebGPU calls for it, because Safari copies what a Worker draws |
 | `relay/` | A Wisp server for each user to run. No dependencies |
 | `tls/` | The page's TLS client: Chromium's BoringSSL and root certificates |
 | `tools/` | Setting up, building, packaging and checking |
 
-Page JavaScript therefore runs at a small fraction of native speed. Tailwind's
+Page JavaScript therefore runs at a fraction of native speed: Speedometer 3.1 gives
+2.7 on an M1 iPad Pro, where Safari itself gets 24. Before the built-in functions
+were translated it gave 1.7, and these times are from then: Tailwind's
 in-browser compiler, which most of the test pages use, takes about 2.5 seconds
 on the build machine (software GPU aside),
 and restoring a small photo with OpenCV takes up to half a minute.
@@ -222,8 +224,9 @@ Chromium.
   your browser's, a directory to a site; its files are held in memory while
   written (512 MB at most), handles cannot be stored in IndexedDB, and
   `navigator.storage.estimate()` counts only those files.
-- The JavaScript engine is the slow part. The plan's next step for it is
-  generating WebAssembly instead of ARM code.
+- The JavaScript engine is the slow part. What V8 compiles while
+  a page runs is still ARM code in a simulator; the
+  [next step](reports/JavaScript%20engine%20design.md) is to translate that too.
 
 More in the [implementation plan](reports/Manganese%20implementation%20plan.md)
 and the [research behind it](research_notes/Manganese%20implementation%20plan/).

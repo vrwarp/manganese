@@ -12,12 +12,14 @@
 #include <utility>
 
 #include "base/functional/callback.h"
+#include "base/memory/raw_ptr.h"
 #include "base/no_destructor.h"
 #include "base/synchronization/lock.h"
 #include "base/task/single_thread_task_runner.h"
 #include "cc/raster/playback_image_provider.h"
 #include "third_party/blink/renderer/manganese/compositor_thread.h"
 #include "third_party/blink/renderer/manganese/gpu_presenter.h"
+#include "third_party/blink/renderer/manganese/video_layer.h"
 #include "third_party/skia/include/core/SkColorSpace.h"
 #include "third_party/skia/include/core/SkImage.h"
 #include "third_party/skia/include/core/SkImageGenerator.h"
@@ -36,6 +38,7 @@ namespace {
 // A video whose frames another thread sends here. Found by the image that
 // stands for it.
 struct SentVideo {
+  raw_ptr<const SkImage> image = nullptr;  // What stands for it.
   std::unique_ptr<VideoTexture> texture;
   base::RepeatingClosure missed;
   scoped_refptr<base::SingleThreadTaskRunner> missed_runner;
@@ -79,6 +82,7 @@ class SentVideoTexture final : public VideoTexture {
                               kOpaque_SkAlphaType, SkColorSpace::MakeSRGB())))) {
     base::AutoLock hold(SentLock());
     SentVideo& video = SentVideos()[image_->uniqueID()];
+    video.image = image_.get();
     video.missed = std::move(missed);
     video.missed_runner = base::SingleThreadTaskRunner::GetCurrentDefault();
   }
@@ -119,6 +123,14 @@ std::unique_ptr<VideoTexture> CreateVideoTextureOnCompositorThread(
   return std::make_unique<SentVideoTexture>(width, height, std::move(missed));
 }
 
+sk_sp<SkImage> FindSentTexture(const SkImage* image) {
+  base::AutoLock hold(SentLock());
+  const auto found = SentVideos().find(image->uniqueID());
+  return found == SentVideos().end() || !found->second.texture
+             ? nullptr
+             : found->second.texture->image();
+}
+
 bool AreVideoFramesComing() {
   return g_coming > 0;
 }
@@ -128,22 +140,27 @@ extern "C" EMSCRIPTEN_KEEPALIVE void manganese_video_frame(uint32_t id,
                                                            int width,
                                                            int height) {
   --g_coming;
-  base::AutoLock hold(SentLock());
-  const auto found = SentVideos().find(id);
-  if (found == SentVideos().end()) {
-    return;
+  const SkImage* stands_for_it;
+  {
+    base::AutoLock hold(SentLock());
+    const auto found = SentVideos().find(id);
+    if (found == SentVideos().end()) {
+      return;
+    }
+    SentVideo& video = found->second;
+    if (!video.texture) {
+      video.texture = VideoTexture::Create(width, height);
+    }
+    if (video.texture) {
+      video.texture->Upload(0);
+    }
+    ++video.came;
+    if (std::exchange(video.was_missed, false)) {
+      video.missed_runner->PostTask(FROM_HERE, video.missed);
+    }
+    stands_for_it = video.image;
   }
-  SentVideo& video = found->second;
-  if (!video.texture) {
-    video.texture = VideoTexture::Create(width, height);
-  }
-  if (video.texture) {
-    video.texture->Upload(0);
-  }
-  ++video.came;
-  if (std::exchange(video.was_missed, false)) {
-    video.missed_runner->PostTask(FROM_HERE, video.missed);
-  }
+  RedrawVideo(stands_for_it);
 }
 
 }  // namespace manganese

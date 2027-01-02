@@ -585,6 +585,11 @@ const COMPOSITOR = 'manganese:compositor';
 const compositor = parameters.has('compositor')
     ? parameters.get('compositor') === '1'
     : localStorage.getItem(COMPOSITOR) === 'on';
+// V8's built-in functions as WebAssembly, and not in its simulator.
+const TRANSLATED = 'manganese:translated';
+const translated = parameters.has('translated')
+    ? parameters.get('translated') !== '0'
+    : localStorage.getItem(TRANSLATED) !== 'off';
 const COMPOSITOR_THREAD = 'manganese:compositor-thread';
 const compositorThread = parameters.has('compositor-thread')
     ? parameters.get('compositor-thread') === '1'
@@ -597,13 +602,14 @@ const settings = createSettings({
     if (text) localStorage.setItem(USER_AGENT, text);
     else localStorage.removeItem(USER_AGENT);
   },
-  isStatic, token: parameters.get('token'), scale, compositor,
+  isStatic, token: parameters.get('token'), scale, compositor, translated,
   setScale(value) {
     scale = value;
     localStorage.setItem(SCALE, scale);
     sendSizes();
   },
   setCompositor(on) { localStorage.setItem(COMPOSITOR, on ? 'on' : 'off'); },
+  setTranslated(on) { localStorage.setItem(TRANSLATED, on ? 'on' : 'off'); },
   compositorThread,
   setCompositorThread(on) {
     localStorage.setItem(COMPOSITOR_THREAD, on ? 'on' : 'off');
@@ -648,7 +654,8 @@ const about = () => {
   const { width, height } = viewSize();
   return `manganese: ${$('version').textContent}. View: ${width}x${height} at ` +
         `${scale}. Compositor: ${
-            !compositor ? 'off' : line ? 'on its own thread' : 'on'}\n` +
+            !compositor ? 'off' : line ? 'on its own thread' : 'on'}. ` +
+        `Faster scripts: ${translated ? 'on' : 'off'}\n` +
         `Browser: ${navigator.userAgent}`;
 };
 let threadTiming;
@@ -1098,6 +1105,7 @@ worker.postMessage({
   relay, packed: isStatic, compositor, mediaTypes: media.playableTypes(),
   // For tests: how many of the engine's calls may nest. See calls.js.
   stack: Number(parameters.get('stack')) || undefined,
+  translated,
   compositorPort: line?.port2,
   // For tests: 0 is what browsers that cannot share memory get.
   threads: parameters.get('threads') !== '0',

@@ -13,6 +13,7 @@
 #include <malloc.h>
 #include <stdint.h>
 
+#include "manganese/translator/translated-code.h"
 #include "base/memory/discardable_memory_allocator.h"
 #include "base/containers/span.h"
 #include "base/no_destructor.h"
@@ -97,6 +98,7 @@ class Engine final {
     composited_ = use_compositor && has_gpu_;
     // For good: the compositor has pages painted whenever tasks run.
     SetPaintingForGpu(composited_);
+    SetVideoLayers(composited_);
     Tab::Initialize(scheduler, composited_);
     Resize(width, height, scale);
     // Lets idle callbacks run whenever nothing else is ready. Nothing ends the
@@ -633,6 +635,11 @@ blink::WebViewImpl* ActiveView() {
 using manganese::Engine;
 
 extern "C" {
+
+// Before manganese_start(): whether V8's built-in functions run as WebAssembly.
+EMSCRIPTEN_KEEPALIVE void manganese_set_translated(int on) {
+  manganese::translated::Enable(on);
+}
 
 EMSCRIPTEN_KEEPALIVE int manganese_add_font(const uint8_t* bytes, int length) {
   // SAFETY: the host passes a buffer it allocated with this length.

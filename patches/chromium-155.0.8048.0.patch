@@ -5880,17 +5880,19 @@ index da85ced..bb34907 100644
    bool is_inside_fragment_child = false;
    if (pre_paint_info) {
 diff --git a/third_party/blink/renderer/core/paint/video_painter.cc b/third_party/blink/renderer/core/paint/video_painter.cc
-index d1f3b52..8e22968 100644
+index d1f3b52..2dd1d39 100644
 --- a/third_party/blink/renderer/core/paint/video_painter.cc
 +++ b/third_party/blink/renderer/core/paint/video_painter.cc
-@@ -80,6 +80,11 @@ void VideoPainter::PaintReplaced(const PaintInfo& paint_info,
+@@ -80,6 +80,13 @@ void VideoPainter::PaintReplaced(const PaintInfo& paint_info,
    bool paint_with_foreign_layer = paint_info.phase == PaintPhase::kForeground &&
                                    !should_display_poster &&
                                    !force_software_video_paint;
 +#if defined(__EMSCRIPTEN__)
-+  // No compositor submits frames: the frame is painted with everything else.
-+  paint_with_foreign_layer = false;
-+  force_software_video_paint = !should_display_poster;
++  // Without the compositor a video has no layer, and its frame is painted with
++  // everything else.
++  paint_with_foreign_layer &= !!layout_video_.MediaElement()->CcLayer();
++  force_software_video_paint =
++      !should_display_poster && !paint_with_foreign_layer;
 +#endif
    if (paint_with_foreign_layer) {
      if (cc::Layer* layer = layout_video_.MediaElement()->CcLayer()) {
@@ -12737,7 +12739,7 @@ index c5d1962..3b5dad7 100644
  
 +not_needed([ "views_perftests_target_name" ])
 diff --git a/v8/BUILD.gn b/v8/BUILD.gn
-index dd60682..71706a2 100644
+index dd60682..6c00491 100644
 --- a/v8/BUILD.gn
 +++ b/v8/BUILD.gn
 @@ -43,7 +43,7 @@ if (!build_with_v8_embedder && !(defined(build_with_node) && build_with_node)) {
@@ -12796,7 +12798,17 @@ index dd60682..71706a2 100644
  
        "--embedded_src",
        rebase_path("$target_gen_dir/embedded${suffix}.${ext}", root_build_dir),
-@@ -7626,6 +7641,11 @@ v8_component("v8_libbase") {
+@@ -3512,6 +3527,9 @@ v8_source_set("v8_snapshot") {
+   public = []
+ 
+   sources = [ "src/init/setup-isolate-deserialize.cc" ]
++  if (is_wasm) {
++    deps += [ "//manganese/translator" ]
++  }
+   if (emit_builtins_as_inline_asm) {
+     deps += [ ":asm_to_inline_asm_default" ]
+     sources += [ "$target_gen_dir/embedded.cc" ]
+@@ -7626,6 +7644,11 @@ v8_component("v8_libbase") {
        "dl",
        "rt",
      ]
@@ -12808,7 +12820,7 @@ index dd60682..71706a2 100644
    } else if (current_os == "aix") {
      sources += [
        "src/base/debug/stack_trace_posix.cc",
-@@ -7915,6 +7935,8 @@ v8_source_set("v8_heap_base") {
+@@ -7915,6 +7938,8 @@ v8_source_set("v8_heap_base") {
      }
    } else if (current_cpu == "x86") {
      sources += [ "src/heap/base/asm/ia32/push_registers_asm.cc" ]
@@ -12817,7 +12829,7 @@ index dd60682..71706a2 100644
    } else if (current_cpu == "arm") {
      sources += [ "src/heap/base/asm/arm/push_registers_asm.cc" ]
    } else if (current_cpu == "arm64") {
-@@ -8436,26 +8458,138 @@ want_v8_shell =
+@@ -8436,26 +8461,138 @@ want_v8_shell =
       v8_toolset_for_shell == "host") ||
      (current_toolchain != host_toolchain && v8_toolset_for_shell == "target")
  
@@ -12837,11 +12849,11 @@ index dd60682..71706a2 100644
 +    # Custom dependency from directory under v8/custom_deps.
 +    deps += [ v8_custom_deps ]
 +  }
-+
+ 
 +  if (want_v8_shell) {
 +    deps += [ ":v8_shell" ]
 +  }
- 
++
 +  if (v8_check_header_includes) {
 +    deps += [ ":check_headers" ]
 +  }
@@ -12915,7 +12927,7 @@ index dd60682..71706a2 100644
  
 +group("v8_clusterfuzz") {
 +  testonly = true
- 
++
 +  deps = [
 +    ":d8",
 +    ":v8_clusterfuzz_fallbacks",
@@ -12925,7 +12937,7 @@ index dd60682..71706a2 100644
 +  if (!build_with_chromium && !build_with_v8_embedder && !build_with_node) {
 +    deps += [ ":v8_clusterfuzz_test262_fallbacks" ]
 +  }
-+
+ 
 +  if (v8_multi_arch_build) {
 +    deps += [
 +      ":d8(//build/toolchain/linux:clang_x64)",
@@ -12941,7 +12953,7 @@ index dd60682..71706a2 100644
  # a fast overall compile time.
 +group("v8_gcc_light") {
 +  testonly = true
-+
+ 
 +  deps = [ ":d8" ]
 +}
  
@@ -12949,7 +12961,7 @@ index dd60682..71706a2 100644
 +  testonly = true
  
 +  deps = [ ":d8" ]
- 
++
 +  if (!is_win) {
 +    # On windows, cctest doesn't link with v8_static_library.
 +    deps += [ "test/cctest" ]
@@ -12958,7 +12970,7 @@ index dd60682..71706a2 100644
  
  # TODO(dglazkov): Remove the "!build_with_chromium" condition once this clause
  # is removed from Chromium.
-@@ -8464,15 +8598,74 @@ if (is_fuchsia && !build_with_chromium) {
+@@ -8464,15 +8601,74 @@ if (is_fuchsia && !build_with_chromium) {
    import("//third_party/fuchsia-sdk/sdk/build/component.gni")
    import("//third_party/fuchsia-sdk/sdk/build/package.gni")
  
@@ -13035,13 +13047,13 @@ index dd60682..71706a2 100644
  if (is_component_build) {
    v8_component("v8") {
      sources = [ "src/utils/v8dll-main.cc" ]
-@@ -8489,7 +8682,28 @@ if (is_component_build) {
+@@ -8489,7 +8685,28 @@ if (is_component_build) {
      public_configs = [ ":external_config" ]
    }
  
 +  v8_component("v8_for_testing") {
 +    testonly = true
- 
++
 +    sources = [ "src/utils/v8dll-main.cc" ]
 +
 +    public_deps = [
@@ -13058,13 +13070,13 @@ index dd60682..71706a2 100644
 +    }
 +
 +    configs = [ ":internal_config" ]
-+
+ 
 +    public_configs = [ ":external_config" ]
 +  }
  
    v8_component("cppgc") {
      public_deps = [ ":cppgc_base" ]
-@@ -8503,10 +8717,24 @@ if (is_component_build) {
+@@ -8503,10 +8720,24 @@ if (is_component_build) {
    }
  
    if (cppgc_is_standalone) {
@@ -13089,7 +13101,7 @@ index dd60682..71706a2 100644
  } else {
    group("v8") {
      public_deps = [
-@@ -8517,7 +8745,23 @@ if (is_component_build) {
+@@ -8517,7 +8748,23 @@ if (is_component_build) {
      public_configs = [ ":external_config" ]
    }
  
@@ -13113,15 +13125,15 @@ index dd60682..71706a2 100644
  
    group("cppgc") {
      public_deps = [ ":cppgc_base" ]
-@@ -8530,10 +8774,22 @@ if (is_component_build) {
+@@ -8530,10 +8777,22 @@ if (is_component_build) {
    }
  
    if (cppgc_is_standalone) {
 +    group("cppgc_for_testing") {
 +      testonly = true
-+
-+      public_deps = [ ":cppgc_base" ]
  
++      public_deps = [ ":cppgc_base" ]
++
 +      public_configs = [ ":external_config" ]
 +    }
    }
@@ -13136,7 +13148,35 @@ index dd60682..71706a2 100644
  }
  
  v8_executable("d8") {
-@@ -8733,38 +8989,142 @@ template("v8_fuzzer") {
+@@ -8592,6 +8851,27 @@ v8_executable("d8") {
+     deps += [ ":zoslib" ]
+   }
+ 
++  if (is_wasm) {
++    # For V8's tests, under Node: tools/check_mjsunit.mjs of manganese.
++    ldflags = [
++      "-pthread",
++      "-sPTHREAD_POOL_SIZE=0",
++      "-sENVIRONMENT=node",
++      "-sNODERAWFS=1",
++      "-sEXIT_RUNTIME=1",
++      "-sSTACK_SIZE=8388608",
++      "-sINITIAL_MEMORY=268435456",
++      "-sMAXIMUM_MEMORY=2GB",
++      "-sALLOW_MEMORY_GROWTH=1",
++      "-sERROR_ON_UNDEFINED_SYMBOLS=0",
++      "-Wl,--unresolved-symbols=ignore-all",
++      "-O1",
++      "--profiling-funcs",
++    ]
++    deps += [ "//manganese/translator" ]
++    sources += [ "//manganese/d8_hooks.cc" ]
++  }
++
+   # TODO(crbug.com/40031409): Fix code that adds exit-time destructors and
+   # enable the diagnostic by removing this line.
+   configs += [ "//build/config/compiler:no_exit_time_destructors" ]
+@@ -8733,38 +9013,142 @@ template("v8_fuzzer") {
    }
  }
  
@@ -13254,7 +13294,7 @@ index dd60682..71706a2 100644
 +      "test/common/wasm/wasm-run-utils.h",
 +      "tools/wasm/mjsunit-module-disassembler-impl.h",
 +    ]
-+
+ 
 +    deps = [
 +      ":fuzzer_support",
 +      ":generate_bytecode_builtins_list",
@@ -13273,7 +13313,7 @@ index dd60682..71706a2 100644
 +      ":v8_abseil",
 +      ":v8_maybe_icu",
 +    ]
- 
++
 +    configs = [
 +      ":external_config",
 +      ":internal_config_base",
@@ -13282,7 +13322,7 @@ index dd60682..71706a2 100644
  
    template("v8_wasm_fuzzer") {
      forward_variables_from(invoker, "*")
-@@ -8841,10 +9201,24 @@ if (v8_enable_webassembly) {
+@@ -8841,10 +9225,24 @@ if (v8_enable_webassembly) {
    }  # v8_wasm_random_fuzzers
  }
  
@@ -14327,8 +14367,37 @@ index 67cfca8..5a4c265 100644
    ScriptCompileTimerScope compile_timer(isolate, no_cache_reason,
                                          compilation_details);
  
+diff --git a/v8/src/d8/d8.cc b/v8/src/d8/d8.cc
+index f8c4b30..28d34e6 100644
+--- a/v8/src/d8/d8.cc
++++ b/v8/src/d8/d8.cc
+@@ -59,6 +59,12 @@
+ #include "src/compiler-dispatcher/optimizing-compile-dispatcher.h"
+ #include "src/d8/d8-console.h"
+ #include "src/d8/d8-platforms.h"
++#if defined(__EMSCRIPTEN__)
++#include <emscripten.h>
++
++#include "manganese/translator/translated-code.h"
++#endif
++
+ #include "src/d8/d8.h"
+ #include "src/debug/debug-interface.h"
+ #include "src/deoptimizer/deoptimizer.h"
+@@ -7960,6 +7966,11 @@ void ConfigurePartitionAllocIfEnabled() {
+ }  // namespace
+ 
+ int Shell::Main(int argc, char* argv[]) {
++#if defined(__EMSCRIPTEN__)
++  // tools/check_mjsunit.mjs of manganese runs each test both ways.
++  manganese::translated::Enable(
++      EM_ASM_INT({ return process.env.MANGANESE_TRANSLATED ? 1 : 0; }));
++#endif
+   ConfigurePartitionAllocIfEnabled();
+   v8::base::EnsureConsoleOutput();
+ 
 diff --git a/v8/src/execution/arm/simulator-arm.cc b/v8/src/execution/arm/simulator-arm.cc
-index 2ca9199..a0a0236 100644
+index 2ca9199..a3f808e 100644
 --- a/v8/src/execution/arm/simulator-arm.cc
 +++ b/v8/src/execution/arm/simulator-arm.cc
 @@ -4,10 +4,17 @@
@@ -14349,7 +14418,17 @@ index 2ca9199..a0a0236 100644
  #include <stdarg.h>
  #include <stdlib.h>
  
-@@ -1714,6 +1721,173 @@ using SimulatorRuntimeDirectGetterCall = int32_t (*)(int32_t arg0,
+@@ -31,6 +38,9 @@
+ #include "src/runtime/runtime-utils.h"
+ #include "src/utils/ostreams.h"
+ #include "src/utils/utils.h"
++#if V8_HOST_ARCH_WASM32
++#include "manganese/translator/translated-code.h"
++#endif
+ 
+ // Only build the simulator if not compiling for real ARM hardware.
+ namespace v8 {
+@@ -1714,6 +1724,173 @@ using SimulatorRuntimeDirectGetterCall = int32_t (*)(int32_t arg0,
  using SimulatorRuntimeDirectSetterCall = int32_t (*)(int32_t arg0, int32_t arg1,
                                                       int32_t arg2);
  
@@ -14523,7 +14602,7 @@ index 2ca9199..a0a0236 100644
  // Separate for fine-grained UBSan blocklisting. Casting any given C++
  // function to {SimulatorRuntimeCall} is undefined behavior; but since
  // the target function can indeed be any function that's exposed via
-@@ -1725,11 +1899,18 @@ int64_t UnsafeGenericFunctionCall(intptr_t function, int32_t arg0, int32_t arg1,
+@@ -1725,11 +1902,18 @@ int64_t UnsafeGenericFunctionCall(intptr_t function, int32_t arg0, int32_t arg1,
                                    int32_t arg11, int32_t arg12, int32_t arg13,
                                    int32_t arg14, int32_t arg15, int32_t arg16,
                                    int32_t arg17, int32_t arg18, int32_t arg19) {
@@ -14542,7 +14621,7 @@ index 2ca9199..a0a0236 100644
  }
  
  // Software interrupt instructions are used by the simulator to call into the
-@@ -1738,6 +1919,14 @@ void Simulator::SoftwareInterrupt(Instruction* instr) {
+@@ -1738,6 +1922,14 @@ void Simulator::SoftwareInterrupt(Instruction* instr) {
    int svc = instr->SvcValue();
    switch (svc) {
      case kCallRtRedirected: {
@@ -14557,7 +14636,7 @@ index 2ca9199..a0a0236 100644
        // Check if stack is aligned. Error if not aligned is reported below to
        // include information on the function called.
        bool stack_aligned =
-@@ -1819,9 +2008,15 @@ void Simulator::SoftwareInterrupt(Instruction* instr) {
+@@ -1819,9 +2011,15 @@ void Simulator::SoftwareInterrupt(Instruction* instr) {
          CHECK(stack_aligned);
          switch (redirection->type()) {
            case ExternalReference::BUILTIN_COMPARE_CALL: {
@@ -14573,7 +14652,7 @@ index 2ca9199..a0a0236 100644
  #ifdef DEBUG
              TrashCallerSaveRegisters();
  #endif
-@@ -1919,6 +2114,11 @@ void Simulator::SoftwareInterrupt(Instruction* instr) {
+@@ -1919,6 +2117,11 @@ void Simulator::SoftwareInterrupt(Instruction* instr) {
            PrintF("\n");
          }
          CHECK(stack_aligned);
@@ -14585,7 +14664,7 @@ index 2ca9199..a0a0236 100644
          SimulatorRuntimeDirectApiCall target =
              reinterpret_cast<SimulatorRuntimeDirectApiCall>(external);
          target(arg0);
-@@ -1937,9 +2137,17 @@ void Simulator::SoftwareInterrupt(Instruction* instr) {
+@@ -1937,9 +2140,17 @@ void Simulator::SoftwareInterrupt(Instruction* instr) {
            PrintF("\n");
          }
          CHECK(stack_aligned);
@@ -14603,7 +14682,7 @@ index 2ca9199..a0a0236 100644
  #ifdef DEBUG
          TrashCallerSaveRegisters();
  #endif
-@@ -1961,9 +2169,14 @@ void Simulator::SoftwareInterrupt(Instruction* instr) {
+@@ -1961,9 +2172,14 @@ void Simulator::SoftwareInterrupt(Instruction* instr) {
            PrintF("\n");
          }
          CHECK(stack_aligned);
@@ -14618,7 +14697,7 @@ index 2ca9199..a0a0236 100644
  #ifdef DEBUG
          TrashCallerSaveRegisters();
  #endif
-@@ -6245,9 +6458,11 @@ void Simulator::DecodeSpecialCondition(Instruction* instr) {
+@@ -6245,9 +6461,11 @@ void Simulator::DecodeSpecialCondition(Instruction* instr) {
  
  // Executes the current instruction.
  void Simulator::InstructionDecode(Instruction* instr) {
@@ -14630,7 +14709,7 @@ index 2ca9199..a0a0236 100644
    pc_modified_ = false;
    if (InstructionTracingEnabled()) {
      disasm::NameConverter converter;
-@@ -6301,7 +6516,333 @@ void Simulator::InstructionDecode(Instruction* instr) {
+@@ -6301,7 +6519,357 @@ void Simulator::InstructionDecode(Instruction* instr) {
    }
  }
  
@@ -14672,6 +14751,26 @@ index 2ca9199..a0a0236 100644
 +}
 +
 +}  // namespace
++
++uint32_t Simulator::RunTranslated(uint32_t at) {
++  using manganese::translated::State;
++  // The registers are the first of what the two have in common.
++  constexpr size_t kBegin = offsetof(Simulator, registers_);
++  static_assert(offsetof(Simulator, n_flag_) - kBegin == offsetof(State, n));
++  static_assert(offsetof(Simulator, v_flag_) - kBegin == offsetof(State, v));
++  static_assert(offsetof(Simulator, vfp_registers_) - kBegin == offsetof(State, vfp));
++  static_assert(offsetof(Simulator, n_flag_FPSCR_) - kBegin == offsetof(State, vfp_n));
++  static_assert(offsetof(Simulator, v_flag_FPSCR_) - kBegin == offsetof(State, vfp_v));
++  State* const state = reinterpret_cast<State*>(registers_);
++  return manganese::translated::Run(
++      state, at,
++      [](void* data) {
++        Simulator* const sim = static_cast<Simulator*>(data);
++        sim->InstructionDecode(
++            reinterpret_cast<Instruction*>(sim->registers_[pc]));
++      },
++      this);
++}
 +
 +// Dispatches once on bits 27 to 20 for the instructions that make up nearly all
 +// generated code, and leaves the rest to InstructionDecode(). It differs from
@@ -14720,7 +14819,7 @@ index 2ca9199..a0a0236 100644
 +  r[rd] = (result);       \
 +  if (rd == pc) {         \
 +    at = r[pc];           \
-+    continue;             \
++    goto jumped;          \
 +  }                       \
 +  break
 +
@@ -14794,13 +14893,13 @@ index 2ca9199..a0a0236 100644
 +        case 0x12:  // bx and blx, among others
 +          if ((bits & 0xF0) == 0x10) {
 +            at = r[bits & 15];
-+            continue;
++            goto jumped;
 +          }
 +          if ((bits & 0xF0) == 0x30) {
 +            const uint32_t target = r[bits & 15];
 +            r[lr] = at + kInstrSize;
 +            at = target;
-+            continue;
++            goto jumped;
 +          }
 +          goto special;
 +        case 0x10:
@@ -14843,7 +14942,7 @@ index 2ca9199..a0a0236 100644
 +            }
 +            if (bits & (1 << pc)) {
 +              at = r[pc];
-+              continue;
++              goto jumped;
 +            }
 +          } else {
 +            for (; list; list &= list - 1, from += 4) {
@@ -14860,7 +14959,7 @@ index 2ca9199..a0a0236 100644
 +        case 0xAC: case 0xAD: case 0xAE: case 0xAF:
 +          at += Instruction::kPcLoadDelta +
 +                (static_cast<int32_t>(bits << 8) >> 6);
-+          continue;
++          goto jumped;
 +        case 0xB0: case 0xB1: case 0xB2: case 0xB3:  // bl
 +        case 0xB4: case 0xB5: case 0xB6: case 0xB7:
 +        case 0xB8: case 0xB9: case 0xBA: case 0xBB:
@@ -14868,7 +14967,7 @@ index 2ca9199..a0a0236 100644
 +          r[lr] = at + kInstrSize;
 +          at += Instruction::kPcLoadDelta +
 +                (static_cast<int32_t>(bits << 8) >> 6);
-+          continue;
++          goto jumped;
 +
 +        case 0xD0: case 0xD1: case 0xD4: case 0xD5:  // vstr and vldr
 +        case 0xD8: case 0xD9: case 0xDC: case 0xDD: {
@@ -14936,6 +15035,10 @@ index 2ca9199..a0a0236 100644
 +    r[pc] = at;
 +    InstructionDecode(reinterpret_cast<Instruction*>(at));
 +    at = r[pc];
++    continue;
++
++  jumped:
++    if (manganese::translated::Find(at)) at = RunTranslated(at);
 +  }
 +  r[pc] = at;
 +
@@ -14964,7 +15067,7 @@ index 2ca9199..a0a0236 100644
    // Get the PC to simulate. Cannot use the accessor here as we need the
    // raw PC value and not the one used as input to arithmetic instructions.
    int program_counter = get_pc();
-@@ -6333,6 +6874,9 @@ void Simulator::Execute() {
+@@ -6333,6 +6901,9 @@ void Simulator::Execute() {
  }
  
  void Simulator::CallInternal(Address entry) {
@@ -14975,21 +15078,23 @@ index 2ca9199..a0a0236 100644
    isolate_->stack_guard()->AdjustStackLimitForSimulator();
  
 diff --git a/v8/src/execution/arm/simulator-arm.h b/v8/src/execution/arm/simulator-arm.h
-index 553f302..ff71a95 100644
+index 553f302..619bee0 100644
 --- a/v8/src/execution/arm/simulator-arm.h
 +++ b/v8/src/execution/arm/simulator-arm.h
-@@ -252,6 +252,10 @@ class Simulator : public SimulatorBase {
+@@ -252,6 +252,12 @@ class Simulator : public SimulatorBase {
  
    // Executes ARM instructions until the PC reaches end_sim_pc.
    void Execute();
 +#if V8_HOST_ARCH_WASM32
 +  // Execute() for one thread and no debugging.
 +  void ExecuteFast();
++  // Goes on in V8's built-in functions as C++, and returns the pc after them.
++  uint32_t RunTranslated(uint32_t at);
 +#endif  // V8_HOST_ARCH_WASM32
  
    template <typename Return, typename... Args>
    Return Call(Address entry, Args... args) {
-@@ -290,7 +294,7 @@ class Simulator : public SimulatorBase {
+@@ -290,7 +296,7 @@ class Simulator : public SimulatorBase {
  
    // EABI variant for double arguments in use.
    bool use_eabi_hardfloat() {
@@ -15020,6 +15125,36 @@ index 74d96a8..50f1098 100644
    RCS_SCOPE(isolate, RuntimeCallCounterId::kInvoke);
    DCHECK(!IsJSGlobalObject(*params.receiver));
    DCHECK_LE(params.args.size(), FixedArray::kMaxLength);
+diff --git a/v8/src/execution/simulator-base.cc b/v8/src/execution/simulator-base.cc
+index 592a785..2d56ad4 100644
+--- a/v8/src/execution/simulator-base.cc
++++ b/v8/src/execution/simulator-base.cc
+@@ -2,6 +2,11 @@
+ // Use of this source code is governed by a BSD-style license that can be
+ // found in the LICENSE file.
+ 
++#if defined(__EMSCRIPTEN__)
++#include <unordered_map>
++#include "src/base/lazy-instance.h"
++#endif
++
+ #include "src/execution/simulator-base.h"
+ 
+ #include "src/execution/isolate.h"
+@@ -92,6 +97,13 @@ Redirection::Redirection(Address external_function,
+ // static
+ Redirection* Redirection::Get(Address external_function,
+                               ExternalReference::Type type) {
++#if V8_HOST_ARCH_WASM32
++  // There are hundreds, and compilers ask for them all the time.
++  static base::LeakyObject<std::unordered_map<uint64_t, Redirection*>> known;
++  Redirection*& found = (*known.get())[uint64_t{external_function} << 32 | type];
++  if (!found) found = new Redirection(external_function, type);
++  return found;
++#endif  // V8_HOST_ARCH_WASM32
+   Redirection* current = Simulator::redirection();
+   for (; current != nullptr; current = current->next_) {
+     if (current->external_function_ == external_function &&
 diff --git a/v8/src/handles/traced-handles.cc b/v8/src/handles/traced-handles.cc
 index 765cf52..89fa267 100644
 --- a/v8/src/handles/traced-handles.cc

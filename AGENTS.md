@@ -138,6 +138,9 @@ difference over by hand.
   `Tab`, nor anything in Blink's heap.
   Touches and the wheel go to it first, and from there to the main thread
   (`compositor_input.h`). It wants them in the screen's pixels: check at `#scale=2`.
+- With the compositor a video has a layer of its own (`video_layer.h`): a new frame
+  is only drawn, and the page is not painted for it. `HostMediaPlayer::Paint()` is
+  then for canvases.
 - A browser starts a thread only once the main one is back in its event loop, so
   never wait there for one that has not started (`ThreadPreparation`).
 - A page has its one thread, and there is no pool. What waits for a thread pool, a browser process or a GPU
@@ -170,6 +173,15 @@ worth most.
 Behind an HTTP proxy, the relay needs `NODE_USE_ENV_PROXY=1` for pages from the
 internet, and must not have it for pages of a local server. Both scripts see to
 that; mind it in tests of your own, and set `ALLOW_PRIVATE=1` for local pages.
+
+V8's built-in functions run as WebAssembly (`engine/manganese/translator/`;
+"JavaScript engine design.md" in `reports/`), unless the setting Faster scripts is
+off. `#translated=0` puts them back into the simulator, and `--no-translated` does
+so in both scripts: try that when scripts come to something wrong. After changing how they are made, set
+`manganese_verify_translation = true` in `out/w/args.gn` and run Speedometer
+(`tools/speedometer.mjs`): each run is compared with the simulator's. V8's own tests
+run with them and without: `ninja -C out/w wasm/d8.mjs`, then
+`tools/check_mjsunit.mjs`, which says where the tests are.
 
 Nothing here runs Safari. Say so, and say what a person should try on an iPad. A
 crash report from there has `wasm-function[N]` without names: they are the
