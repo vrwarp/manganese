@@ -40,7 +40,9 @@ fetch NotoColorEmoji.ttf b8e25ea68db82f9e4d0aee921f4420be2be39887bd5c893a2ad9871
   "$EMOJI/2D/fonts/Noto-COLRv1.ttf"
 
 # What the engine starts with of the two large ones.
-for font in NotoSansSC NotoColorEmoji; do
+python3 "$(dirname "$0")/symbols_font.py" "$DIR/NotoSansSC.ttf" \
+  "$DIR/NotoSansSC.symbols.ttf"
+for font in NotoSansSC NotoSansSC.symbols NotoColorEmoji; do
   python3 "$(dirname "$0")/outline_font.py" "$DIR/$font.ttf" "$DIR/$font.outline.ttf"
 done
 

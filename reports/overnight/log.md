@@ -179,3 +179,30 @@ shrinks. Storage does not count.
 
 To it come the pieces that a page needs (9 for Hacker News, 52 for YouTube: 20 to 40 MB there by the earlier measurements), what each thread fills of its table, and 22 MB of compressed pieces in the engine's own memory.
 
+### 23. Published (6:04)
+
+- Version **d32aff79**, commit f92e55d: both sessions' work. Feature checks in five modes (54 each), seven real pages, and the site without its headers. One check failed in three modes and was mended, not skipped: it closed two tabs without waiting for the first, so that both clicks met the same one; it passes in all five now.
+
+### 24. What did the night cost in speed? (6:10–6:35)
+
+- The jobs of `compare.html`, the version of bedtime against the live one: HTML, style, layout, scripts being compiled, JSON and strings are level.
+- At first parsing HTML seemed 25% slower. It is not: each parse takes 0.90 ms (median) in all versions. The mean is some 10% higher, which is garbage collection falling elsewhere. The page pool, the new space, the split and TurboFan were each ruled out on the way.
+- A cache of small blocks for each thread before `malloc()`, which takes a lock: 5% of that won back. Kept for the next release (`allocator.cc`).
+- **Loops of whole numbers that overflow, as in checksums, are 15 times slower**: 100 ms and not 7. TurboFan is off since the other session's release, and Maglev makes doubles of them. On again it compiles that one function for half a second. Told the other session, whose part this is, with flags to try.
+
+### 25. TRELLIS.3 at the iPad's size, video and swiping for 30 s, before and after (6:25)
+
+| | Bedtime | Live now |
+| --- | --- | --- |
+| Engine, at its peak | 443 | 320 |
+| in use | 249 | 213 |
+| Graphics, at most | 551 | 365 |
+| The program in Safari's engine, three threads (22) | 917 | 182 and the pieces it loads |
+
+### 26. Who holds the rest on TRELLIS.3 (6:33)
+
+- With the other session's memory profiler, 115 MB of `malloc()`: 25 a video that the page keeps as a Blob, 24 decoded pictures, **18 the whole Chinese font**, for which one symbol is enough, **some 9 copies of instructions in the ARM simulator's pretended instruction cache**, 7 pictures as they came.
+
+- **The simulator's instruction cache is only written, never read**, unless a flag for finding bugs is set. Without it a page with one word has **15.2 MB in use and not 23.1** (47.8 at bedtime), and each worker has less too.
+- Of the Chinese font's 30,890 characters 2,661 are not Chinese: arrows, stars, other alphabets. They are a font of their own now, 1 MB, which comes first (`tools/symbols_font.py`). An arrow on a page no longer brings 18 MB.
+

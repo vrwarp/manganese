@@ -1186,6 +1186,9 @@ worker.postMessage({
   fonts: ['./dist/fonts/Arimo.ttf', './dist/fonts/Arimo-Italic.ttf',
           './dist/fonts/Tinos.ttf', './dist/fonts/Cousine.ttf',
           // Only an outline until a page has use for them: tools/outline_font.py.
+          // The first has what the second has besides Chinese, as arrows and stars.
+          { outline: './dist/fonts/NotoSansSC.symbols.outline.ttf',
+            whole: './dist/fonts/NotoSansSC.symbols.ttf' },
           { outline: './dist/fonts/NotoSansSC.outline.ttf',
             whole: './dist/fonts/NotoSansSC.ttf' },
           { outline: './dist/fonts/NotoColorEmoji.outline.ttf',

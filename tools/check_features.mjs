@@ -831,7 +831,7 @@ const checks = {
       '/': `<meta charset="utf-8">
           <body style="margin:0;font:60px Arial">plain<div id="a"></div>
           <script>onkeydown = ({ key }) => {
-            a.textContent = key === 'c' ? '\u4f60\u597d\u4e16\u754c' : '\u{1f600}\u{1f600}';
+            a.textContent = key === 'x' ? '\u2605\u2605' : key === 'c' ? '\u4f60\u597d\u4e16\u754c' : '\u{1f600}\u{1f600}';
             requestAnimationFrame(() => setTimeout(() => console.log('T wrote ' + key)));
           };</script>${READY}`,
     });
@@ -863,6 +863,19 @@ const checks = {
       throw new Error(`no ${what}: ${JSON.stringify(await look())}`);
     };
     await app.click(300, 400);
+    await page.keyboard.press('x');
+    await app.hears('wrote x');
+    await app.rest(1500);
+    await until('stars', ({ dark }) => dark > 500);
+    const worker = page.workers().find((one) => /engine-worker/.test(one.url()));
+    const fetched = await worker.evaluate(() =>
+        performance.getEntriesByType('resource').map(({ name }) => name));
+    if (fetched.some((url) => /SansSC.ttf/.test(url))) {
+      throw new Error('the Chinese font was fetched for a star');
+    }
+    if (!fetched.some((url) => /SansSC.symbols.ttf/.test(url))) {
+      throw new Error(`where are the stars from? ${fetched}`);
+    }
     await page.keyboard.press('c');
     await app.hears('wrote c');
     await until('Chinese', ({ dark }) => dark > 1500);
