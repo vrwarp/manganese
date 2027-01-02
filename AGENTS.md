@@ -118,7 +118,7 @@ difference over by hand.
   describe them; "JavaScript engine brief.md" in `reports/` says which, and is where
   that work starts.
 - Each web worker runs on a thread of its own, with its own V8 isolate and Blink
-  heap. Nothing else uses threads yet, and the engine has to go on working without: `shell/unshare.js` runs the same file where memory cannot be
+  heap. Apart from these and the compositor nothing uses threads, and the engine has to go on working without: `shell/unshare.js` runs the same file where memory cannot be
   shared. What the host takes out of `HEAPU8` it has to copy (`slice()`), since
   many of the browser's functions refuse shared memory.
   Before starting another kind of thread, read "Where it stands" in `reports/Compositor and
@@ -130,6 +130,12 @@ difference over by hand.
 - Only the main thread reaches the host: `EM_JS` functions called on another see a
   `Module` without `host`. Workers ask for the rest through a broker (`Access` in
   `workers.cc`), which goes by what page they are from, not by what they say.
+- The compositor can have a thread of its own (`compositor_thread.h`), which then
+  makes all calls to the GPU and has its own port to the page
+  (`shell/compositor-thread.js`). It is suspended, not blocked, while it waits, as
+  a browser shows frames and answers about the GPU only between its tasks. What
+  the compositor knows of tabs goes through `SetSurface()`: it may not touch a
+  `Tab`, nor anything in Blink's heap.
 - A browser starts a thread only once the main one is back in its event loop, so
   never wait there for one that has not started (`ThreadPreparation`).
 - A page has its one thread, and there is no pool. What waits for a thread pool, a browser process or a GPU
@@ -148,6 +154,7 @@ difference over by hand.
     node tools/check_features.mjs                 # what a user does, a minute
     node tools/check_features.mjs --page-gpu      # drawn as in Safari
     node tools/check_features.mjs --compositor
+    node tools/check_features.mjs --compositor-thread
     node tools/check_features.mjs --no-threads    # where memory cannot be shared
     node tools/check_pages.mjs                    # nine real pages, from the internet
     node tools/check_pages.mjs --page-gpu
