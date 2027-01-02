@@ -67,3 +67,6 @@ GPU: they compare builds, and say little about an iPad.
   middle work. It adds 116 KB to the TLS module. Not yet tried with real sites or
   published. (`tls/http2.cc`, `shell/http2.js`, nghttp2 1.68.0, MIT.)
 - Being built: blobs count for the collector, and workers collect between tasks.
+- 10:48 HTTP/2 with real sites: Wikipedia, the New York Times, Cloudflare and the BBC
+  load without an error.
+- 10:50 First report.
