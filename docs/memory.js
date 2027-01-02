@@ -45,16 +45,16 @@ export function describeMemory({ parts, size, gpu, screen, tabs, about }) {
   ].join('\n');
 }
 
-// `own()` is what the GPU holds where the page has its device, and about() says
+// `own()` is what the GPU holds where the engine's Worker does not have it, and about() says
 // what runs the engine.
 export function createMemory({ send, about, own, view, countTabs }) {
   const report = createReport('Memory report');
   return {
     ask() { send('memory'); },
-    show({ json, size, gpu }) {
+    async show({ json, size, gpu }) {
       const { width, height } = view();
       report.show(describeMemory({
-        parts: JSON.parse(json), size, gpu: gpu ?? own(), about: about(),
+        parts: JSON.parse(json), size, gpu: gpu ?? await own(), about: about(),
         screen: width * height * 4, tabs: countTabs(),
       }));
     },

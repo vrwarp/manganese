@@ -12,3 +12,8 @@ Goal: lower peak memory, so that Safari is less likely to end the app or take aw
 Not included: writing a running page's full state to disk, or one engine for each tab.
 
 Each step comes with a check in `tools/check_features.mjs`, the memory before and after, and what still needs testing on a real iPad.
+
+## Where it stands
+
+- Step 2, in part (January 2027): the limits are as they were, but what the GPU holds and nothing was drawn with for some seconds goes (`TrimGpuMemory()`): 5 seconds for what Graphite keeps for use again, 20 for pictures. After two heavy tabs were closed 403 MB were left, and now 44. `#limits=` tries other limits.
+- Step 3, in part: with that a hidden tab's pictures leave the GPU too. Its decoded pictures and garbage are still to do.

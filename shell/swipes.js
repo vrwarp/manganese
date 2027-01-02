@@ -8,12 +8,14 @@
 // What its work is there, in the order of the engine's Work.
 const WORK = ['idle', 'other', null, null, null, null, null, 'pictures',
               'planning', 'taking over', 'tiles', 'frames'];
-const AFTER = 1200;  // For so long after a touch or the wheel it may go on.
 const HITCH = 25;
 const MOST = 12;
 
-// `times()` returns what each kind of work has taken until now.
-export function createSwipes(times) {
+// `times()` returns what each kind of work has taken until now, and `scrolled()`
+// how often something scrolled since it was last asked. `touches()` returns how
+// many touches scrolled here, and how many were left to the main thread.
+export function createSwipes(times, scrolled, touches) {
+  const touchesBefore = touches();
   const gaps = [];
   const hitches = [];
   let last = 0;  // When a frame was drawn, while scrolling.
@@ -36,7 +38,8 @@ export function createSwipes(times) {
       waiting = 0;
     },
     frame(now) {
-      const scrolls = active || now - input < AFTER;
+      // At the end of a page, or with the finger still, no frame is missing.
+      const scrolls = scrolled() > 0;
       const spent = scrolls ? times() : null;
       if (scrolls && last) {
         const gap = now - last;
@@ -58,7 +61,10 @@ export function createSwipes(times) {
     report() {
       gaps.sort((a, b) => a - b);
       const at = (part) => gaps[Math.min(gaps.length * part | 0, gaps.length - 1)];
-      return gaps.length && {
+      const counts = touches().map((count, i) => count - touchesBefore[i]);
+      if (!gaps.length) return counts[1] ? { counts } : null;
+      return {
+        counts,
         frames: gaps.length, over: gaps.filter((gap) => gap > HITCH).length,
         gaps: [.5, .9, .99, 1].map(at), hitches,
       };

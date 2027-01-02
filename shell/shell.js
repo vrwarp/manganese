@@ -497,6 +497,7 @@ const handlers = {
   timing: (data) => timing.show(data),
   memory: (data) => memory.show(data),
   threadTiming: (data) => threadTiming(data),
+  gpuMemory: ({ held }) => gpuHeld(held),
   devtools: ({ message }) => devtools.message(message),
   cookies({ id, cookies }) {
     cookieAsks.get(id)(cookies);
@@ -557,7 +558,6 @@ const handlers = {
   frame(data) {
     if (data.popupDrawn) popups.drawn();
     countFrame(data);
-    gpuHeld = data.gpuMemory ?? gpuHeld;
   },
   fullscreen({ on }) { fullscreen.set(on); },
   console({ level, text }) {
@@ -651,7 +651,7 @@ const siteSettings = createSiteSettings({
   },
 });
 $('sites').onclick = () => siteSettings.open();
-let gpuHeld = null;  // What the compositor's thread last said of its device.
+let gpuHeld;  // Takes what the compositor's thread says of its device.
 const about = () => {
   const { width, height } = viewSize();
   return `manganese: ${$('version').textContent}. View: ${width}x${height} at ` +
@@ -670,7 +670,11 @@ const timing = createTiming({
   send, focusPage, about, prompts: document.querySelector('.prompts'),
 });
 const memory = createMemory({
-  send, about, view: viewSize, own: () => gpuMemory(device) ?? gpuHeld,
+  send, about, view: viewSize, own() {
+    if (device || !line) return gpuMemory(device);
+    line.port1.postMessage({ type: 'gpuMemory' });
+    return new Promise((resolve) => { gpuHeld = resolve; });
+  },
   countTabs: () => document.querySelectorAll('#tabs .tab').length,
 });
 $('memory-show').onclick = () => {

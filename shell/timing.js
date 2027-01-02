@@ -68,12 +68,14 @@ function describePage(works) {
 // The longest waits for a frame while something was scrolled, and what was done
 // in them. What is not that thread's: how long the GPU was waited for, how long
 // no touch came, and how late the latest of them was.
-function describeSwipes({ frames, over, gaps, hitches }) {
+function describeSwipes({ counts: [here, main], frames = 0, over, gaps, hitches }) {
+  const touches = `Touches: ${here} scrolled at once, ${main} left to the page's thread`;
+  if (!frames) return ['', touches];
   const names = Object.keys(hitches[0]?.parts ?? {});
   const heads = [...names, 'GPU', 'no input', 'late'];
   const row = (values) => values.map((value) =>
       cell(value < 1 ? '.' : Math.round(value), 9)).join('');
-  return ['', `While scrolling: ${frames} frames, ${over} of them after more than 25 ms`,
+  return ['', touches, `While scrolling: ${frames} frames, ${over} of them after more than 25 ms`,
     `  apart by ${gaps.map((gap) => gap.toFixed(1)).join(' / ')}` +
         '   (middle / a tenth is above / a hundredth / longest)',
     ...hitches.length ? ['The longest (ms):',

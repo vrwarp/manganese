@@ -50,6 +50,13 @@ struct GpuMemory {
 };
 GpuMemory& GetGpuMemory();
 
+// Gives back the GPU memory that nothing was drawn with for some seconds, of the
+// limits above: what a closed or hidden tab had, above all. Each frame sees to
+// it. Call it as well where none may come for long. Returns whether it is to be
+// called again after kTrimSeconds, if no frame does.
+inline constexpr int kTrimSeconds = 3;
+bool TrimGpuMemory();
+
 // A surface to draw into outside of the frame, or null, and what has been drawn
 // there, without a copy. Drawn in the order of the calls, with the frames.
 sk_sp<SkSurface> MakeGpuSurface(int width, int height);

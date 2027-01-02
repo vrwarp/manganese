@@ -30,6 +30,14 @@ cc::LayerTreeSettings CompositorSettings(const gfx::Size& size, float scale);
 void SetSurface(const viz::LocalSurfaceId& id, int tab, bool shown);
 void ForgetSurface(const viz::LocalSurfaceId& id);
 
+// Call after each frame, where it was drawn: for when no other follows, which
+// would see to it. See TrimGpuMemory().
+void TrimGpuMemoryLater();
+
+// Has pictures decoded on another thread, once there is one. Called on the main
+// thread.
+void StartPicturesThread();
+
 // On the compositor's own thread: has frames begin, until none is wanted.
 void WantFrames();
 
