@@ -357,6 +357,71 @@ less than each of them seemed to give alone, and about what the runs differ by.
 Outside the simulator and the translated functions no function has more than 1% of
 the time. Style and layout have some 7%, Maglev 5%, garbage collection 4%.
 
+## Stage 2, in detail
+
+Status, 2027-01-02: proposed. Nothing of it is built, and it waits for the user's
+word. It replaces the sketch under "Stage 2: compiled code" where they differ.
+
+**What it is for.** Speedometer may get from 2.7 to 3.0. Loops of numbers gain far
+more, as all of their time is in simulated code: games, editors of pictures, charts,
+compression and the like. The first is the goal of the brief. The second is the better
+reason, and what pages would show most.
+
+**What is translated.** Maglev's code and regular expressions. Sparkplug's adds
+nothing to the model (3.0 with it, 2.99 without) and has the most pieces, 4.7 MB of
+them. It stays in the simulator.
+
+**When.** A piece counts how often it is entered, by its size, and so does a loop
+each time around, or a function with one long loop would never get there. Past some
+30,000 to 100,000 instructions it is put on a list. The list is translated between
+tasks, or at once when a loop is what is hot. Making modules one by one costs 28 us
+each on the iPad and 2.5 us in hundreds, so they go together.
+
+**How.** The same rules as translate_builtins.py, in C++ in the engine, writing
+WebAssembly itself. Each function has the form that translated built-in functions
+have, and a place in the same table, so the two call each other directly. Three
+things are new:
+
+- *Places to start at*: behind calls, as before, and at the heads of loops, for the
+  loop that is running when its translation is ready.
+- *Jumps*: clang arranged them before. Loops that nest become loops of WebAssembly,
+  and what does not fit goes through a switch.
+- *Constants*: the collector moves objects and writes their new addresses into the
+  code. So these are loaded from there each time and never copied.
+
+**What ends a translation.** `FlushICache()` says what was written. Code is not
+moved (`--no-compact-code-space`), which leaves patches and code that is gone. A
+function that runs compares a count after each call and leaves if its code has
+changed. Places in the table are used again.
+
+**Where it stays off at first.** In pages' workers: each thread has a table of its
+own, so a worker needs its own instances. They go on as now.
+
+**Memory.** Stage 1 costs some 60 MB in Chromium, outside the engine's own memory.
+This adds to it. There is a limit to how much is translated, and the oldest goes
+first. What an iPad says decides the limit.
+
+### Steps, and when to stop
+
+1. **A trial on the iPad**, in about a week's work for a person: the translator in
+   the engine, for functions that are a loop of numbers and for the 50 busiest pieces
+   of Speedometer. On a test page, as with stage 1.
+   *Stop* if such loops are not at least 4 times as fast, or if Speedometer loses.
+2. **All of Maglev's code and regular expressions**, with the limit on memory and
+   the verification of stage 1, where each run is compared with the simulator's.
+3. **V8's own tests**, all checks, and a release behind "Faster scripts".
+4. **TurboFan again**, with and without, and V8's thresholds.
+
+### What could go wrong
+
+| | Seen by | Then |
+| --- | --- | --- |
+| A call costs more than the gain of the 15 instructions between two | Step 1, Speedometer | Only code with loops |
+| New code stays slow for too long in Safari | Step 1 | A higher threshold |
+| Code that deoptimizes again and again is translated each time | Counting translations by function | Give up on a function after a few |
+| Memory on the iPad | The Memory report, and pages that load again by themselves | A lower limit |
+| A wrong result | The verification, and V8's tests | It is not released |
+
 ## Checking
 
 - **Each run against the simulator:** `manganese_verify_translation = true` in
