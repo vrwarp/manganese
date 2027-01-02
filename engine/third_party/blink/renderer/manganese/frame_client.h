@@ -34,6 +34,8 @@ class FrameClient : public blink::WebLocalFrameClient, public HistoryFrame {
                         NavigationSource source) = 0;
   // An address that the host gives.
   virtual void NavigateFromHost(const GURL& url) = 0;
+  // Takes the page away, and leaves an empty document.
+  virtual void Empty() = 0;
   // A link that the user opened in this new tab, from the page `source` says.
   virtual void NavigateFromLink(const GURL& url,
                                 const NavigationSource& source) = 0;

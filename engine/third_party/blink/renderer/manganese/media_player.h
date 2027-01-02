@@ -8,6 +8,7 @@
 #include <memory>
 
 namespace blink {
+class LocalFrame;
 class WebLocalFrame;
 class WebMediaPlayer;
 class WebMediaPlayerClient;
@@ -29,6 +30,9 @@ void SetPaintingForGpu(bool painting);
 
 // Whether videos have layers of the compositor's, for good.
 void SetVideoLayers(bool on);
+
+// Whether something in `frame` can be heard.
+bool HasPlayingMedia(const blink::LocalFrame& frame);
 
 }  // namespace manganese
 

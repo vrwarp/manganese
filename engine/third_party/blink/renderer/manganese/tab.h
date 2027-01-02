@@ -126,6 +126,12 @@ class Tab final : public blink::WebViewClient,
   // The user's answer to a page that asked to be asked before it is left.
   void Leave(bool proceed);
 
+  // Takes the page away, which lies in the background, and keeps its history.
+  // Show() loads it again. False, and nothing is done, if the user would miss
+  // something: then `why` says what.
+  bool Sleep(std::string* why);
+  bool asleep() const { return asleep_; }
+
   // Runs `then` now, or, if the page wants to be asked first (beforeunload),
   // once the user agrees. `kind` is "close", "navigate" or "reload".
   void LeaveThen(const char* kind, base::OnceClosure then);
@@ -149,6 +155,7 @@ class Tab final : public blink::WebViewClient,
   void ScheduleNonCompositedAnimation() override { needs_frame_ = true; }
 
  private:
+  std::string WhyAwake();
   void UpdateCompositor();
   void InitializeWidget(blink::WebLocalFrame* frame);
   void AskToLeave(const char* kind);
@@ -172,6 +179,7 @@ class Tab final : public blink::WebViewClient,
   bool shown_ = false;
   bool needs_frame_ = true;
   bool opened_popup_ = false;
+  bool asleep_ = false;
   // Dispatching beforeunload for LeaveThen(), and whether the page asked.
   bool asking_ = false;
   bool asked_ = false;

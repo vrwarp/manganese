@@ -67,6 +67,12 @@ class SessionHistory {
   // Whether that would take the top frame to another document.
   bool LeavesDocument(int offset) const;
 
+  // While the tab sleeps nothing is recorded: what its frames show is not what the
+  // entries are about.
+  void Hold(bool held) { held_ = held; }
+  // Loads the current entry into the top frame, as going back to it would.
+  void LoadCurrent();
+
   // Lets go of the documents that are no longer shown. What is in their forms
   // stays. For before a collection.
   void ReleaseLeftDocuments();
@@ -81,6 +87,7 @@ class SessionHistory {
   int index_ = -1;
   std::map<std::string, raw_ptr<HistoryFrame>> frames_;
   raw_ptr<blink::WebView> view_ = nullptr;
+  bool held_ = false;
 };
 
 }  // namespace manganese

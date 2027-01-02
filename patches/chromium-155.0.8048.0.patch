@@ -88,10 +88,10 @@ index 6c4537c..3357adf 100644
        "version_info/nix/version_extra_utils.h",
 diff --git b/base/allocator/partition_allocator/src/partition_alloc/manganese_page_pool.h b/base/allocator/partition_allocator/src/partition_alloc/manganese_page_pool.h
 new file mode 100644
-index 0000000..ba75729
+index 0000000..c8e7713
 --- /dev/null
 +++ b/base/allocator/partition_allocator/src/partition_alloc/manganese_page_pool.h
-@@ -0,0 +1,160 @@
+@@ -0,0 +1,169 @@
 +// Copyright 2027 The Manganese Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -119,7 +119,7 @@ index 0000000..ba75729
 +
 +class ManganesePagePool {
 + public:
-+  void* Allocate(size_t size, size_t alignment) {
++  void* Allocate(size_t size, size_t alignment, bool zero = true) {
 +    const uint32_t count = (size + kUnit - 1) / kUnit;
 +    const uint32_t step = alignment > kUnit ? alignment / kUnit : 1;
 +    Lock lock(busy_);
@@ -134,7 +134,7 @@ index 0000000..ba75729
 +      }
 +    }
 +    for (uint32_t i = start; i < start + count; ++i) {
-+      if (state_[i] == kUsedBefore) {
++      if (zero && state_[i] == kUsedBefore) {
 +        memset(reinterpret_cast<void*>(i * kUnit), 0, kUnit);
 +      }
 +      state_[i] = kTaken;
@@ -155,6 +155,15 @@ index 0000000..ba75729
 +    if (start < lowest_) {
 +      lowest_ = start;
 +    }
++  }
++
++  bool Owns(const void* address) const { return SizeOf(address) != 0; }
++
++  // 0 if it is not from here. Nobody else has blocks that begin at a unit, or
++  // then its length is 0.
++  size_t SizeOf(const void* address) const {
++    const uintptr_t at = reinterpret_cast<uintptr_t>(address);
++    return at % kUnit ? 0 : size_t{length_[at / kUnit]} * kUnit;
 +  }
 +
 +  size_t Taken() const { return size_t{taken_} * kUnit; }
