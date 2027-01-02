@@ -1701,6 +1701,52 @@ const checks = {
     await app.hears('ready');
     return app;
   },
+  // A document is shown while it arrives, and what it names is fetched meanwhile.
+  async arrives(name) {
+    let end;
+    const app = await App.open(name, {
+      '/': `${READY}<a href="/slow" style="display:block;height:60px">on</a>`,
+      '/style.css': ['text/css', 'p { height: 100px }'],
+      '/slow': (_, reply) => {
+        reply.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+        reply.write(`<title>slow</title><link rel=stylesheet href=/style.css><p>one</p>
+          <script>requestAnimationFrame(() => requestAnimationFrame(() =>
+            console.log('T part ' + document.querySelector('p').offsetHeight +
+                        ' ' + document.readyState)))</script><p>h`);
+        // A letter in two halves.
+        reply.write(Buffer.from([0xc3]));
+        end = () => reply.end(Buffer.concat([Buffer.from([0xa9]), Buffer.from(
+            '</p><script>console.log("T all " + document.querySelectorAll("p")[1]' +
+            '.textContent.codePointAt(1))</script>')]));
+      },
+      '/cut': (request, reply) => {
+        reply.writeHead(200, { 'content-type': 'text/html', 'content-length': 9999 });
+        reply.write('<script>onload=()=>console.log("T cut "+document.readyState)' +
+                    '</script>');
+        setTimeout(() => request.socket.destroy(), 300);
+      } });
+    await app.click(20, 30);
+    equal(await app.hears('part '), 'part 100 loading', 'before its end has come');
+    end();
+    equal(await app.hears('all '), 'all 233', 'a letter that came in halves');
+    await app.page.locator('#address').fill(app.url('/cut'));
+    await app.page.locator('#address').press('Enter');
+    equal(await app.hears('cut '), 'cut complete', 'one that is cut off');
+    return app;
+  },
+  // A source that names its codecs is judged by what the browser plays.
+  async sources(name) {
+    const app = await App.open(name, { '/': `<video preload=none>
+        <source src=/a type="application/dash+xml">
+        <source src=/b type='video/webm; codecs="vp9, opus"'></video>${READY}
+      <script>onload = () => setTimeout(() => {
+        const video = document.querySelector('video');
+        console.log('T source ' + video.currentSrc.slice(-2) + ' ' +
+                    video.networkState);
+      }, 500);</script>` });
+    equal(await app.hears('source '), 'source /b 1', 'the one that is taken');
+    return app;
+  },
   async letgo(name) {
     const make = `
       const make = async () => {

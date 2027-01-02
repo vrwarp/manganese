@@ -27,7 +27,6 @@ export function describeMemory({ parts, size, gpu, screen, tabs, about }) {
     line('  scripts', parts.script, `of${mb(parts.scriptHeld)} held for them`),
     line('  scripts, outside their heap', parts.scriptOutside),
     line('  pages', parts.page, `of${mb(parts.pageHeld)} held for them`),
-    line('  texts and arrays', parts.buffers),
     line('  decoded pictures', parts.decoded + parts.decoders),
     line('  picture files', parts.pictureFiles),
     line('  other files of pages', parts.otherFiles),
