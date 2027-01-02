@@ -155,3 +155,8 @@ shrinks. Storage does not count.
 
 - Found: an engineer of WebKit's wrote in bug 268816 (2024) that a page may have about 1.5 GB on iPhones and "4GB+" on an iPad with 8 GB, and that typed arrays are limited to some 2 GB. Nobody says that an installed app gets more than a tab. So a silent reset takes more than our engine alone: with the program itself (917 MB before tonight), the page of the app, and other apps in want of memory it may be reached.
 
+### 20. Fourth merge (5:30)
+
+- The release of 5:15 failed in three checks: a new thread is started by a pointer to a function, before it had its own list of what is missing. It looks from the first call on now.
+- The other session published caches that give back memory, texts and arrays from `malloc()`, and its own way of putting tabs away. That one closes the page's view and asks the page first, so it is taken; when a tab sleeps stays as the owner agreed. Both sessions' checks pass with the two together.
+
