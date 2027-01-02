@@ -43,7 +43,8 @@ if (ENVIRONMENT_IS_PTHREAD && typeof WebAssembly.Suspending === 'function' &&
                                        ready: _manganese_gpu_ready }));
   });
   let runOnStack;
-  wasmImports['manganese_js_fresh_stack'] =
+  // Before the module's imports are gathered.
+  manganese_js_fresh_stack =
       new WebAssembly.Suspending(async (run, data) => {
     await undefined;  // The stack is empty from here.
     runOnStack ??= WebAssembly.promising(_manganese_run_on_stack);
@@ -55,5 +56,18 @@ if (ENVIRONMENT_IS_PTHREAD && typeof WebAssembly.Suspending === 'function' &&
     _manganese_start_stack_limit();
     WebAssembly.promising(getWasmTableEntry(entry))(argument)
         .then((result) => __emscripten_thread_exit(result));
+  };
+}
+
+// Each thread that has ended is kept for the next one, with all its memory.
+// A few are enough.
+if (!ENVIRONMENT_IS_PTHREAD) {
+  const keep = PThread.returnWorkerToPool;
+  PThread.returnWorkerToPool = (worker) => {
+    keep(worker);
+    if (PThread.unusedWorkers.length > 2) {
+      // The one that has just come, as others can be promised (workers.cc).
+      terminateWorker(PThread.unusedWorkers.pop());
+    }
   };
 }

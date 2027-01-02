@@ -78,6 +78,9 @@ EM_JS_DEPS(manganese_workers, "$PThread");
 EM_JS(int, manganese_js_idle_threads, (), {
   return PThread.unusedWorkers.length;
 });
+EM_JS(int, manganese_js_running_threads, (), {
+  return Object.keys(PThread.pthreads).length;
+});
 // Has the browser start one more, and calls manganese_thread_prepared() once it
 // has loaded the engine.
 EM_JS(void, manganese_js_prepare_thread, (), {
@@ -597,12 +600,9 @@ class ThreadPreparation {
 
   // `use` takes the thread within the call, if it still wants it.
   void Then(base::OnceClosure use) {
-    waiting_.push_back(std::move(use));
-    if (manganese_js_idle_threads() > promised_) {
-      ++promised_;
-      PostUse();
-    } else {
-      manganese_js_prepare_thread();
+    held_.push_back(std::move(use));
+    if (held_.size() == 1) {
+      Continue();
     }
   }
   void Prepared() {
@@ -611,6 +611,33 @@ class ThreadPreparation {
   }
 
  private:
+  // Each takes some 16 MB. Workers beyond these start once others have ended.
+  static constexpr int kMostThreads = 32;
+
+  void Continue() {
+    while (!held_.empty()) {
+      if (manganese_js_running_threads() + static_cast<int>(waiting_.size()) >=
+          kMostThreads) {
+        MainRunner()->PostDelayedTask(
+            FROM_HERE,
+            base::BindOnce(&ThreadPreparation::Continue,
+                           base::Unretained(this)),
+            base::Milliseconds(250));
+        return;
+      }
+      Prepare(std::move(held_.front()));
+      held_.pop_front();
+    }
+  }
+  void Prepare(base::OnceClosure use) {
+    waiting_.push_back(std::move(use));
+    if (manganese_js_idle_threads() > promised_) {
+      ++promised_;
+      PostUse();
+    } else {
+      manganese_js_prepare_thread();
+    }
+  }
   void PostUse() {
     MainRunner()->PostTask(FROM_HERE,
                            base::BindOnce(&ThreadPreparation::Use,
@@ -623,7 +650,8 @@ class ThreadPreparation {
     --promised_;
   }
 
-  base::circular_deque<base::OnceClosure> waiting_;
+  base::circular_deque<base::OnceClosure> held_;     // No room yet.
+  base::circular_deque<base::OnceClosure> waiting_;  // For a thread.
   int promised_ = 0;  // Of the idle threads.
 };
 
