@@ -383,7 +383,9 @@ blink::scheduler::WebThreadScheduler* InitializeRuntime() {
   // for where these are missing, but not for one that never answers.
   for (const char* feature :
        {"FedCm", "FedCmMultipleIdentityProviders", "FedCmMultipleRequests",
-        "WebAuth", "WebOTP", "FontAccess"}) {
+        "WebAuth", "WebOTP", "FontAccess",
+        // Would have to go on when all of a site's pages are gone.
+        "SharedWorkerExtendedLifetime"}) {
     blink::WebRuntimeFeatures::EnableFeatureFromString(feature, false);
   }
 
