@@ -407,11 +407,26 @@ async function reportKeyboard(tapped) {
 let idleTicks = 0;
 let pace = null;  // While the timing report is recorded.
 
+// Has tick() called `delay` from now, or earlier. A browser makes a timer wait for
+// 4 ms at least, which would be for every step of a page that works in steps.
+const atOnce = new MessageChannel();
+let asked = false;  // By way of that.
+let timerDue = 0;
+atOnce.port1.onmessage = () => tick();
 function schedule(delay) {
-  if (timer && delay > 0) return;
+  if (asked) return;
+  const due = performance.now() + delay;
+  if (timer && timerDue <= due) return;
   pace?.asked(delay);
   clearTimeout(timer);
-  timer = setTimeout(tick, delay);
+  timer = 0;
+  if (delay < 1) {
+    asked = true;
+    atOnce.port2.postMessage(0);
+  } else {
+    timer = setTimeout(tick, delay);
+    timerDue = due;
+  }
 }
 
 // Moves and scrolls wait here for the next frame, and ones that come meanwhile
@@ -455,7 +470,9 @@ const frameDue = () =>
 
 let ticking = false;
 async function tick() {
+  clearTimeout(timer);
   timer = 0;
+  asked = false;
   if (ticking) return;  // It schedules the next one itself.
   ticking = true;
   try {
@@ -463,10 +480,12 @@ async function tick() {
   } finally {
     ticking = false;
   }
+  const next = await engine._manganese_next_work();
   const wait = frameDue() - performance.now();
   // One that is due and did not come may be on its way through the compositor.
-  schedule(idleTicks > 200 ? 30 : wait > 0 ? Math.min(wait, 4)
-      : idleTicks < 4 ? 1 : 4);
+  const look = idleTicks > 200 ? 30 : wait > 0 ? Math.min(wait, 4)
+      : idleTicks < 4 ? 1 : 4;
+  schedule(next < 0 ? look : Math.min(next, look));
 }
 
 async function tickOnce() {

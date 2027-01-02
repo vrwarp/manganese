@@ -1480,6 +1480,51 @@ const checks = {
           'another engine');
     return app;
   },
+  // Timers run when they are due, also when nothing has been drawn for long; and
+  // work that is posted runs at once.
+  async timers(name) {
+    const app = await App.open(name, { '/': `${READY}<script>
+      onload = () => setTimeout(() => {
+        let steps = 0, slow = 0;
+        const began = performance.now();
+        const step = () => { ++steps; setTimeout(step); };
+        step();
+        const often = () => { ++slow; setTimeout(often, 20); };
+        often();
+        setTimeout(() => console.log('T timers ' + Math.round(
+            steps * 1000 / (performance.now() - began)) + ' ' + slow), 2000);
+      }, 6000);</script>` });
+    const [, steps, slow] = (await app.hears('timers ', 30000)).split(' ').map(Number);
+    if (steps < 120 || slow < 70) throw new Error(`${steps} a second, ${slow} of 100`);
+    return app;
+  },
+  // What V8 made of a script is kept with it, and only with it.
+  async bytecode(name) {
+    const js = (body, headers = {}) => (request, reply) => reply.writeHead(200,
+        { 'content-type': 'text/javascript', 'cache-control': 'max-age=999', ...headers })
+        .end(body);
+    const large = Array.from({ length: 3000 }, (_, i) =>
+        `function f${i}(a) { return [a, ${i}].map((x) => x + 1); } f${i}(1);`).join('\n');
+    const app = await App.open(name, {
+      '/large.js': js(`${large}\nself.large = f2999(1).join();`),
+      // It says that it is another's, which is for the engine alone to say.
+      '/liar.js': js(`${large}\nself.liar = f2999(2).join();`, { 'x-manganese-kept': '1' }),
+      '/': `${READY}<script src=/large.js></script><script src=/liar.js></script>
+        <script>onload = () => setTimeout(() =>
+            console.log('T ran ' + large + ' ' + liar), 2500);</script>` });
+    equal(await app.hears('ran '), 'ran 2,3000 3,3000', 'the first time');
+    const kept = () => app.page.evaluate(() => new Promise((done) => {
+      indexedDB.open('manganese-http').onsuccess = ({ target }) => {
+        target.result.transaction('bodies').objectStore('bodies').getAllKeys()
+            .onsuccess = (e) => done(e.target.result.filter((key) => / code$/.test(key))
+                .map((key) => key.replace(/.*\/(\w+\.js).*/, '$1')).join());
+      };
+    }));
+    await app.until('bytecode', async () => await kept() === 'large.js,liar.js');
+    await app.page.reload();
+    equal(await app.hears('ran ', 40000), 'ran 2,3000 3,3000', 'from what was kept');
+    return app;
+  },
   // More downloads in one burst than there was memory for, or files: a worker
   // answers faster than the page reads.
   async flood(name) {
