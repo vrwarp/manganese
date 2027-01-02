@@ -58,7 +58,8 @@ const freePort = async () => {
 // that takes the request and the reply; the page
 // at / is opened. Pages say things with console.log('T ...').
 class App {
-  static async open(name, pages, { hash = '', flags = [], context = {}, init } = {}) {
+  static async open(name, pages, { hash = '', flags = [], context = {}, init,
+                                   channel } = {}) {
     const app = new App();
     app.name = name;
     app.said = [];
@@ -82,7 +83,7 @@ class App {
     app.relay = spawn('node', [path.join(ROOT, 'relay/relay.mjs')],
                       { env, stdio: 'ignore' });
     await new Promise((resolve) => setTimeout(resolve, 700));
-    app.browser = await chromium.launch({ args: [
+    app.browser = await chromium.launch({ channel, args: [
       '--enable-unsafe-webgpu', '--use-webgpu-adapter=swiftshader',
       '--enable-features=Vulkan', '--use-vulkan=swiftshader',
       '--use-angle=swiftshader', ...flags] });
@@ -1896,6 +1897,99 @@ const checks = {
       await browser.close();
       relay.kill();
     }
+  },
+  // Asked for after a click, allowed in the app and by its browser, shown, and
+  // clicked, which the page hears of; and the same of a service worker.
+  async notifications(name) {
+    const sw = `addEventListener('install', () => skipWaiting());
+      addEventListener('notificationclick', (event) => {
+        event.notification.close();
+        event.waitUntil(clients.openWindow('/opened?' + event.action +
+                                           event.notification.data.n));
+      });`;
+    const app = await App.open(name, {
+      '/': `<body style="margin:0"><button id=b ${BUTTON}>Ask</button>${READY}<script>
+        const say = (...words) => console.log('T ' + words.join(' '));
+        say('at first', Notification.permission);
+        Notification.requestPermission().then((now) => say('unasked', now));
+        b.onclick = async () => {
+          say('asked', await Notification.requestPermission());
+          const one = new Notification('From the page', { body: 'Words', tag: 'a' });
+          for (const type of ['show', 'click', 'close', 'error']) {
+            one.addEventListener(type, () => say('page', type));
+          }
+          b.onclick = () => one.close();
+        };
+        async function worker() {
+          await navigator.serviceWorker.register('/sw.js');
+          const to = await navigator.serviceWorker.ready;
+          await to.showNotification('From the worker', { tag: 'b', data: { n: 5 },
+            actions: [{ action: 'x', title: 'X' }, { action: 'y', title: 'Y' }] });
+          const [{ title, data }] = await to.getNotifications({ tag: 'b' });
+          say('worker', title, data.n);
+        }
+        addEventListener('message', worker);
+        addEventListener('keydown', () => worker().catch((e) => say('failed', e)));
+        </script>`,
+      '/opened': `<script>console.log('T opened ' + location.search)</script>`,
+      '/sw.js': ['text/javascript', sw],
+    }, { context: { permissions: ['notifications'] },
+         // Playwright's smaller browser without windows has no notifications.
+         channel: 'chromium' });
+    await app.hears('at first default');
+    await app.hears('unasked default');
+    await app.click(50, 30);
+    await app.page.click('dialog.ask button[value=ok]');
+    await app.hears('asked granted');
+    await app.hears('page show');
+    // What the host shows, and a click on it. A real one cannot be made here.
+    const shown = () => app.page.evaluate(async () =>
+      (await (await navigator.serviceWorker.ready).getNotifications())
+          .map(({ title, body, actions }) => ({ title, body, actions: actions.length })));
+    const from = `127.0.0.1:${app.sitePort}`;
+    equal(await shown(), [{ title: 'From the page', body: `Words\n${from}`, actions: 0 }],
+          'notifications');
+    const [worker] = app.page.context().serviceWorkers();
+    const press = (action) => worker.evaluate(async (action) => {
+      const [notification] = await registration.getNotifications();
+      const event = new NotificationEvent('notificationclick', { notification, action });
+      event.waitUntil = () => {};
+      dispatchEvent(event);
+    }, action);
+    await press('');
+    await app.hears('page click');
+    equal(await shown(), [], 'notifications after a click');
+    // Service workers need a thread.
+    if (options['no-threads']) return app;
+    await app.page.locator('#keys').press('k');
+    await app.hears('worker From the worker 5');
+    equal(await shown(), [{ title: 'From the worker', body: from, actions: 2 }],
+          'notifications of the worker');
+    await press('1');
+    await app.hears('opened ?y5');
+    return app;
+  },
+  // A pinch over the toolbar and the like, which would zoom the app itself.
+  async zoom(name) {
+    const app = await App.open(name, { '/': READY }, {
+      context: { hasTouch: true },
+      init: () => {
+        Object.defineProperty(navigator, 'platform', { value: 'MacIntel' });
+        Object.defineProperty(navigator, 'maxTouchPoints', { value: 5 });
+      } });
+    const stopped = await app.page.evaluate(() => {
+      const goes = (on, event) => document.querySelector(on).dispatchEvent(event);
+      const options = { bubbles: true, cancelable: true };
+      return ['#toolbar', '#page'].flatMap((on) => [
+        goes(on, new Event('gesturestart', options)),
+        goes(on, new WheelEvent('wheel', { ...options, ctrlKey: true, deltaY: 9 })),
+      ]).concat(goes('#toolbar', new WheelEvent('wheel', { ...options, deltaY: 9 })));
+    });
+    equal(stopped, [false, false, false, false, true], 'whether each goes on');
+    equal(await app.page.evaluate(() =>
+      /maximum-scale=1/.test(document.querySelector('meta[name=viewport]').content)),
+          true, 'the limit of the viewport');
+    return app;
   },
   async decode(name) {
     const app = await App.open(name, { '/': `<canvas id=c></canvas>${READY}<script>
