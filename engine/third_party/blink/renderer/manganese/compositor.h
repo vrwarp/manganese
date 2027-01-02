@@ -13,6 +13,10 @@ namespace gfx {
 class Size;
 }
 
+namespace viz {
+class LocalSurfaceId;
+}
+
 namespace manganese {
 
 // Has Blink's widgets draw through Chromium's compositor, which draws here
@@ -20,6 +24,13 @@ namespace manganese {
 void UseCompositor();
 
 cc::LayerTreeSettings CompositorSettings(const gfx::Size& size, float scale);
+
+// Which tab draws into this surface, and whether it is to be seen. What is drawn
+// for a hidden one is dropped.
+void SetSurface(const viz::LocalSurfaceId& id, int tab, bool shown);
+void ForgetSurface(const viz::LocalSurfaceId& id);
+
+// The next two are for the host, without a thread for the compositor.
 
 // Starts a frame if the compositor wants one. Its parts run as tasks.
 bool BeginCompositorFrame();

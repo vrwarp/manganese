@@ -49,7 +49,10 @@
 #include "third_party/blink/renderer/manganese/resources.h"
 #include "third_party/blink/public/platform/web_audio_device.h"
 #include "third_party/blink/renderer/manganese/browser_interfaces.h"
+#include "third_party/blink/renderer/manganese/compositor_thread.h"
 #include "third_party/blink/renderer/manganese/engine_crypto.h"
+#include "third_party/blink/renderer/manganese/workers.h"
+#include "third_party/blink/public/platform/web_dedicated_worker_host_factory_client.h"
 #include "third_party/skia/include/core/SkGraphics.h"
 #include "ui/base/l10n/l10n_util.h"
 #include "ui/base/l10n/l10n_util.h"
@@ -169,12 +172,16 @@ void HeapDiscardableMemoryAllocator::DiscardDownTo(size_t limit) {
   }
 }
 
+// With this browser's own name, as others made of Chromium have theirs. Google's
+// sign-in refuses what says that it is Chrome and is not.
 std::string& OwnUserAgent() {
   static base::NoDestructor<std::string> user_agent(
       "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like "
-      "Gecko) Chrome/155.0.0.0 Safari/537.36");
+      "Gecko) Chrome/155.0.0.0 Safari/537.36 Manganese/2027.01.01");
   return *user_agent;
 }
+// The user's own says something else than what is told of this browser besides.
+bool g_user_agent_changed = false;
 
 class EnginePlatform final : public blink::Platform {
  public:
@@ -247,6 +254,34 @@ class EnginePlatform final : public blink::Platform {
     return io_task_runner_;
   }
   blink::WebCrypto* Crypto() override { return &crypto_; }
+  // Whether CSS animations may run in the compositor, without the main thread.
+  bool IsThreadedAnimationEnabled() override {
+    return !!CompositorThreadRunner();
+  }
+  std::unique_ptr<blink::WebDedicatedWorkerHostFactoryClient>
+  CreateDedicatedWorkerHostFactoryClient(
+      blink::WebDedicatedWorker* worker,
+      const blink::BrowserInterfaceBrokerProxy&) override {
+    return CreateWorkerHostFactoryClient(worker);
+  }
+  // As it is: with the name of this browser, and not that of Google's.
+  blink::UserAgentMetadata UserAgentMetadata() override {
+    blink::UserAgentMetadata metadata;
+    if (g_user_agent_changed) {
+      return metadata;
+    }
+    metadata.brand_version_list = {
+        {"Chromium", "155"}, {"Manganese", "2027"}, {"Not/A)Brand", "8"}};
+    metadata.brand_full_version_list = {{"Chromium", "155.0.8048.0"},
+                                        {"Manganese", "2027.1.1.0"},
+                                        {"Not/A)Brand", "8.0.0.0"}};
+    metadata.full_version = "155.0.8048.0";
+    metadata.platform = "Linux";
+    metadata.architecture = "x86";
+    metadata.bitness = "64";
+    metadata.form_factors = {blink::kDesktopFormFactor};
+    return metadata;
+  }
   blink::WebString UserAgent() override {
     return blink::WebString::FromUtf8(OwnUserAgent());
   }
@@ -263,6 +298,7 @@ class EnginePlatform final : public blink::Platform {
 void SetUserAgent(std::string_view user_agent) {
   std::string& own = OwnUserAgent();
   own.clear();
+  g_user_agent_changed = true;
   for (const char c : user_agent) {
     if (c >= ' ' && c <= '~') {
       own += c;
@@ -311,7 +347,7 @@ blink::scheduler::WebThreadScheduler* InitializeRuntime() {
   static base::NoDestructor<
       std::unique_ptr<blink::scheduler::WebThreadScheduler>>
       scheduler(blink::scheduler::WebThreadScheduler::CreateMainThreadScheduler(
-          base::MessagePump::Create(base::MessagePumpType::DEFAULT)));
+          CreateMainMessagePump()));
   base::ThreadPool::SetSingleThreadRunner(
       base::SingleThreadTaskRunner::GetCurrentDefault());
 
@@ -329,6 +365,17 @@ blink::scheduler::WebThreadScheduler* InitializeRuntime() {
   // Without a compositor nothing supplies live scroll offsets at raster time.
   blink::WebRuntimeFeatures::EnableFeatureFromString("RasterInducingScroll",
                                                      false);
+  // fetchLater() leaves its requests to a browser process, which sends them after
+  // the page has gone.
+  blink::WebRuntimeFeatures::EnableFeatureFromString("FetchLaterAPI", false);
+  // What has nobody to ask: a browser's own dialogs for signing in, passkeys,
+  // codes from text messages, the system's fonts. Sites have other ways
+  // for where these are missing, but not for one that never answers.
+  for (const char* feature :
+       {"FedCm", "FedCmMultipleIdentityProviders", "FedCmMultipleRequests",
+        "WebAuth", "WebOTP", "FontAccess"}) {
+    blink::WebRuntimeFeatures::EnableFeatureFromString(feature, false);
+  }
 
   static base::NoDestructor<EnginePlatform> platform;
   static base::NoDestructor<mojo::BinderMap> binders;

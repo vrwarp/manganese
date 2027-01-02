@@ -29,6 +29,7 @@ import { createFullscreen } from './fullscreen.js';
 import { TOUCH, createTouch, isTouch, touchScreen } from './touch.js';
 import { letterOf } from './keys.js';
 import { createCursor } from './cursor.js';
+import { createMomentum, needsMomentum } from './momentum.js';
 import { createFileChooser } from './file-chooser.js';
 import { createPageDrag } from './page-drag.js';
 
@@ -51,6 +52,7 @@ const isStatic = document.documentElement.dataset.site === 'static';
 const STORAGE = 'site:';
 
 let ready = false;
+let momentum = null;  // Of a touchpad's scrolling, where it is ours to add.
 
 const worker = new Worker('engine-worker.js', { type: 'module' });
 // Through the clipboard, which keeps input behind a paste it is gathering.
@@ -162,6 +164,7 @@ function showTab(tab) {
   popupNotice.show(tab);
   devtools.switched();
   cursor.switched(tabs.active);
+  momentum?.stop();
   if (tabs.front.home) home.show();
   else home.hide();
   if (!tab.popup) $('address').blur();
@@ -179,7 +182,8 @@ function showTab(tab) {
   }
   showToolbar();
   // A new tab takes an address; the others their keys.
-  keyboard.focus();
+  if (tab.home && !tab.url && !tab.pending) $('address').focus();
+  else keyboard.focus();
 }
 
 // Downloads. The name comes from a web page: no path, nothing invisible that
@@ -528,7 +532,8 @@ const handlers = {
     crashReport.show(data);
   },
 };
-worker.onmessage = ({ data }) => handlers[data.type]?.(data);
+const onMessage = ({ data }) => handlers[data.type]?.(data);
+worker.onmessage = onMessage;
 worker.onerror = (event) =>
     handlers.crash({ text: event.message || 'engine worker failed to load' });
 
@@ -548,6 +553,10 @@ const TRANSLATED = 'manganese:translated';
 const translated = parameters.has('translated')
     ? parameters.get('translated') === '1'
     : localStorage.getItem(TRANSLATED) === 'on';
+const COMPOSITOR_THREAD = 'manganese:compositor-thread';
+const compositorThread = parameters.has('compositor-thread')
+    ? parameters.get('compositor-thread') === '1'
+    : localStorage.getItem(COMPOSITOR_THREAD) === 'on';
 const USER_AGENT = 'manganese:user-agent';
 const userAgent = localStorage.getItem(USER_AGENT) ?? '';
 const settings = createSettings({
@@ -564,6 +573,10 @@ const settings = createSettings({
   },
   setCompositor(on) { localStorage.setItem(COMPOSITOR, on ? 'on' : 'off'); },
   setTranslated(on) { localStorage.setItem(TRANSLATED, on ? 'on' : 'off'); },
+  compositorThread,
+  setCompositorThread(on) {
+    localStorage.setItem(COMPOSITOR_THREAD, on ? 'on' : 'off');
+  },
   clearCookies() {
     if (ready) send('clearCookies');
     return ready;
@@ -604,7 +617,8 @@ const timing = createTiming({
   about() {
     const { width, height } = viewSize();
     return `manganese: ${$('version').textContent}. View: ${width}x${height} at ` +
-        `${scale}. Compositor: ${compositor ? 'on' : 'off'}. ` +
+        `${scale}. Compositor: ${
+            !compositor ? 'off' : line ? 'on its own thread' : 'on'}. ` +
         `Faster scripts: ${translated ? 'on' : 'off'}\n` +
         `Browser: ${navigator.userAgent}`;
   },
@@ -784,15 +798,23 @@ for (const type of ['gesturestart', 'gesturechange', 'gestureend']) {
     }
   });
 }
+const scrollPage = (e, dx, dy) => send('wheel', { ...point(e), dx: dx * scale,
+  dy: dy * scale, modifiers: modifiers(e) });
+if (needsMomentum() || parameters.has('momentum')) momentum = createMomentum(scrollPage);
+for (const type of ['pointerdown', 'keydown']) {
+  addEventListener(type, () => momentum?.stop(), { capture: true, passive: true });
+}
 canvas.addEventListener('wheel', (e) => {
   e.preventDefault();
   if (e.ctrlKey) {
+    momentum?.stop();
     send('pinch', { ...point(e), dx: 0, dy: 0,
                     factor: Math.exp(-Math.max(-50, Math.min(50, e.deltaY)) / 100) });
     return;
   }
   const unit = e.deltaMode === 1 ? 40 : 1;
-  send('wheel', { ...point(e), dx: e.deltaX * unit * scale, dy: e.deltaY * unit * scale, modifiers: modifiers(e) });
+  scrollPage(e, e.deltaX * unit, e.deltaY * unit);
+  momentum?.wheel(e, e.deltaX * unit, e.deltaY * unit);
 }, { passive: false });
 // This browser's menu is never wanted. Where it asks for one without having
 // pressed the secondary button, the page's engine is told that it was.
@@ -1014,8 +1036,15 @@ const report = (text) => handlers.console({ level: 3, text });
 const device = drawsHere && await openDevice(
     report, (text) => handlers.crash({ text })).catch(
     ({ message }) => void report(`WebGPU: ${message}`));
+// The compositor on a thread of its own, if there can be one, which then makes
+// the calls to the GPU. It has its own line to this page.
+const line = compositor && compositorThread &&
+    parameters.get('threads') !== '0' && crossOriginIsolated &&
+    WebAssembly.Suspending && Atomics.waitAsync && new MessageChannel();
+const drawer = line ? line.port1 : worker;
+if (line) line.port1.onmessage = onMessage;
 const served = device && servePage(
-    device, [screen_, popupScreen], (...message) => worker.postMessage(...message), report);
+    device, [screen_, popupScreen], (...message) => drawer.postMessage(...message), report);
 if (served) handlers.gpu = served.receive;
 const offscreen = served ? [] : [screen_, popupScreen].map(
     (one) => one.transferControlToOffscreen());
@@ -1025,10 +1054,11 @@ worker.postMessage({
   // For tests: how many of the engine's calls may nest. See calls.js.
   stack: Number(parameters.get('stack')) || undefined,
   translated,
+  compositorPort: line?.port2,
   // For tests: 0 is what browsers that cannot share memory get.
   threads: parameters.get('threads') !== '0',
   touchScreen: touchScreen(), userAgent,
   fonts: ['./dist/fonts/Arimo.ttf', './dist/fonts/Arimo-Italic.ttf',
           './dist/fonts/Tinos.ttf', './dist/fonts/Cousine.ttf',
           './dist/fonts/NotoSansSC.ttf', './dist/fonts/NotoColorEmoji.ttf'],
-}, offscreen);
+}, line ? [...offscreen, line.port2] : offscreen);

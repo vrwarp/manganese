@@ -8,6 +8,7 @@
 #ifndef MANGANESE_TRANSLATOR_TRANSLATED_CODE_INTERNAL_H_
 #define MANGANESE_TRANSLATOR_TRANSLATED_CODE_INTERNAL_H_
 
+#include <atomic>
 #include <bit>
 
 #include "manganese/translator/translated-code.h"

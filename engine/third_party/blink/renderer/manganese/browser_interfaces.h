@@ -7,7 +7,10 @@
 
 #include <string>
 
+#include "third_party/blink/renderer/manganese/interface_binder.h"
+
 namespace blink {
+class ExecutionContext;
 class WebLocalFrame;
 }
 
@@ -24,6 +27,9 @@ namespace manganese {
 // Call once, on the main thread outside of any task, after
 // blink::Initialize().
 void InitializeBrowserInterfaces();
+
+// For the workers that `context` starts: what depends on whose they are.
+InterfaceBinder WorkerBinderFor(blink::ExecutionContext* context);
 
 // A tab's sessionStorage is its own, named `session`. One that a page opens
 // starts with a copy of its opener's.

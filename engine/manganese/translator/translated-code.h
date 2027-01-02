@@ -40,8 +40,10 @@ extern const size_t kEntryCount;
 // the number of its entry and one, or zero.
 extern uint16_t* g_map;
 extern uint32_t g_map_size;  // In bytes of code. Zero while this is off.
-extern int g_depth;
+// Of this thread: a page's web workers have one each, and a V8 of their own.
+extern constinit thread_local int g_depth;
 
+// Before there is a second thread.
 void Enable(bool on);
 
 inline Function Find(uint32_t pc) {

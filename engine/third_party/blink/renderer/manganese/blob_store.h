@@ -17,6 +17,10 @@
 #include "base/task/single_thread_task_runner.h"
 #include "url/gurl.h"
 
+namespace mojo {
+class GenericPendingReceiver;
+}
+
 namespace blink {
 class BlobDataHandle;
 class WebLocalFrame;
@@ -46,6 +50,9 @@ void ProvideBlobUrlStore(blink::WebLocalFrame* frame);
 
 // Looks up a blob: URL without a fragment. The answer is nullopt for a URL
 // that is unknown, and is never given before this returns.
+// See interface_binder.h.
+bool BindBlobUrlStoreForWorker(mojo::GenericPendingReceiver& receiver);
+
 void ReadBlobUrl(const GURL& url,
                  base::OnceCallback<void(std::optional<BlobContents>)> callback);
 

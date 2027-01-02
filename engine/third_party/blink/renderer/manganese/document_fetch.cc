@@ -29,7 +29,9 @@ namespace manganese {
 namespace {
 
 constexpr char kAccept[] =
-    "Accept: text/html,application/xhtml+xml,*/*;q=0.8\n";
+    "Accept: text/html,application/xhtml+xml,application/xml;q=0.9,"
+    "image/avif,image/webp,image/apng,*/*;q=0.8\n"
+    "Upgrade-Insecure-Requests: 1\n";
 
 }  // namespace
 
@@ -37,6 +39,7 @@ DocumentFetch::DocumentFetch(HostFetchCallback callback)
     : callback_(std::move(callback)) {
   context_.credentials = network::mojom::CredentialsMode::kInclude;
   context_.main_frame_navigation = true;
+  context_.destination = network::mojom::RequestDestination::kDocument;
 }
 
 DocumentFetch::~DocumentFetch() {
@@ -54,6 +57,7 @@ std::unique_ptr<DocumentFetch> DocumentFetch::FromPage(
   const blink::ResourceRequest& request = info.url_request.ToResourceRequest();
   const GURL url(request.Url());
   context.method = request.HttpMethod().Utf8();
+  context.user_activated = request.HasUserGesture();
   const bool resubmission =
       (info.frame_load_type == blink::WebFrameLoadType::kReload ||
        info.frame_load_type == blink::WebFrameLoadType::kReloadBypassingCache) &&
@@ -75,6 +79,7 @@ std::unique_ptr<DocumentFetch> DocumentFetch::FromPage(
   for (const auto& field : request.HttpHeaderFields()) {
     const std::string name = field.key.Latin1();
     if (base::EqualsCaseInsensitiveASCII(name, "accept") ||
+        base::EqualsCaseInsensitiveASCII(name, "upgrade-insecure-requests") ||
         (resubmission && base::StartsWith(name, "content-",
                                           base::CompareCase::INSENSITIVE_ASCII))) {
       continue;
@@ -114,6 +119,7 @@ std::unique_ptr<DocumentFetch> DocumentFetch::FromHost(
     const GURL& url,
     HostFetchCallback callback) {
   auto fetch = base::WrapUnique(new DocumentFetch(std::move(callback)));
+  fetch->context_.user_activated = true;
   fetch->Start(url, kAccept, std::string());
   return fetch;
 }
@@ -123,6 +129,7 @@ void DocumentFetch::SetFrame(blink::WebLocalFrame* web_frame) {
       blink::To<blink::WebLocalFrameImpl>(web_frame)->GetFrame();
   if (frame && !frame->IsMainFrame()) {
     context_.main_frame_navigation = false;
+    context_.destination = network::mojom::RequestDestination::kIframe;
     if (auto* parent = blink::DynamicTo<blink::LocalFrame>(
             frame->Tree().Parent())) {
       context_.site_for_cookies = parent->GetDocument()->SiteForCookies();

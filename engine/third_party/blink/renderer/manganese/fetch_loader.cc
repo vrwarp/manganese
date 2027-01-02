@@ -3,6 +3,12 @@
 // found in the LICENSE file.
 
 #include "mojo/public/cpp/system/data_pipe.h"
+#include "base/strings/strcat.h"
+#include "net/base/schemeful_site.h"
+#include "services/network/public/cpp/is_potentially_trustworthy.h"
+#include "services/network/public/cpp/request_destination.h"
+#include "services/network/public/cpp/request_mode.h"
+#include "third_party/blink/public/common/user_agent/user_agent_metadata.h"
 #include "third_party/blink/renderer/manganese/fetch_loader.h"
 
 #include <algorithm>
@@ -225,6 +231,50 @@ std::optional<network::mojom::FetchResponseType> ResponseTypeFor(
   return std::nullopt;
 }
 
+// Fetch Metadata and the client hints that go without being asked for, which a
+// browser's network service and its browser process add. For each hop, once that
+// is in the context's chain.
+std::string MetadataHeaders(const RequestContext& context, const GURL& url) {
+  if (!network::IsUrlPotentiallyTrustworthy(url)) {
+    return std::string();
+  }
+  const bool navigation =
+      context.mode == network::mojom::RequestMode::kNavigate;
+  const char* site = "none";  // The user's own doing, and no page's.
+  if (context.initiator && !context.initiator->opaque()) {
+    site = "same-origin";
+    for (const GURL& hop : context.url_chain) {
+      if (context.initiator->IsSameOriginWith(hop)) {
+        continue;
+      }
+      if (net::SchemefulSite(*context.initiator) != net::SchemefulSite(hop)) {
+        site = "cross-site";
+        break;
+      }
+      site = "same-site";
+    }
+  } else if (context.initiator || !navigation) {
+    site = "cross-site";
+  }
+  const char* destination =
+      network::RequestDestinationToString(context.destination);
+  std::string headers = base::StrCat(
+      {"Sec-Fetch-Site: ", site, "\nSec-Fetch-Mode: ",
+       network::RequestModeToString(context.mode), "\nSec-Fetch-Dest: ",
+       *destination ? destination : "empty", "\n"});
+  if (navigation && context.user_activated) {
+    headers += "Sec-Fetch-User: ?1\n";
+  }
+  const blink::UserAgentMetadata agent =
+      blink::Platform::Current()->UserAgentMetadata();
+  if (!agent.brand_version_list.empty() && context.method != "OPTIONS") {
+    headers += "sec-ch-ua: " + agent.SerializeBrandMajorVersionList() +
+               "\nsec-ch-ua-mobile: " + (agent.mobile ? "?1" : "?0") +
+               "\nsec-ch-ua-platform: \"" + agent.platform + "\"\n";
+  }
+  return headers;
+}
+
 int SendToHost(const GURL& url,
                const std::string& method,
                const std::string& headers,
@@ -380,6 +430,7 @@ void FetchLoader::LoadAsynchronously(
   context.credentials = request->credentials_mode;
   context.site_for_cookies = request->site_for_cookies;
   context.initiator = request->request_initiator;
+  context.destination = request->destination;
   if (top_frame_origin) {
     context.top_frame_origin = top_frame_origin->ToUrlOrigin();
   }
@@ -607,9 +658,11 @@ EMSCRIPTEN_KEEPALIVE char* manganese_hop_request(int id,
   if (it == manganese::Pending().end()) {
     return nullptr;
   }
-  return strdup(manganese::RequestHopHeaders(it->second.context, GURL(url),
-                                             method)
-                    .c_str());
+  manganese::RequestContext& context = it->second.context;
+  const std::string headers =
+      manganese::RequestHopHeaders(context, GURL(url), method);
+  return strdup(
+      (headers + manganese::MetadataHeaders(context, GURL(url))).c_str());
 }
 
 // And with each hop's answer, Set-Cookie headers included.

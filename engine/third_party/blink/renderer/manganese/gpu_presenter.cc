@@ -41,6 +41,13 @@ EM_JS(int, manganese_js_media_upload, (int player, WGPUTexture texture), {
   const host = Module["host"];
   return host["mediaUpload"](player, WebGPU.getJsObject(texture)) ? 1 : 0;
 });
+EM_JS(int, manganese_js_sent_upload, (WGPUTexture texture), {
+  return Module["host"]["sentUpload"](WebGPU.getJsObject(texture)) ? 1 : 0;
+});
+// A frame was drawn. Only where the compositor has its own thread.
+EM_JS(void, manganese_js_frame_drawn, (), {
+  Module["host"]["frameDrawn"]?.();
+});
 extern "C" WGPUDevice emscripten_webgpu_get_device(void);
 
 namespace manganese {
@@ -94,7 +101,8 @@ struct Gpu {
   sk_sp<SkSurface> surface;
 };
 
-Gpu* g_gpu = nullptr;
+// That of the thread that draws, whose objects no other can use.
+thread_local constinit Gpu* g_gpu = nullptr;
 
 class GraphiteVideoTexture final : public VideoTexture {
  public:
@@ -102,7 +110,8 @@ class GraphiteVideoTexture final : public VideoTexture {
       : texture_(std::move(texture)), image_(std::move(image)) {}
 
   bool Upload(int player) override {
-    return manganese_js_media_upload(player, texture_.Get()) != 0;
+    return (player ? manganese_js_media_upload(player, texture_.Get())
+                   : manganese_js_sent_upload(texture_.Get())) != 0;
   }
   sk_sp<SkImage> image() const override { return image_; }
 
@@ -200,6 +209,7 @@ void EndGpuFrame() {
   }
   g_gpu->surface = nullptr;
   g_gpu->texture = nullptr;
+  manganese_js_frame_drawn();
 }
 
 sk_sp<SkSurface> MakeGpuSurface(int width, int height) {

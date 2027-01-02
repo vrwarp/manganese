@@ -7,10 +7,14 @@
 #include <emscripten/em_js.h>
 #include <emscripten/emscripten.h>
 
+#include <atomic>
 #include <limits>
 #include <utility>
 
 #include "v8/include/manganese-stack.h"
+
+// That of the main thread, which the host has measured. Others have as much.
+std::atomic<int> main_limit = std::numeric_limits<int>::max();
 
 // EM_JS cannot parse function types.
 using Run = void (*)(void*);
@@ -54,6 +58,13 @@ EMSCRIPTEN_KEEPALIVE void manganese_move_stack(int count) {
 // limit, which is for calls that the host cannot suspend.
 EMSCRIPTEN_KEEPALIVE void manganese_set_stack_limit(int limit) {
   manganese_stack_limit = limit ? limit : std::numeric_limits<int>::max();
+  main_limit = manganese_stack_limit;
+}
+
+// Called by a thread before it starts, if it can be suspended: threads.js.
+EMSCRIPTEN_KEEPALIVE void manganese_start_stack_limit() {
+  manganese_stack_level = 0;
+  manganese_stack_limit = main_limit;
 }
 
 }  // extern "C"

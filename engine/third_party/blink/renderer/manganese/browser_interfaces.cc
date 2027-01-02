@@ -485,6 +485,9 @@ void BindPermissionService(mojo::ScopedMessagePipeHandle pipe) {
 // What depends on who asks.
 bool BindForContext(blink::ExecutionContext* context,
                     mojo::GenericPendingReceiver& receiver) {
+  if (!MainTaskRunner()->BelongsToCurrentThread()) {
+    return false;  // A worker asks its broker instead: see workers.cc.
+  }
   if (auto permissions = receiver.As<mojom::PermissionService>()) {
     mojo::MakeSelfOwnedReceiver(
         std::make_unique<PermissionService>(AskingOrigin(context)),
@@ -499,6 +502,21 @@ bool BindForContext(blink::ExecutionContext* context,
 }
 
 }  // namespace
+
+InterfaceBinder WorkerBinderFor(blink::ExecutionContext* context) {
+  return base::BindRepeating(
+      [](const std::string& origin, const InterfaceBinder& files,
+         mojo::GenericPendingReceiver& receiver) {
+        if (auto permissions = receiver.As<mojom::PermissionService>()) {
+          mojo::MakeSelfOwnedReceiver(
+              std::make_unique<PermissionService>(origin),
+              std::move(permissions), MainTaskRunner());
+          return true;
+        }
+        return files.Run(receiver);
+      },
+      AskingOrigin(context), FileSystemBinderFor(context));
+}
 
 void InitializeBrowserInterfaces() {
   MainTaskRunner() = base::SingleThreadTaskRunner::GetCurrentDefault();

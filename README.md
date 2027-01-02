@@ -111,7 +111,12 @@ Chromium.
 
 ## What is missing
 
-- No workers available to scripts. reCAPTCHA needs them.
+- No video calls (WebRTC), camera, microphone, passkeys or WebGPU for pages. They
+  look absent to a page, which can then do without.
+- Tabs cannot talk to each other (`BroadcastChannel`) or wait for each other
+  (`navigator.locks`): what a page asks of these is never answered.
+- Web workers need shared memory, which the published page has from its second
+  visit on. No shared workers or service workers, and no more than 32 at once.
 - Tabs share one thread, so a busy page stalls all of them, and all are in one
   process. Pop-ups, which are windows that a page gives a size, lie over the page
   in a window that can be pinned, put away as a bubble or made a tab; other new
@@ -177,7 +182,7 @@ Chromium.
   `ManagedMediaSource` on an iPad, and `isTypeSupported()` is your browser's
   answer. Appends finish only when your browser has finished them, and buffer
   limits are the engine's estimate (8 MB of sound, 100 MB of video). There are
-  no workers, so no `MediaSource` in one. Not there: HLS played by a `<video>`
+  no `MediaSource` in a worker. Not there: HLS played by a `<video>`
   itself, `decodeAudioData()`, sound of a media element routed through Web Audio
   (it plays directly), protected media and picture-in-picture. On iPadOS a page
   cannot set a player's volume, only mute it. A server that answers no range

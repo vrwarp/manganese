@@ -17,6 +17,7 @@
 #include "base/no_destructor.h"
 #include "base/synchronization/lock.h"
 #include "base/task/single_thread_task_runner.h"
+#include "base/unguessable_token.h"
 #include "cc/raster/raster_buffer.h"
 #include "cc/raster/raster_buffer_provider.h"
 #include "cc/raster/synchronous_task_graph_runner.h"
@@ -31,6 +32,7 @@
 #include "gpu/command_buffer/client/client_shared_image.h"
 #include "gpu/command_buffer/client/shared_image_interface.h"
 #include "gpu/command_buffer/common/shared_image_capabilities.h"
+#include "third_party/blink/renderer/manganese/compositor_thread.h"
 #include "third_party/blink/renderer/manganese/frame_renderer.h"
 #include "third_party/blink/renderer/manganese/gpu_presenter.h"
 #include "third_party/blink/renderer/manganese/stack.h"
@@ -257,6 +259,57 @@ class TaskRunner final : public cc::SynchronousTaskGraphRunner {
   bool posted_ = false;
 };
 
+// What is drawn for a surface, which the compositor knows only by its token. Any
+// thread may ask.
+struct Shown {
+  int tab = 0;
+  bool shown = false;
+};
+base::Lock& SurfacesLock() {
+  static base::NoDestructor<base::Lock> lock;
+  return *lock;
+}
+std::map<base::UnguessableToken, Shown>& Surfaces() {
+  static base::NoDestructor<std::map<base::UnguessableToken, Shown>> surfaces;
+  return *surfaces;
+}
+
+class FrameSink;
+
+// Has frames begin, where the compositor has a thread of its own and so cannot
+// wait for the host to ask. Used on that thread only.
+class Clock final {
+ public:
+  static Clock& Get() {
+    static Clock clock;
+    return clock;
+  }
+
+  void Start() {
+    if (std::exchange(running_, true)) {
+      return;
+    }
+    const base::TimeTicks now = base::TimeTicks::Now();
+    // In step with the frames before, unless those are long past.
+    next_ = std::max(next_, now - Interval());
+    Wait();
+  }
+
+ private:
+  static base::TimeDelta Interval() {
+    return viz::BeginFrameArgs::DefaultInterval();
+  }
+  void Wait() {
+    base::SingleThreadTaskRunner::GetCurrentDefault()->PostDelayedTask(
+        FROM_HERE, base::BindOnce(&Clock::Tick, base::Unretained(this)),
+        next_ - base::TimeTicks::Now());
+  }
+  void Tick();
+
+  bool running_ = false;
+  base::TimeTicks next_;
+};
+
 class FrameSink final : public cc::LayerTreeFrameSink,
                         public viz::ExternalBeginFrameSourceClient {
  public:
@@ -278,16 +331,16 @@ class FrameSink final : public cc::LayerTreeFrameSink,
     return *sinks;
   }
 
-  // Returns whether one was wanted.
-  bool BeginFrame() {
+  // Returns whether one was wanted. `time` is when it was due.
+  bool BeginFrame(base::TimeTicks time) {
     if (!needs_begin_frames_) {
       return false;
     }
-    const base::TimeTicks now = base::TimeTicks::Now();
     const base::TimeDelta interval = viz::BeginFrameArgs::DefaultInterval();
+    // What the main thread has not finished by the deadline is left for the next.
     begin_frames_.OnBeginFrame(viz::BeginFrameArgs::Create(
-        BEGINFRAME_FROM_HERE, begin_frames_.source_id(), ++sequence_, now,
-        now + interval, interval, viz::BeginFrameArgs::NORMAL));
+        BEGINFRAME_FROM_HERE, begin_frames_.source_id(), ++sequence_, time,
+        time + interval * 2 / 3, interval, viz::BeginFrameArgs::NORMAL));
     return true;
   }
   bool TakeDrawn() { return std::exchange(drawn_, false); }
@@ -316,13 +369,25 @@ class FrameSink final : public cc::LayerTreeFrameSink,
   void SubmitCompositorFrame(viz::CompositorFrame frame, bool) override {
     MANGANESE_TIMED(kDraw);
     const StayOnStack stay_on_stack;  // The canvas's texture is the task's.
-    Tab* tab = Tab::OfSurface(surface_);
-    // One that was begun before its tab was hidden would cover the tab in front.
-    if (!tab || tab->shown()) {
-      if (tab) {
-        manganese_js_tab_shown(tab->id());
+    Shown shown{.tab = 0, .shown = true};
+    {
+      base::AutoLock hold(SurfacesLock());
+      const auto found = Surfaces().find(surface_.embed_token());
+      if (found != Surfaces().end()) {
+        shown = found->second;
       }
-      drawn_ |= renderer_.Draw(frame);
+    }
+    // One that was begun before its tab was hidden would cover the tab in front.
+    if (shown.shown) {
+      if (shown.tab) {
+        manganese_js_tab_shown(shown.tab);
+      }
+      if (renderer_.Draw(frame)) {
+        drawn_ = true;
+        if (CompositorThreadRunner()) {
+          YieldToBrowser();  // Which shows it only then.
+        }
+      }
     }
     // What the next frame draws into a tile comes after this one's use of it.
     std::vector<viz::ReturnedResource> returned;
@@ -340,7 +405,12 @@ class FrameSink final : public cc::LayerTreeFrameSink,
   void NotifyNewLocalSurfaceIdExpectedWhilePaused() override {}
 
   // viz::ExternalBeginFrameSourceClient:
-  void OnNeedsBeginFrames(bool needs) override { needs_begin_frames_ = needs; }
+  void OnNeedsBeginFrames(bool needs) override {
+    needs_begin_frames_ = needs;
+    if (needs && CompositorThreadRunner()) {
+      Clock::Get().Start();
+    }
+  }
 
  private:
   void Finish(uint32_t token, std::vector<viz::ReturnedResource> returned) {
@@ -362,7 +432,47 @@ class FrameSink final : public cc::LayerTreeFrameSink,
   base::WeakPtrFactory<FrameSink> weak_factory_{this};
 };
 
+// Returns whether any was wanted.
+bool BeginFrames(base::TimeTicks time) {
+  bool begun = false;
+  // A copy: what runs may close a tab.
+  const std::set<FrameSink*> sinks = FrameSink::All();
+  for (FrameSink* sink : sinks) {
+    if (FrameSink::All().contains(sink)) {
+      begun |= sink->BeginFrame(time);
+    }
+  }
+  return begun;
+}
+
+void Clock::Tick() {
+  if (IsGpuBehind([] { Get().Tick(); })) {
+    return;
+  }
+  const base::TimeTicks now = base::TimeTicks::Now();
+  const base::TimeTicks due =
+      now - next_ > Interval() ? now.SnappedToNextTick(next_, Interval()) -
+                                     Interval()
+                               : next_;
+  next_ = due + Interval();
+  if (BeginFrames(due)) {
+    Wait();
+  } else {
+    running_ = false;
+  }
+}
+
 }  // namespace
+
+void SetSurface(const viz::LocalSurfaceId& id, int tab, bool shown) {
+  base::AutoLock hold(SurfacesLock());
+  Surfaces()[id.embed_token()] = {.tab = tab, .shown = shown};
+}
+
+void ForgetSurface(const viz::LocalSurfaceId& id) {
+  base::AutoLock hold(SurfacesLock());
+  Surfaces().erase(id.embed_token());
+}
 
 void UseCompositor() {
   blink::ManganeseCompositorHooks& hooks = blink::GetManganeseCompositorHooks();
@@ -376,7 +486,7 @@ void UseCompositor() {
 
 cc::LayerTreeSettings CompositorSettings(const gfx::Size& size, float scale) {
   cc::LayerTreeSettings settings = blink::GenerateLayerTreeSettings(
-      /*has_compositor=*/false, /*is_for_embedded_frame=*/false,
+      /*has_compositor=*/!!CompositorThreadRunner(), /*is_for_embedded_frame=*/false,
       /*is_for_scalable_page=*/false, size, scale);
   // Off in Blink, which has one thread only in web tests, and those ask for
   // each frame.
@@ -393,15 +503,7 @@ cc::LayerTreeSettings CompositorSettings(const gfx::Size& size, float scale) {
 }
 
 bool BeginCompositorFrame() {
-  bool begun = false;
-  // A copy: what runs may close a tab.
-  const std::set<FrameSink*> sinks = FrameSink::All();
-  for (FrameSink* sink : sinks) {
-    if (FrameSink::All().contains(sink)) {
-      begun |= sink->BeginFrame();
-    }
-  }
-  return begun;
+  return BeginFrames(base::TimeTicks::Now());
 }
 
 bool TakeCompositorFrameDrawn() {

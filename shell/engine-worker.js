@@ -6,7 +6,7 @@
 // event loop drives it and presents its frames.
 
 import createEngine from './dist/manganese.mjs';
-import { after, orderCalls, prepareImports, timeCalls } from './calls.js';
+import { after, canSuspend, orderCalls, prepareImports, timeCalls } from './calls.js';
 import createTls from './dist/tls.mjs';
 import { unshare } from './unshare.js';
 import { openDevice } from './gpu-device.js';
@@ -17,7 +17,7 @@ import { HttpClient } from './http.js';
 import { measureStack } from './stack.js';
 import { loadCookies, saveCookies } from './cookie-jar.js';
 import { webSocketHost } from './websocket.js';
-import { mediaCommands, mediaHost, startMedia } from './media-worker.js';
+import { mediaCommands, mediaFrame, mediaHost, startMedia } from './media-worker.js';
 import { createIndexedDb } from './indexed-db.js';
 import { createFileSystem,
          deleteOriginData as deleteFiles } from './file-system.js';
@@ -35,6 +35,7 @@ let shown = 0;  // The tab that the next frame is of.
 let popupDrawn = false;  // Since the page was last told of a frame.
 let remote = null;
 let gpuQueue;
+let compositorThread;  // Its Worker, if it has one. It then has the GPU.
 let http;  // HttpClient
 let threads = false;  // Whether the engine's memory is shared.
 let packed = false;  // The engine and fonts are stored as .gz files.
@@ -250,6 +251,21 @@ const host = {
   chooseFiles(id, accept, multiple) {
     postMessage({ type: 'chooseFiles', id, accept, multiple });
   },
+  // They need what calls.js does about the stack (threads.js) too.
+  hasThreads: () => threads && canSuspend,
+  hasCompositorThread: () => !!compositorThread,
+  // Copied by that thread (compositor-thread.js). The pixels are not.
+  mediaSend(id, video, width, height) {
+    const videoFrame = mediaFrame(id);
+    if (!videoFrame) return false;
+    compositorThread.postMessage({ video, width, height, videoFrame });
+    return true;
+  },
+  // Another of the engine's threads has given this one something to do.
+  wake() {
+    if (compositorThread) idleTicks = 0;  // No frame says so here.
+    schedule(0);
+  },
 };
 
 Object.assign(host, webSocketHost({
@@ -257,6 +273,26 @@ Object.assign(host, webSocketHost({
   connect: (url) => http.open(url),
   wake: () => schedule(0),
 }));
+
+// Gets a thread ready for the compositor, with the canvases or the page's GPU.
+// `port` leads it to the page.
+async function openCompositor(port, canvases, gpu) {
+  const worker = await engine.prepareThread();
+  const ready = new Promise((resolve) => {
+    worker.addEventListener('message', function answer({ data }) {
+      if (data.compositorReady === undefined) return;
+      worker.removeEventListener('message', answer);
+      resolve(data);
+    });
+  });
+  worker.postMessage({
+    compositor: new URL('./compositor-thread.js', import.meta.url).href,
+    port, canvases, gpu,
+  }, [port, ...canvases]);
+  const answer = await ready;
+  if (answer.compositorReady) compositorThread = worker;
+  return answer;
+}
 
 async function openGpu(canvas, popupCanvas) {
   const device = await openDevice(
@@ -427,7 +463,14 @@ async function tickOnce() {
   const now = performance.now();
   // A move still waiting came too early for this frame, or the GPU is behind.
   const begin = !move && now >= frameDue() && framesInFlight < 2;
-  if (begin || begun) {
+  if (compositorThread) {
+    if (begin) {
+      lastFrame = now;
+      answering = false;
+      await reportKeyboard(false);
+      ++idleTicks;
+    }
+  } else if (begin || begun) {
     // Through the compositor a frame is finished some ticks after it was begun,
     // and the next is not to wait for so much longer: count from when this one
     // was due, in step with those before. Long ago, nothing moved.
@@ -509,7 +552,7 @@ const commands = {
   ...mediaCommands,
   dialogAnswer({ answer }) { answerDialog(answer); },
   async start({ canvas, popupCanvas, gpu, width, height, scale, fonts, relay, siteStorage,
-                mediaTypes, touchScreen, ...site }) {
+                mediaTypes, touchScreen, compositorPort, ...site }) {
     ({ packed } = site);
     storage = siteStorage;
     size = { width, height };
@@ -519,7 +562,9 @@ const commands = {
       return null;
     });
     let device;
-    if (gpu) {
+    if (compositorPort) {
+      // Once the engine is loaded.
+    } else if (gpu) {
       device = remote = remoteDevice(gpu, postMessage.bind(self));
       gpuQueue = device.queue;
       fewest = refreshes = 2;
@@ -552,6 +597,12 @@ const commands = {
       print: (text) => host.console(1, text),
       printErr: (text) => host.console(2, text),
     });
+    if (compositorPort) {
+      const { compositorReady, canvases } = await openCompositor(
+          compositorPort, gpu ? [] : [canvas, popupCanvas], gpu);
+      device = compositorReady;
+      if (!device) context = canvases[0].getContext('2d', { alpha: false });
+    }
     nesting = orderCalls(engine, instance, site.stack);
     if (site.stack) host.console(1, `Calls nest ${nesting}`);
     for (const url of fonts) {
@@ -617,6 +668,7 @@ const commands = {
   activateTab({ id, popup, width, height, scale, beside }) {
     if (popup) popups.add(id);
     else popups.delete(id);
+    compositorThread?.postMessage({ popupTab: id, popup });
     if (beside) {
       engine._manganese_place_tab(beside.id, beside.width, beside.height, scale);
     }

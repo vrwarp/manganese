@@ -104,6 +104,9 @@ async function render(output) {
   }
 }
 
+// The newest frame of a player, as long as this task lasts.
+export const mediaFrame = (id) => players.get(id)?.frame;
+
 // Merged into the engine's `host`.
 export const mediaHost = {
   audioStart(id, rate, channels, frames) {

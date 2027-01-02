@@ -81,6 +81,8 @@ executable("engine") {
     "browser_interfaces.h",
     "compositor.cc",
     "compositor.h",
+    "compositor_thread.cc",
+    "compositor_thread.h",
     "clipboard.cc",
     "clipboard.h",
     "context_menu.cc",
@@ -121,6 +123,7 @@ executable("engine") {
     "host_fonts.h",
     "indexed_db.cc",
     "indexed_db.h",
+    "interface_binder.h",
     "fullscreen.cc",
     "host_media_source.cc",
     "host_media_source.h",
@@ -135,6 +138,8 @@ executable("engine") {
     "preflight.cc",
     "preflight.h",
     "resources.h",
+    "sent_video.cc",
+    "sent_video.h",
     "runtime.cc",
     "runtime.h",
     "stack.cc",
@@ -152,6 +157,8 @@ executable("engine") {
     "touch_input.h",
     "websocket.cc",
     "websocket.h",
+    "workers.cc",
+    "workers.h",
   ]
   sources += get_target_outputs(":embedded_paks")
 
@@ -200,6 +207,8 @@ executable("engine") {
     "//v8",
   ]
 
+  inputs = [ "threads.js" ]
+
   ldflags = [
     "--no-entry",
     # No thread is started in advance. shell/unshare.js runs the same file where
@@ -211,6 +220,8 @@ executable("engine") {
     "-sINCOMING_MODULE_JS_API=instantiateWasm,noExitRuntime,print,printErr,wasmMemory",
     "-sENVIRONMENT=web,worker,node",
     "-sSTACK_SIZE=8388608",
+    # For each thread. Blink asks for no size of its own.
+    "-sDEFAULT_PTHREAD_STACK_SIZE=4194304",
     "-sINITIAL_MEMORY=268435456",
     "-sMAXIMUM_MEMORY=2GB",
     "-sEXPORTED_FUNCTIONS=_malloc,_free",
@@ -220,6 +231,8 @@ executable("engine") {
     "-sERROR_ON_UNDEFINED_SYMBOLS=0",
     "-Wl,--unresolved-symbols=ignore-all",
     "-sMODULARIZE",
+    "--post-js",
+    rebase_path("threads.js", root_build_dir),
     "-sEXPORT_ES6",
     "-sFILESYSTEM=1",
     "-O1",

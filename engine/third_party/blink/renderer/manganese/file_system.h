@@ -5,6 +5,7 @@
 #ifndef THIRD_PARTY_BLINK_RENDERER_MANGANESE_FILE_SYSTEM_H_
 #define THIRD_PARTY_BLINK_RENDERER_MANGANESE_FILE_SYSTEM_H_
 
+#include "third_party/blink/renderer/manganese/interface_binder.h"
 #include "mojo/public/cpp/bindings/generic_pending_receiver.h"
 #include "base/functional/callback.h"
 #include "base/memory/scoped_refptr.h"
@@ -30,6 +31,9 @@ bool BindFileSystem(blink::ExecutionContext* context,
                     mojo::GenericPendingReceiver& receiver);
 
 // navigator.storage.persisted() and persist(), by the host's.
+// The same for what `context` starts, a worker, later.
+InterfaceBinder FileSystemBinderFor(blink::ExecutionContext* context);
+
 void QueryStoragePersistence(base::OnceCallback<void(bool)> callback);
 
 }  // namespace manganese

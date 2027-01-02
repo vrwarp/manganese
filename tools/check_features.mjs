@@ -11,6 +11,7 @@
 //   --page-gpu      draw from the page, as in Safari
 //   --compositor    draw through Chromium's compositor
 //   --translated    with V8's built-in functions as WebAssembly
+//   --compositor-thread  the same, on a thread of its own
 //   --no-threads    without shared memory, as where browsers give none
 //   --shots DIR     screenshots of the end of each check
 //
@@ -32,6 +33,7 @@ const { values: options, positionals } = parseArgs({
     compositor: { type: 'boolean', default: false },
     translated: { type: 'boolean', default: false },
     'no-threads': { type: 'boolean', default: false },
+    'compositor-thread': { type: 'boolean', default: false },
     shots: { type: 'string' },
   },
 });
@@ -60,7 +62,10 @@ class App {
     app.name = name;
     app.said = [];
     app.problems = [];
+    app.requests = [];
     app.site = createServer((request, reply) => {
+      app.requests.push([request.url, request.headers]);
+      if (request.url === '/headers') return reply.end(JSON.stringify(request.headers));
       const page = pages[request.url.split('?')[0]];
       if (!page) return reply.writeHead(404).end();
       const [type, body] = Array.isArray(page) ? page : ['text/html', page];
@@ -95,6 +100,7 @@ class App {
         (options['page-gpu'] ? '&gpu=page' : '') +
         (options.compositor ? '&compositor=1' : '') +
         (options.translated ? '&translated=1' : '') +
+        (options['compositor-thread'] ? '&compositor=1&compositor-thread=1' : '') +
         (options['no-threads'] ? '&threads=0' : '') +
         `&url=${encodeURIComponent(app.url('/'))}`);
     await app.hears('ready', 40000);
@@ -111,6 +117,10 @@ class App {
     throw new Error(`no ${what}; the pages said: ${JSON.stringify(this.said)}`);
   }
   // Waits for a page to say `text`, and forgets it.
+  // The headers of each request for it.
+  asked(url) {
+    return this.requests.filter(([one]) => one === url).map(([, headers]) => headers);
+  }
   async hears(text, ms) {
     let found = -1;
     await this.until(`"${text}"`, () => {
@@ -312,6 +322,9 @@ const checks = {
     equal(await titles(), ['First', 'Second'], 'tabs');
     await app.until('icons', async () =>
         await page.locator('.tab:visible img.icon').count() === 2);
+    await page.locator('#strip .new-tab').click();
+    equal(await page.evaluate(() => document.activeElement.id), 'address', 'focus');
+    await page.locator('.tab.active .close').click();
     await page.locator('.tab.active .close').click();
     await app.until('first tab', async () => !await page.locator('#strip').isVisible());
     equal(await page.inputValue('#address'), app.url('/'), 'address');
@@ -337,6 +350,41 @@ const checks = {
     await app.rest(4000);  // Idle, so the engine collects.
     await page.click('#back');
     await app.hears('has kept');
+    return app;
+  },
+
+  // The compositor's own thread goes on while a page's JavaScript runs.
+  async busy(name) {
+    const app = await App.open(name, {
+      '/': `<style>@keyframes a { to { transform: translateX(600px) } }
+          div { width: 200px; height: 200px; background: rgb(220,0,0);
+          will-change: transform; animation: a 1.5s linear infinite alternate }
+          </style><div></div><script>onclick = () => {
+            console.log('T blocking');
+            const end = performance.now() + 4000;
+            while (performance.now() < end);
+            console.log('T done');
+          };</script>${READY}`,
+    }, { hash: '&compositor=1&compositor-thread=1' });
+    const { page } = app;
+    await app.rest(1500);
+    await app.click(500, 500);
+    await app.hears('blocking');
+    await app.rest(300);
+    const box = await page.locator('#page').boundingBox();
+    const shots = new Set();
+    for (let i = 0; i < 6; ++i) {
+      const shot = await page.screenshot({ clip: {
+        x: box.x, y: box.y, width: 800, height: 200 } });
+      shots.add(shot.toString('base64'));
+      await app.rest(150);
+    }
+    if (app.said.includes('done')) throw new Error('the page was done too soon');
+    // Without shared memory there is no such thread, and it stands still.
+    if (!options['no-threads'] && shots.size < 4) {
+      throw new Error(`${shots.size} different frames while the page was busy`);
+    }
+    await app.hears('done', 20000);
     return app;
   },
 
@@ -709,8 +757,22 @@ const checks = {
       b.onclick = () => document.documentElement.requestFullscreen();
       document.onfullscreenchange = () =>
           console.log('T full ' + !!document.fullscreenElement);</script>` });
+    // As on an iPad, which blurs what is behind its clock unless it finds
+    // something fixed and opaque there.
+    const cdp = await app.page.context().newCDPSession(app.page);
+    await cdp.send('Emulation.setSafeAreaInsetsOverride', { insets: { top: 30 } });
+    const top = () => app.page.evaluate(() => {
+      const element = document.elementFromPoint(innerWidth / 2, 3);
+      const { position, backgroundColor } = getComputedStyle(element);
+      const { width, bottom } = element.getBoundingClientRect();
+      return [element.tagName, position, backgroundColor, width === innerWidth,
+              bottom === document.querySelector('#view').getBoundingClientRect().top];
+    });
+    const before = await top();
+    equal(before, ['HEADER', 'fixed', 'rgb(242, 242, 244)', true, true], 'top');
     await app.click(50, 30);
     await app.hears('full true');
+    equal(await top(), ['HEADER', 'fixed', 'rgb(0, 0, 0)', true, true], 'top');
     const button = app.button('Leave full screen');
     const opacity = () => button.evaluate((one) => Number(getComputedStyle(one).opacity));
     await app.until('faded', async () => await opacity() < .2);
@@ -718,6 +780,172 @@ const checks = {
     await app.until('the button', async () => await opacity() === 1, 1500);
     await button.click();
     await app.hears('full false');
+    equal(await top(), before, 'top');
+    return app;
+  },
+  async workers(name) {
+    const js = (body) => ['text/javascript', body];
+    const app = await App.open(name, {
+      '/lib.js': js('self.double = (n) => 2 * n'),
+      '/two.js': js('export const two = 2'),
+      '/module.js': js('import { two } from "/two.js"; postMessage(two)'),
+      '/data': ['text/plain', 'data'],
+      '/classic.js': js(`importScripts('/lib.js');
+        onmessage = async ({ data }) => postMessage(
+            [double(data), await (await fetch('/data')).text()].join());`),
+      '/': `${READY}<script>
+      const next = (w) => new Promise((done, failed) => {
+        w.onmessage = ({ data }) => done(data);
+        w.onerror = ({ message }) => failed(new Error(message));
+      });
+      const from = (body) =>
+          new Worker(URL.createObjectURL(new Blob([body])));
+      const test = async () => {
+        if (location.search) return 'left';
+        let w;
+        try {
+          w = new Worker('/classic.js');
+        } catch ({ name }) {
+          return name;
+        }
+        w.postMessage(21);
+        const all = [await next(w)];
+        all.push(await next(new Worker('/module.js', { type: 'module' })));
+        all.push(await next(from(\`
+            const w = new Worker(URL.createObjectURL(new Blob(['postMessage(7)'])));
+            w.onmessage = ({ data }) => postMessage(data);\`)));
+        all.push(await next(from(\`const o = indexedDB.open('w');
+            o.onsuccess = () => postMessage(o.result.name)\`)));
+        all.push(await next(from(\`let deep = () => deep();
+            try { deep() } catch ({ name }) { postMessage(name) }\`)));
+        // More than may run at once: each goes on only when others have ended.
+        await Promise.all(Array.from({ length: 40 }, async (_, i) => {
+          const one = from('postMessage(0)' + (i % 4 ? '' : '; for (;;);'));
+          await next(one);
+          one.terminate();
+        }));
+        all.push('many');
+        // The page goes while one is busy.
+        await next(from('postMessage(0); for (;;);'));
+        setTimeout(() => location.href = '/?2');
+        return all.join(' ');
+      };
+      onload = () => test().then(
+          (text) => console.log('T workers ' + text),
+          ({ message }) => console.log('T workers failed ' + message));
+      </script>` }, { hash: '&stack=40' });
+    if (options['no-threads']) {
+      await app.hears('workers NotSupportedError');
+    } else {
+      await app.hears('workers 42,data 2 7 w RangeError many', 40000);
+      await app.hears('workers left');
+    }
+    return app;
+  },
+  // What a browser says of itself, as far as this one can.
+  async identity(name) {
+    const app = await App.open(name, { '/': `${READY}<button id=b ${BUTTON}>go</button>
+      <script>
+      const { brands, platform } = navigator.userAgentData;
+      console.log('T is ' + [brands.map((one) => one.brand).includes('Manganese') &&
+          navigator.userAgent.includes(' Manganese/'),
+          platform, navigator.platform,
+          // What is not there has to look so, and not crash.
+          ...['RTCPeerConnection', 'fetchLater', 'PublicKeyCredential',
+              'IdentityCredential', 'queryLocalFonts'].filter((one) => one in window),
+          ...['gpu', 'getBattery', 'keyboard'].filter((one) => one in navigator),
+      ].join() + '.');
+      const answer = (promise) => promise.then(
+          (value) => JSON.stringify(value), ({ name }) => name);
+      onload = async () => console.log('T answers ' + [
+        await answer(navigator.mediaDevices.enumerateDevices()),
+        await answer(navigator.mediaDevices.getUserMedia({ audio: true })),
+        await answer(navigator.requestMediaKeySystemAccess('com.widevine.alpha',
+            [{ videoCapabilities: [{ contentType: 'video/mp4' }] }]))]);
+      // Choosing where sound goes stopped the whole page.
+      const sink = (id) => document.createElement('video').setSinkId(id).then(
+          () => 'fine', ({ name }) => name);
+      Promise.all([sink('default'), sink('x')]).then(
+          (all) => console.log('T sinks ' + all));
+      const seen = async (...request) => {
+        const headers = await (await fetch(...request)).json();
+        return ['site', 'mode', 'dest', 'user'].map((one) =>
+            headers['sec-fetch-' + one]).concat(
+            /"Manganese"/.test(headers['sec-ch-ua'])).join();
+      };
+      b.onclick = async () => console.log('T sent ' + await seen('/headers'));
+      </script>` });
+    // To the end: what should be missing would follow.
+    await app.hears('is true,Linux,Linux x86_64.');
+    await app.hears('sinks fine,NotFoundError');
+    await app.hears('answers [],NotFoundError,NotSupportedError');
+    await app.click(50, 30);
+    await app.hears('sent same-origin,cors,empty,,true');
+    equal(app.asked('/').map((one) => [one['sec-fetch-site'], one['sec-fetch-mode'],
+      one['sec-fetch-dest'], /"Manganese"/.test(one['sec-ch-ua'])]),
+      [['none', 'navigate', 'document', true]], 'the page');
+    return app;
+  },
+  // On an iPad a touchpad's scrolling goes on by itself only if we see to it.
+  async momentum(name) {
+    const app = await App.open(name, { '/': `<body style="height:90000px">${READY}
+      <script>let last = 0, timer;
+      onscroll = () => { clearTimeout(timer); timer = setTimeout(
+          () => console.log('T rests at ' + Math.round(scrollY)), 400); };
+      </script>` }, { hash: '&momentum=1' });
+    await app.page.mouse.move(400, 400);
+    const swipe = (events, step, apart) => app.page.evaluate(
+        async ([events, step, apart]) => {
+          const page = document.querySelector('#page');
+          for (let i = 0; i < events; i++) {
+            page.dispatchEvent(new WheelEvent('wheel', { deltaY: step,
+              clientX: 400, clientY: 400, bubbles: true, cancelable: true }));
+            await new Promise((resolve) => setTimeout(resolve, apart));
+          }
+        }, [events, step, apart]);
+    const rests = async () => {
+      const before = app.said.length;
+      await app.until('rest', () => app.said.length > before, 12000);
+      return Number(app.said.at(-1).split(' ').at(-1));
+    };
+    let [at] = await Promise.all([rests(), swipe(10, 20, 10)]);
+    if (at < 400) throw new Error(`went on to ${at} only`);
+    // Not after a mouse's wheel, which turns in steps.
+    const [next] = await Promise.all([rests(), swipe(3, 100, 100)]);
+    equal(next - at, 300, 'a wheel');
+    // A click stops it.
+    await Promise.all([rests().then((now) => { at = now; }),
+      swipe(10, -20, 10).then(async () => {
+        await app.rest(60);
+        await app.page.mouse.down();
+        await app.page.mouse.up();
+      })]);
+    if (next - at > 400) throw new Error(`a click did not stop it: ${next - at}`);
+    return app;
+  },
+  // The compositor draws the next picture without having heard from the page.
+  async animated(name) {
+    const gif = Buffer.from('GIF89a', 'latin1');
+    const byte = (...all) => Buffer.from(all);
+    const frame = (color) => Buffer.concat([
+      byte(0x21, 0xf9, 4, 0, 5, 0, 0, 0),            // For 50 ms.
+      byte(0x2c, 0, 0, 0, 0, 1, 0, 1, 0, 0),
+      byte(2, 2, color ? 0x4c : 0x44, 1, 0)]);
+    const image = Buffer.concat([gif, byte(1, 0, 1, 0, 0x80, 0, 0),
+      byte(255, 0, 0, 0, 0, 255),
+      byte(0x21, 0xff, 11), Buffer.from('NETSCAPE2.0', 'latin1'), byte(3, 1, 0, 0, 0),
+      frame(0), frame(1), byte(0x3b)]);
+    const app = await App.open(name, { '/a.gif': ['image/gif', image],
+      '/': `<body style="height:3000px">${'<img src=/a.gif width=200 height=200>'.repeat(4)}
+      ${READY}<script>let n = 0;
+      setInterval(() => { document.title = ++n; }, 50);
+      onscroll = () => console.log('T scrolled');</script>` });
+    for (let i = 0; i < 8; i++) {
+      await app.page.mouse.move(400, 400);
+      await app.page.mouse.wheel(0, i % 2 ? -200 : 300);
+      await app.rest(300);
+    }
+    await app.hears('scrolled');
     return app;
   },
   async cursor(name) {

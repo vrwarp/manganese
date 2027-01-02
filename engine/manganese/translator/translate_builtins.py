@@ -151,7 +151,7 @@ class Function:
 
     if w >> 28 == 15:
       if w & 0xFFFFFFF0 in (0xF57FF050, 0xF57FF040, 0xF57FF060):
-        return ['']  # Barriers; there is one thread.
+        return ['std::atomic_thread_fence(std::memory_order_seq_cst);']
       raise Unknown
 
     if top == 5:

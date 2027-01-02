@@ -48,6 +48,7 @@
 #include "third_party/blink/renderer/manganese/compositor.h"
 #include "third_party/blink/renderer/manganese/drag.h"
 #include "third_party/blink/renderer/manganese/frame_client.h"
+#include "third_party/blink/renderer/manganese/compositor_thread.h"
 #include "third_party/blink/renderer/manganese/gpu_presenter.h"
 #include "third_party/blink/renderer/manganese/host_fonts.h"
 #include "third_party/blink/renderer/manganese/media_player.h"
@@ -86,7 +87,8 @@ class Engine final {
 
   void Start(int width, int height, float scale, bool use_compositor) {
     blink::scheduler::WebThreadScheduler* scheduler = InitializeRuntime();
-    has_gpu_ = InitializeGpu();
+    on_own_thread_ = use_compositor && StartCompositorThread();
+    has_gpu_ = on_own_thread_ || InitializeGpu();
     composited_ = use_compositor && has_gpu_;
     // For good: the compositor has pages painted whenever tasks run.
     SetPaintingForGpu(composited_);
@@ -174,6 +176,9 @@ class Engine final {
   // next: a page may ask for frames in which nothing is drawn.
   static constexpr uintptr_t kBegun = 2;
   uintptr_t Frame(bool begin) {
+    if (on_own_thread_) {
+      return kNoFrame;  // That has frames begin, and tells the host.
+    }
     if (composited_) {
       bool begun = false;
       if (begin) {
@@ -594,6 +599,7 @@ class Engine final {
   int active_ = 0;  // The id of the tab in front.
   int beside_ = 0;  // Seen next to it: a pop-up, or the page below one.
   bool has_gpu_ = false;
+  bool on_own_thread_ = false;  // The compositor is, and the GPU is its.
   bool composited_ = false;  // Draws through Chromium's compositor.
   SkBitmap bitmap_;
 };

@@ -14,7 +14,7 @@ namespace manganese::translated {
 
 uint16_t* g_map = nullptr;
 uint32_t g_map_size = 0;
-int g_depth = 0;
+constinit thread_local int g_depth = 0;
 
 void Enable(bool on) {
   const uint32_t code_size = v8_Default_embedded_blob_code_size_;
@@ -41,8 +41,8 @@ struct Written {
   uint64_t before, after;
 };
 std::vector<Written>& Log() {
-  static std::vector<Written>* log = new std::vector<Written>;
-  return *log;
+  static thread_local std::vector<Written> log;
+  return log;
 }
 uint64_t Peek(uint32_t at, size_t size) {
   uint64_t value = 0;
@@ -60,7 +60,7 @@ void LogStore(uint32_t at, size_t size) {
 }
 
 uint32_t Run(State* state, uint32_t pc, void (*step)(void*), void* data) {
-  static uint64_t runs = 0;
+  static thread_local uint64_t runs = 0;
   while (Function function = Find(pc)) {
     std::vector<Written>& log = Log();
     log.clear();

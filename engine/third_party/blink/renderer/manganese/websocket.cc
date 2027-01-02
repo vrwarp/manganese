@@ -476,13 +476,7 @@ class Connector final : public blink::mojom::blink::WebSocketConnector {
 
 // The broker is one for all frames, so the asking document is taken to be that
 // of the script running: Blink asks from inside the WebSocket's constructor.
-void BindConnector(mojo::ScopedMessagePipeHandle pipe) {
-  v8::Isolate* isolate = v8::Isolate::GetCurrent();
-  v8::HandleScope handle_scope(isolate);
-  blink::ExecutionContext* context = blink::CurrentExecutionContext(isolate);
-  if (!context) {
-    return;
-  }
+RequestContext ContextOf(blink::ExecutionContext* context) {
   RequestContext request;
   request.mode = network::mojom::RequestMode::kNoCors;
   request.credentials = network::mojom::CredentialsMode::kInclude;
@@ -492,12 +486,28 @@ void BindConnector(mojo::ScopedMessagePipeHandle pipe) {
     request.top_frame_origin =
         window->document()->TopFrameOrigin()->ToUrlOrigin();
   }
+  return request;
+}
+
+void Bind(scoped_refptr<const blink::SecurityOrigin> origin,
+          RequestContext request,
+          mojo::PendingReceiver<blink::mojom::blink::WebSocketConnector>
+              receiver) {
   mojo::MakeSelfOwnedReceiver(
-      std::make_unique<Connector>(context->GetSecurityOrigin(),
-                                  std::move(request)),
-      mojo::PendingReceiver<blink::mojom::blink::WebSocketConnector>(
-          std::move(pipe)),
-      TaskRunner());
+      std::make_unique<Connector>(std::move(origin), std::move(request)),
+      std::move(receiver), TaskRunner());
+}
+
+void BindConnector(mojo::ScopedMessagePipeHandle pipe) {
+  v8::Isolate* isolate = v8::Isolate::GetCurrent();
+  v8::HandleScope handle_scope(isolate);
+  blink::ExecutionContext* context = blink::CurrentExecutionContext(isolate);
+  if (!context) {
+    return;
+  }
+  Bind(context->GetSecurityOrigin(), ContextOf(context),
+       mojo::PendingReceiver<blink::mojom::blink::WebSocketConnector>(
+           std::move(pipe)));
 }
 
 Socket* Find(int id) {
@@ -518,6 +528,24 @@ void Post(int id, Socket::Event event) {
 }
 
 }  // namespace
+
+InterfaceBinder WebSocketBinderFor(blink::ExecutionContext* context) {
+  return base::BindRepeating(
+      [](scoped_refptr<const blink::SecurityOrigin> origin,
+         const RequestContext& request,
+         mojo::GenericPendingReceiver& receiver) {
+        auto connector =
+            receiver.As<blink::mojom::blink::WebSocketConnector>();
+        if (!connector) {
+          return false;
+        }
+        Bind(origin, request, std::move(connector));
+        return true;
+      },
+      scoped_refptr<const blink::SecurityOrigin>(
+          context->GetSecurityOrigin()->IsolatedCopy()),
+      ContextOf(context));
+}
 
 void InitializeWebSockets(
     scoped_refptr<base::SingleThreadTaskRunner> task_runner) {

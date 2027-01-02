@@ -91,7 +91,8 @@ function createParts(list) {
 
 // Nothing changes before Save. `restart` loads the app again.
 export function createSettings({ isStatic, token, scale, setScale, compositor,
-                                 setCompositor, translated, setTranslated,
+                                 setCompositor, compositorThread,
+                                 setCompositorThread, translated, setTranslated,
                                  userAgent, setUserAgent,
                                  clearCookies, restart }) {
   const dialog = $('settings');
@@ -124,6 +125,7 @@ export function createSettings({ isStatic, token, scale, setScale, compositor,
     resolution.value = scale;
     $('compositor').checked = compositor;
     $('translated').checked = translated;
+    $('compositor-thread').checked = compositorThread;
     $('user-agent').value = userAgent;
     $('relay-url').value = isPublic ? '' : relay?.url ?? '';
     $('relay-user').value = relay?.user ?? '';
@@ -187,6 +189,11 @@ export function createSettings({ isStatic, token, scale, setScale, compositor,
       switched = true;
       translated = !translated;
       setTranslated(translated);
+    }
+    if ($('compositor-thread').checked !== compositorThread) {
+      compositorThread = !compositorThread;
+      setCompositorThread(compositorThread);
+      switched = true;
     }
     // It becomes a header, so only what may be in one.
     const agent = $('user-agent').value.replace(/[^ -~]/g, '').trim();

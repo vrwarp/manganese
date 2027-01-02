@@ -48,7 +48,9 @@
 #include "third_party/blink/renderer/core/frame/web_local_frame_impl.h"
 #include "third_party/blink/renderer/core/loader/threadable_loader.h"
 #include "third_party/blink/renderer/core/loader/threadable_loader_client.h"
+#include "third_party/blink/renderer/manganese/compositor_thread.h"
 #include "third_party/blink/renderer/manganese/gpu_presenter.h"
+#include "third_party/blink/renderer/manganese/sent_video.h"
 #include "third_party/blink/renderer/manganese/host_media_source.h"
 #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
 #include "third_party/blink/renderer/platform/heap/persistent.h"
@@ -536,9 +538,15 @@ class HostMediaPlayer final : public blink::WebMediaPlayer,
       const media::PictureInPictureEventsInfo::AutoPipInfo&) override {}
   void OnFrozen() override {}
   void SuspendForFrameClosed() override {}
-  bool SetSinkId(const blink::WebString&,
-                 blink::WebSetSinkIdCompleteCallback) override {
-    return false;
+  // See CheckIfAudioSinkExistsAndIsAuthorized() in frame_client.cc.
+  bool SetSinkId(const blink::WebString& sink_id,
+                 blink::WebSetSinkIdCompleteCallback callback) override {
+    const std::string id = sink_id.Utf8();
+    const bool known = id.empty() || id == "default";
+    std::move(callback).Run(
+        known ? std::nullopt
+              : std::make_optional(blink::WebSetSinkIdError::kNotFound));
+    return known;
   }
 
   blink::WebTimeRanges Buffered() const override { return Ranges(0); }
@@ -725,12 +733,20 @@ class HostMediaPlayer final : public blink::WebMediaPlayer,
     return read;
   }
 
+  void PaintAgain() { client_->Repaint(); }
+
   // The newest frame, copied by the host straight into a texture.
   const cc::PaintImage& TextureImage() {
     const bool resized = texture_size_ != frame_size_;
     if (resized) {
-      texture_ = VideoTexture::Create(frame_size_.width(),
-                                      frame_size_.height());
+      texture_ =
+          CompositorThreadRunner()
+              ? CreateVideoTextureOnCompositorThread(
+                    frame_size_.width(), frame_size_.height(),
+                    base::BindRepeating(&HostMediaPlayer::PaintAgain,
+                                        weak_factory_.GetWeakPtr()))
+              : VideoTexture::Create(frame_size_.width(),
+                                     frame_size_.height());
       texture_size_ = frame_size_;
       texture_image_ = cc::PaintImage();
       if (texture_) {
