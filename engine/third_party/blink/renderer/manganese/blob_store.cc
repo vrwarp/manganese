@@ -4,6 +4,8 @@
 
 #include "third_party/blink/renderer/manganese/blob_store.h"
 
+#include <emscripten/emscripten.h>
+#include <emscripten/em_js.h>
 #include <algorithm>
 #include <limits>
 #include <map>
@@ -11,6 +13,8 @@
 #include <set>
 #include <utility>
 
+#include "base/compiler_specific.h"
+#include "base/memory/weak_ptr.h"
 #include "base/containers/span.h"
 #include "base/files/file.h"
 #include "base/files/file_path.h"
@@ -53,6 +57,17 @@
 #include "third_party/blink/renderer/platform/mojo/heap_mojo_associated_remote.h"
 #include "third_party/blink/renderer/platform/weborigin/kurl.h"
 #include "third_party/blink/renderer/platform/wtf/uuid.h"
+
+// Large blobs that nothing uses, in the host's storage (blob-files.js).
+EM_JS(void, manganese_js_blob_keep, (int number, const void* data, size_t size), {
+  Module["host"]["keepBlob"](number, data >>> 0, size >>> 0);
+});
+EM_JS(void, manganese_js_blob_read, (int number), {
+  Module["host"]["readBlob"](number);
+});
+EM_JS(void, manganese_js_blob_drop, (int number), {
+  Module["host"]["dropBlob"](number);
+});
 
 namespace manganese {
 
@@ -178,6 +193,7 @@ class StoredBlob final : public base::RefCounted<StoredBlob>,
   void SetBytes(SharedBytes bytes) {
     bytes_ = std::move(bytes);
     ready_ = true;
+    KeepIfUnused();
   }
 
   // Takes the content type of the first blob it is built from.
@@ -191,7 +207,7 @@ class StoredBlob final : public base::RefCounted<StoredBlob>,
   const blink::String& content_type() const { return content_type_; }
   const SharedBytes& bytes() const { return bytes_; }
   bool broken() const { return broken_; }
-  size_t size() const { return bytes_ ? bytes_->data.size() : 0; }
+  size_t size() const { return bytes_ ? bytes_->data.size() : kept_size_; }
 
   void AddReceiver(mojo::PendingReceiver<mojom::Blob> receiver) {
     receivers_.Add(this, std::move(receiver), Runner());
@@ -199,11 +215,51 @@ class StoredBlob final : public base::RefCounted<StoredBlob>,
   }
 
   void WhenReady(base::OnceClosure callback) {
+    last_used_ = base::TimeTicks::Now();
     if (ready_) {
       std::move(callback).Run();
-    } else {
-      waiters_.push_back(std::move(callback));
+      return;
     }
+    waiters_.push_back(std::move(callback));
+    if (kept_size_ && !coming_) {
+      coming_ = true;
+      manganese_js_blob_read(number_);
+    }
+  }
+
+  // The host has the bytes now, or could not.
+  static void OnKept(int number, bool kept) {
+    StoredBlob* const blob = FindKept(number);
+    if (!blob || !blob->leaving_) {
+      return;
+    }
+    blob->leaving_ = false;
+    // Nobody used it in between, nor has it a part in another.
+    if (kept && base::TimeTicks::Now() - blob->last_used_ >= kUnused &&
+        blob->bytes_->HasOneRef()) {
+      blob->kept_size_ = blob->bytes_->data.size();
+      blob->bytes_ = nullptr;
+      blob->ready_ = false;
+    } else if (kept) {
+      blob->KeepIfUnused();
+    }
+  }
+
+  // They are back. No bytes: they are lost.
+  static void OnBack(int number, base::span<const uint8_t> bytes) {
+    StoredBlob* const blob = FindKept(number);
+    if (!blob || !blob->coming_) {
+      return;
+    }
+    scoped_refptr<StoredBlob> protect(blob);
+    blob->coming_ = false;
+    blob->broken_ |= bytes.size() != blob->kept_size_;
+    blob->bytes_ =
+        MakeBytes(std::vector<uint8_t>(bytes.begin(), bytes.end()));
+    blob->kept_size_ = 0;
+    blob->ready_ = true;
+    blob->RunWaiters();
+    blob->KeepIfUnused();
   }
 
   void Build(blink::Vector<mojom::DataElementPtr> elements) {
@@ -325,6 +381,10 @@ class StoredBlob final : public base::RefCounted<StoredBlob>,
   }
 
   ~StoredBlob() override {
+    if (number_) {
+      AllKept().erase(number_);
+      manganese_js_blob_drop(number_);
+    }
     auto it = All().find(uuid_.Utf8());
     if (it != All().end() && it->second == this) {
       All().erase(it);
@@ -427,11 +487,58 @@ class StoredBlob final : public base::RefCounted<StoredBlob>,
     parts_.clear();
     sources_.clear();
     providers_.clear();
+    RunWaiters();
+    KeepIfUnused();
+  }
+
+  void RunWaiters() {
     std::vector<base::OnceClosure> waiters = std::move(waiters_);
     waiters_.clear();
     for (base::OnceClosure& waiter : waiters) {
       std::move(waiter).Run();
     }
+  }
+
+  // A browser has large blobs on the disk. Here the host takes one that is not
+  // used for a while, and brings it back when it is.
+  void KeepIfUnused() {
+    if (!bytes_ || broken_ || bytes_->data.size() < kLeastToKeep) {
+      return;
+    }
+    Runner()->PostDelayedTask(FROM_HERE,
+                              base::BindOnce(&StoredBlob::LookWhetherUnused,
+                                             weak_factory_.GetWeakPtr()),
+                              kUnused);
+  }
+
+  void LookWhetherUnused() {
+    if (!bytes_ || leaving_) {
+      return;
+    }
+    if (base::TimeTicks::Now() - last_used_ < kUnused ||
+        !bytes_->HasOneRef()) {
+      KeepIfUnused();
+      return;
+    }
+    if (!number_) {
+      static int last_number = 0;
+      number_ = ++last_number;
+      AllKept()[number_] = this;
+    }
+    leaving_ = true;
+    manganese_js_blob_keep(number_, bytes_->data.data(), bytes_->data.size());
+  }
+
+  static constexpr size_t kLeastToKeep = 8 * 1024 * 1024;
+  static constexpr base::TimeDelta kUnused = base::Seconds(15);
+
+  static std::map<int, StoredBlob*>& AllKept() {
+    static base::NoDestructor<std::map<int, StoredBlob*>> all;
+    return *all;
+  }
+  static StoredBlob* FindKept(int number) {
+    auto it = AllKept().find(number);
+    return it == AllKept().end() ? nullptr : it->second;
   }
 
   void DoRead(uint64_t offset,
@@ -479,6 +586,13 @@ class StoredBlob final : public base::RefCounted<StoredBlob>,
   bool broken_ = false;
   bool inherits_type_ = false;
 
+  // With the host: its name there, once it was, and its size while it is.
+  int number_ = 0;
+  size_t kept_size_ = 0;
+  bool leaving_ = false;
+  bool coming_ = false;
+  base::TimeTicks last_used_;
+
   std::vector<Part> parts_;
   std::vector<bool> got_;
   size_t missing_ = 0;
@@ -489,6 +603,7 @@ class StoredBlob final : public base::RefCounted<StoredBlob>,
   mojo::ReceiverSet<mojom::Blob> receivers_;
   mojo::ReceiverSet<DataPipeGetter> getters_;
   scoped_refptr<StoredBlob> self_;
+  base::WeakPtrFactory<StoredBlob> weak_factory_{this};
 };
 
 scoped_refptr<blink::BlobDataHandle> HandleFor(
@@ -860,4 +975,27 @@ GURL AddChosenFile(const std::string& name,
   return url;
 }
 
+void OnBlobKept(int number, bool kept) {
+  StoredBlob::OnKept(number, kept);
+}
+
+void OnBlobBack(int number, base::span<const uint8_t> bytes) {
+  StoredBlob::OnBack(number, bytes);
+}
+
 }  // namespace manganese
+
+extern "C" {
+
+EMSCRIPTEN_KEEPALIVE void manganese_blob_kept(int number, int kept) {
+  manganese::OnBlobKept(number, kept);
+}
+
+EMSCRIPTEN_KEEPALIVE void manganese_blob_back(int number,
+                                              const uint8_t* data,
+                                              size_t size) {
+  // SAFETY: the host passes a buffer that it allocated with this size.
+  manganese::OnBlobBack(number, UNSAFE_BUFFERS(base::span(data, size)));
+}
+
+}  // extern "C"

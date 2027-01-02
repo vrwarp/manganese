@@ -15841,7 +15841,7 @@ index f8c4b30..28d34e6 100644
    v8::base::EnsureConsoleOutput();
  
 diff --git a/v8/src/execution/arm/simulator-arm.cc b/v8/src/execution/arm/simulator-arm.cc
-index 2ca9199..a3f808e 100644
+index 2ca9199..2eb1cc0 100644
 --- a/v8/src/execution/arm/simulator-arm.cc
 +++ b/v8/src/execution/arm/simulator-arm.cc
 @@ -4,10 +4,17 @@
@@ -15872,7 +15872,21 @@ index 2ca9199..a3f808e 100644
  
  // Only build the simulator if not compiling for real ARM hardware.
  namespace v8 {
-@@ -1714,6 +1724,173 @@ using SimulatorRuntimeDirectGetterCall = int32_t (*)(int32_t arg0,
+@@ -623,6 +633,13 @@ void Simulator::SetRedirectInstruction(Instruction* instruction) {
+ 
+ void Simulator::FlushICache(base::CustomMatcherHashMap* i_cache,
+                             void* start_addr, size_t size) {
++#if defined(__EMSCRIPTEN__)
++  // Only looked at with this flag. It took 9 MB for the calls of C++ alone, and for
++  // each worker again.
++  if (!v8_flags.check_icache) {
++    return;
++  }
++#endif
+   intptr_t start = reinterpret_cast<intptr_t>(start_addr);
+   int intra_line = (start & CachePage::kLineMask);
+   start -= intra_line;
+@@ -1714,6 +1731,173 @@ using SimulatorRuntimeDirectGetterCall = int32_t (*)(int32_t arg0,
  using SimulatorRuntimeDirectSetterCall = int32_t (*)(int32_t arg0, int32_t arg1,
                                                       int32_t arg2);
  
@@ -16046,7 +16060,7 @@ index 2ca9199..a3f808e 100644
  // Separate for fine-grained UBSan blocklisting. Casting any given C++
  // function to {SimulatorRuntimeCall} is undefined behavior; but since
  // the target function can indeed be any function that's exposed via
-@@ -1725,11 +1902,18 @@ int64_t UnsafeGenericFunctionCall(intptr_t function, int32_t arg0, int32_t arg1,
+@@ -1725,11 +1909,18 @@ int64_t UnsafeGenericFunctionCall(intptr_t function, int32_t arg0, int32_t arg1,
                                    int32_t arg11, int32_t arg12, int32_t arg13,
                                    int32_t arg14, int32_t arg15, int32_t arg16,
                                    int32_t arg17, int32_t arg18, int32_t arg19) {
@@ -16065,7 +16079,7 @@ index 2ca9199..a3f808e 100644
  }
  
  // Software interrupt instructions are used by the simulator to call into the
-@@ -1738,6 +1922,14 @@ void Simulator::SoftwareInterrupt(Instruction* instr) {
+@@ -1738,6 +1929,14 @@ void Simulator::SoftwareInterrupt(Instruction* instr) {
    int svc = instr->SvcValue();
    switch (svc) {
      case kCallRtRedirected: {
@@ -16080,7 +16094,7 @@ index 2ca9199..a3f808e 100644
        // Check if stack is aligned. Error if not aligned is reported below to
        // include information on the function called.
        bool stack_aligned =
-@@ -1819,9 +2011,15 @@ void Simulator::SoftwareInterrupt(Instruction* instr) {
+@@ -1819,9 +2018,15 @@ void Simulator::SoftwareInterrupt(Instruction* instr) {
          CHECK(stack_aligned);
          switch (redirection->type()) {
            case ExternalReference::BUILTIN_COMPARE_CALL: {
@@ -16096,7 +16110,7 @@ index 2ca9199..a3f808e 100644
  #ifdef DEBUG
              TrashCallerSaveRegisters();
  #endif
-@@ -1919,6 +2117,11 @@ void Simulator::SoftwareInterrupt(Instruction* instr) {
+@@ -1919,6 +2124,11 @@ void Simulator::SoftwareInterrupt(Instruction* instr) {
            PrintF("\n");
          }
          CHECK(stack_aligned);
@@ -16108,7 +16122,7 @@ index 2ca9199..a3f808e 100644
          SimulatorRuntimeDirectApiCall target =
              reinterpret_cast<SimulatorRuntimeDirectApiCall>(external);
          target(arg0);
-@@ -1937,9 +2140,17 @@ void Simulator::SoftwareInterrupt(Instruction* instr) {
+@@ -1937,9 +2147,17 @@ void Simulator::SoftwareInterrupt(Instruction* instr) {
            PrintF("\n");
          }
          CHECK(stack_aligned);
@@ -16126,7 +16140,7 @@ index 2ca9199..a3f808e 100644
  #ifdef DEBUG
          TrashCallerSaveRegisters();
  #endif
-@@ -1961,9 +2172,14 @@ void Simulator::SoftwareInterrupt(Instruction* instr) {
+@@ -1961,9 +2179,14 @@ void Simulator::SoftwareInterrupt(Instruction* instr) {
            PrintF("\n");
          }
          CHECK(stack_aligned);
@@ -16141,7 +16155,7 @@ index 2ca9199..a3f808e 100644
  #ifdef DEBUG
          TrashCallerSaveRegisters();
  #endif
-@@ -6245,9 +6461,11 @@ void Simulator::DecodeSpecialCondition(Instruction* instr) {
+@@ -6245,9 +6468,11 @@ void Simulator::DecodeSpecialCondition(Instruction* instr) {
  
  // Executes the current instruction.
  void Simulator::InstructionDecode(Instruction* instr) {
@@ -16153,7 +16167,7 @@ index 2ca9199..a3f808e 100644
    pc_modified_ = false;
    if (InstructionTracingEnabled()) {
      disasm::NameConverter converter;
-@@ -6301,7 +6519,357 @@ void Simulator::InstructionDecode(Instruction* instr) {
+@@ -6301,7 +6526,357 @@ void Simulator::InstructionDecode(Instruction* instr) {
    }
  }
  
@@ -16511,7 +16525,7 @@ index 2ca9199..a3f808e 100644
    // Get the PC to simulate. Cannot use the accessor here as we need the
    // raw PC value and not the one used as input to arithmetic instructions.
    int program_counter = get_pc();
-@@ -6333,6 +6901,9 @@ void Simulator::Execute() {
+@@ -6333,6 +6908,9 @@ void Simulator::Execute() {
  }
  
  void Simulator::CallInternal(Address entry) {
