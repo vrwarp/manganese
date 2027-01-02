@@ -257,11 +257,15 @@ const checks = {
     await app.until('highlight', async () =>
         !before.equals(await app.page.screenshot({ clip: marked })));
     await app.button('Close developer tools').click();
-    // Scrolling does not wait for the page, which is longer now, to be laid out.
-    await app.rest(1500);
+    // The page is longer now. Scrolling does not wait for it to be laid out, and so
+    // may end where it used to: as a person would, this goes on until nothing moves.
     await app.page.mouse.move(300, 400);
-    await app.page.mouse.wheel(0, 9000);
-    await app.rest(800);
+    for (let last, now; !last || !now.equals(last);) {
+      last = now;
+      await app.page.mouse.wheel(0, 9000);
+      await app.rest(800);
+      now = await app.page.locator('#page').screenshot();
+    }
     await inspects(20, height - 30, 'inner');
     for (const dock of ['Dock to left', 'Float over the page']) {
       await app.button(dock).click();
