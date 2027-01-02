@@ -403,7 +403,7 @@ first. What an iPad says decides the limit.
 
 ### Steps, and when to stop
 
-1. **A trial on the iPad**, in about a week's work for a person: the translator in
+1. **A trial on the iPad**: the translator in
    the engine, for functions that are a loop of numbers and for the 50 busiest pieces
    of Speedometer. On a test page, as with stage 1.
    *Stop* if such loops are not at least 4 times as fast, or if Speedometer loses.
