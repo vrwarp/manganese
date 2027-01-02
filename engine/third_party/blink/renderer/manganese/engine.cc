@@ -681,6 +681,31 @@ EMSCRIPTEN_KEEPALIVE int manganese_add_font(const uint8_t* bytes, int length) {
       UNSAFE_BUFFERS(base::span(bytes, static_cast<size_t>(length))));
 }
 
+EM_JS(void, manganese_js_want_font, (int number), {
+  Module["host"]["wantFont"](number);
+});
+
+// A large font that few pages need. The host is asked for it, by number, once a
+// page has used what its outline says that it has (tools/outline_font.py).
+EMSCRIPTEN_KEEPALIVE int manganese_declare_font(int number,
+                                                const uint8_t* bytes,
+                                                int length) {
+  manganese::SetFontWantedCallback(
+      [](int wanted) { manganese_js_want_font(wanted); });
+  // SAFETY: as above.
+  return manganese::DeclareHostFont(
+      number, 0,
+      UNSAFE_BUFFERS(base::span(bytes, static_cast<size_t>(length))));
+}
+
+EMSCRIPTEN_KEEPALIVE int manganese_load_font(int number,
+                                             const uint8_t* bytes,
+                                             int length) {
+  // SAFETY: as above.
+  return manganese::LoadHostFont(
+      number, UNSAFE_BUFFERS(base::span(bytes, static_cast<size_t>(length))));
+}
+
 EMSCRIPTEN_KEEPALIVE void manganese_set_user_agent(const char* user_agent) {
   manganese::SetUserAgent(user_agent);
 }
@@ -743,6 +768,15 @@ EMSCRIPTEN_KEEPALIVE void manganese_set_visible(int visible) {
 
 EMSCRIPTEN_KEEPALIVE void manganese_navigate(const char* url) {
   Engine::Get().Navigate(GURL(url));
+}
+
+// Takes the page of a tab in the background away, which manganese_activate_tab()
+// loads again. Says why not, or nothing if that was done.
+EMSCRIPTEN_KEEPALIVE const char* manganese_sleep_tab(int id) {
+  static base::NoDestructor<std::string> why;
+  manganese::Tab* const tab = manganese::Tab::Find(id);
+  *why = "gone";
+  return tab && tab->Sleep(why.get()) ? "" : why->c_str();
 }
 
 // Back (negative) or forward in the page's session history.

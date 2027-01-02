@@ -60,6 +60,9 @@ void SessionHistory::RemoveFrame(const std::string& key, HistoryFrame* frame) {
 void SessionHistory::Committed(const std::string& key,
                                const FrameState& state,
                                blink::WebHistoryCommitType type) {
+  if (held_) {
+    return;
+  }
   if (entries_.empty()) {
     entries_.emplace_back();
     index_ = 0;
@@ -129,6 +132,14 @@ void SessionHistory::Traverse(int offset) {
     if (frame != frames_.end()) {
       frame->second->TraverseTo(state, same_document);
     }
+  }
+}
+
+void SessionHistory::LoadCurrent() {
+  const FrameState* const state = Current("");
+  auto frame = frames_.find("");
+  if (state && frame != frames_.end()) {
+    frame->second->TraverseTo(FrameState(*state), /*same_document=*/false);
   }
 }
 

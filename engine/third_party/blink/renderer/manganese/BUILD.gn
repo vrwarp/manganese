@@ -150,6 +150,7 @@ executable("engine") {
     "sent_video.h",
     "video_layer.cc",
     "video_layer.h",
+    "allocator.cc",
     "pieces.cc",
     "runtime.cc",
     "runtime.h",

@@ -30,6 +30,8 @@
 #include "third_party/blink/public/platform/web_media_player.h"
 #include "third_party/blink/public/web/web_settings.h"
 #include "third_party/blink/public/web/web_view.h"
+#include "third_party/blink/renderer/core/dom/document.h"
+#include "third_party/blink/renderer/core/editing/editor.h"
 #include "third_party/blink/renderer/core/exported/web_view_impl.h"
 #include "third_party/blink/renderer/core/frame/local_dom_window.h"
 #include "third_party/blink/renderer/core/frame/local_frame.h"
@@ -47,7 +49,11 @@
 #include "third_party/blink/renderer/manganese/dialogs.h"
 #include "third_party/blink/renderer/manganese/favicon.h"
 #include "third_party/blink/renderer/manganese/frame_client.h"
+#include "third_party/blink/renderer/manganese/host_audio_device.h"
+#include "third_party/blink/renderer/manganese/media_player.h"
+#include "third_party/blink/renderer/manganese/site_permissions.h"
 #include "third_party/blink/renderer/manganese/touch_input.h"
+#include "third_party/blink/renderer/platform/scheduler/public/frame_scheduler.h"
 #include "third_party/blink/renderer/platform/scheduler/public/thread_scheduler.h"
 #include "ui/display/screen_info.h"
 #include "ui/display/screen_infos.h"
@@ -397,11 +403,73 @@ void Tab::Show() {
   SetFocused(true);
   needs_frame_ = true;
   UpdateCompositor();
+  if (std::exchange(asleep_, false)) {
+    history_.Hold(false);
+    history_.LoadCurrent();
+  }
   // The canvas has another tab's page, which the compositor does not know.
   if (g_composited && MainFrame()) {
     // The accessor is named for tests, but is the only public one.
     Widget()->LayerTreeHostForTesting()->SetNeedsCommitWithForcedRedraw();
   }
+}
+
+// As Chrome goes by when it discards tabs (discard_eligibility_policy.cc), and
+// live connections.
+std::string Tab::WhyAwake() {
+  using Feature = blink::SchedulingPolicy::Feature;
+  if (shown_) {
+    return "shown";
+  }
+  if (!history_.Current("")) {
+    return "empty";
+  }
+  if (web_view_->GetPage()->RelatedPages().size() > 0) {
+    return "other tabs of its";  // One opened the other, and may use it.
+  }
+  if (HostAudioDevice::AnyPlaying()) {
+    return "sound";  // It does not say whose.
+  }
+  for (blink::Frame* frame = web_view_->GetPage()->MainFrame(); frame;
+       frame = frame->Tree().TraverseNext()) {
+    auto* local = blink::DynamicTo<blink::LocalFrame>(frame);
+    if (!local || !local->GetDocument()) {
+      continue;
+    }
+    if (HasPlayingMedia(*local)) {
+      return "sound or video";
+    }
+    if (local->GetEditor().CanUndo()) {
+      return "something typed";
+    }
+    if (!local->GetDocument()->LoadEventFinished()) {
+      return "loading";
+    }
+    if (SiteAllows(AskingOrigin(local->DomWindow()),
+                   SitePermission::kNotifications)) {
+      return "notifications";
+    }
+    for (Feature feature :
+         local->GetFrameScheduler()
+             ->GetActiveFeaturesTrackedForBackForwardCacheMetrics()) {
+      if (feature == Feature::kWebSocket || feature == Feature::kWebRTC ||
+          feature == Feature::kWebTransport) {
+        return "a connection";
+      }
+    }
+  }
+  return std::string();
+}
+
+bool Tab::Sleep(std::string* why) {
+  *why = WhyAwake();
+  if (asleep_ || !why->empty()) {
+    return asleep_;
+  }
+  asleep_ = true;
+  history_.Hold(true);
+  main_client_->Empty();
+  return true;
 }
 
 void Tab::SetFocused(bool focused) {

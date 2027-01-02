@@ -363,7 +363,8 @@ blink::scheduler::WebThreadScheduler* InitializeRuntime() {
   // it gains nothing. See "JavaScript engine design.md" for when it might.
   v8::V8::SetFlagsFromString(
       "--single-threaded --no-incremental-marking --no-idle-gc-on-context-"
-      "disposal --no-memory-reducer --stack-size=900 --no-turbofan");
+      "disposal --no-memory-reducer --stack-size=900 --no-turbofan "
+      "--max-semi-space-size=4");
   if (!ScriptFlags().empty()) {
     v8::V8::SetFlagsFromString(ScriptFlags().c_str());
   }
