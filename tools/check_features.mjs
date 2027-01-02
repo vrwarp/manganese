@@ -602,7 +602,13 @@ const checks = {
       await app?.close();
       app = await App.open(name, {
         '/': `<body style="margin:0"><video src="/film.webm" muted autoplay loop
-            style="width:640px;height:360px;display:block"></video>${READY}`,
+            style="width:640px;height:360px;display:block"></video><script>
+            onclick = () => {
+              const context = new OffscreenCanvas(8, 8).getContext('2d');
+              context.drawImage(document.querySelector('video'), 0, 0, 8, 8);
+              const [r, g] = context.getImageData(4, 4, 1, 1).data;
+              console.log('T copied ' + (r > 150 && g < 80));
+            };</script>${READY}`,
         '/film.webm': ['video/webm', film],
       }, { hash });
       const { page } = app;
@@ -631,6 +637,10 @@ const checks = {
       await app.rest(3000);
       const bytes = await sent();
       if (bytes > 640 * 360 * 4 * 5) throw new Error(`${bytes} bytes sent with ${hash}`);
+      await app.click(700, 500);  // Beside it: that is not about the video.
+      if (await app.hears('copied') !== 'copied true') {
+        throw new Error(`no video for a canvas with ${hash}`);
+      }
     }
     return app;
   },

@@ -138,6 +138,9 @@ difference over by hand.
   `Tab`, nor anything in Blink's heap.
   Touches and the wheel go to it first, and from there to the main thread
   (`compositor_input.h`). It wants them in the screen's pixels: check at `#scale=2`.
+- With the compositor a video has a layer of its own (`video_layer.h`): a new frame
+  is only drawn, and the page is not painted for it. `HostMediaPlayer::Paint()` is
+  then for canvases.
 - A browser starts a thread only once the main one is back in its event loop, so
   never wait there for one that has not started (`ThreadPreparation`).
 - A page has its one thread, and there is no pool. What waits for a thread pool, a browser process or a GPU

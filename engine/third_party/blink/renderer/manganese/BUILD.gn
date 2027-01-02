@@ -142,6 +142,8 @@ executable("engine") {
     "resources.h",
     "sent_video.cc",
     "sent_video.h",
+    "video_layer.cc",
+    "video_layer.h",
     "runtime.cc",
     "runtime.h",
     "sharing.cc",
