@@ -250,6 +250,7 @@ class Engine final {
       cc::SkiaPaintCanvas canvas(gpu_canvas);
       canvas.drawPicture(std::move(record));
       EndGpuFrame();
+      TrimGpuMemoryLater();
       SetPaintingForGpu(false);
       return kPresented;
     }

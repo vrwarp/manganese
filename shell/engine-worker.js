@@ -643,11 +643,7 @@ const commands = {
     postMessage({ type: 'ready', gpu: !!device });
     schedule(0);
     // Not to be waited for: without, the compositor's thread does this as well.
-    if (compositorThread) {
-      engine.prepareThread().then(
-          () => engine._manganese_start_pictures_thread()).catch(
-          ({ message }) => host.console(2, `No thread for pictures: ${message}`));
-    }
+    if (compositorThread) engine._manganese_start_pictures_thread();
   },
   devtoolsAttach({ tab }) { engine._manganese_devtools_attach(tab); },
   devtoolsDetach() { engine._manganese_devtools_detach(); },

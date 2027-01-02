@@ -127,6 +127,7 @@ struct Gpu {
   std::unique_ptr<graphite::Recorder> recorder;
   sk_sp<UploadedImages> uploaded;  // The recorder's.
   Clock::time_point trimmed;
+  Clock::time_point changed;  // When that last gave something back.
   wgpu::Texture texture;
   sk_sp<SkSurface> surface;
 };
@@ -255,12 +256,16 @@ bool TrimGpuMemory() {
   }
   g_gpu->trimmed = Clock::now();
   g_gpu->context->checkAsyncWorkCompletion();
+  const size_t before = GetGpuMemory().skia + GetGpuMemory().uploaded;
   g_gpu->uploaded->DropUnused(kPicturesKept);
-  const size_t before = GetGpuMemory().skia;
   g_gpu->recorder->performDeferredCleanup(kSkiaKeeps);
   g_gpu->context->performDeferredCleanup(kSkiaKeeps);
   CountSkia();
-  return !g_gpu->uploaded->empty() || GetGpuMemory().skia < before;
+  // Skia in turn keeps what was dropped for some seconds.
+  if (GetGpuMemory().skia + GetGpuMemory().uploaded != before) {
+    g_gpu->changed = g_gpu->trimmed;
+  }
+  return !g_gpu->uploaded->empty() || g_gpu->trimmed - g_gpu->changed < 3 * kSkiaKeeps;
 }
 
 bool EndGpuFrame() {

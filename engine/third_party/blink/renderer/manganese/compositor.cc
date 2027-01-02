@@ -43,6 +43,7 @@
 #include "third_party/blink/renderer/manganese/gpu_presenter.h"
 #include "third_party/blink/renderer/manganese/stack.h"
 #include "third_party/blink/renderer/manganese/tab.h"
+#include "third_party/blink/renderer/manganese/workers.h"
 #include "v8/include/manganese-timing.h"
 #include "third_party/blink/renderer/platform/scheduler/public/non_main_thread.h"
 #include "third_party/blink/renderer/platform/widget/compositing/layer_tree_settings.h"
@@ -402,16 +403,6 @@ std::map<base::UnguessableToken, Shown>& Surfaces() {
   return *surfaces;
 }
 
-// Where the last frame was drawn, for when no other follows.
-void TrimLater() {
-  static thread_local base::OneShotTimer* const timer = new base::OneShotTimer;
-  timer->Start(FROM_HERE, base::Seconds(kTrimSeconds), base::BindOnce([] {
-                 if (TrimGpuMemory()) {
-                   TrimLater();
-                 }
-               }));
-}
-
 class FrameSink;
 
 // Has frames begin, where the compositor has a thread of its own and so cannot
@@ -530,7 +521,7 @@ class FrameSink final : public cc::LayerTreeFrameSink,
       }
       if (result != FrameRenderer::Result::kNoCanvas) {
         drawn_ = true;
-        TrimLater();
+        TrimGpuMemoryLater();
         if (CompositorThreadRunner()) {
           YieldToBrowser();  // Which shows it only then.
         }
@@ -625,12 +616,24 @@ void ForgetSurface(const viz::LocalSurfaceId& id) {
 }
 
 void StartPicturesThread() {
-  static base::NoDestructor<std::unique_ptr<blink::NonMainThread>> thread(
-      blink::NonMainThread::CreateThread(
-          blink::ThreadCreationParams(
-              blink::ThreadType::kUnspecifiedWorkerThread)
-              .SetThreadNameForTest("Pictures")));
-  TaskRunner::Get().SetPicturesThread((*thread)->GetTaskRunner());
+  // Not just any that is idle: it may be promised to a page's worker.
+  WithThread(base::BindOnce([] {
+    static base::NoDestructor<std::unique_ptr<blink::NonMainThread>> thread(
+        blink::NonMainThread::CreateThread(
+            blink::ThreadCreationParams(
+                blink::ThreadType::kUnspecifiedWorkerThread)
+                .SetThreadNameForTest("Pictures")));
+    TaskRunner::Get().SetPicturesThread((*thread)->GetTaskRunner());
+  }));
+}
+
+void TrimGpuMemoryLater() {
+  static thread_local base::OneShotTimer* const timer = new base::OneShotTimer;
+  timer->Start(FROM_HERE, base::Seconds(kTrimSeconds), base::BindOnce([] {
+                 if (TrimGpuMemory()) {
+                   TrimGpuMemoryLater();
+                 }
+               }));
 }
 
 void WantFrames() {

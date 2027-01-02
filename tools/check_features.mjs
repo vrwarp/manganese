@@ -257,6 +257,8 @@ const checks = {
     await app.until('highlight', async () =>
         !before.equals(await app.page.screenshot({ clip: marked })));
     await app.button('Close developer tools').click();
+    // Scrolling does not wait for the page, which is longer now, to be laid out.
+    await app.rest(1500);
     await app.page.mouse.move(300, 400);
     await app.page.mouse.wheel(0, 9000);
     await app.rest(800);
@@ -457,7 +459,8 @@ const checks = {
           context.fillStyle = 'hsl(' + i * 7 + ' 90% 50%)';
           context.fillRect(i * 10, i * 6 % 2000, 500, 300);
         }
-        onkeydown = async () => {
+        onkeydown = async ({ key }) => {
+          if (key === 'c') return document.body.replaceChildren();
           const image = new Image();
           image.src = URL.createObjectURL(await canvas.convertToBlob());
           await image.decode();
@@ -497,6 +500,15 @@ const checks = {
         after('uploaded pictures') - before('uploaded pictures') < 20) {
       throw new Error(`a picture of 24 MB, and the GPU went from ${
           before('Graphics')} to ${after('Graphics')}`);
+    }
+    // Nothing is drawn with it any more, nor is there any other frame.
+    await page.keyboard.press('c');
+    await app.rest(27000);
+    const left = await report();
+    if (left('uploaded pictures') > 1 ||
+        left('Graphics') > after('Graphics') - 15) {
+      throw new Error(`of ${after('Graphics')} MB the GPU keeps ${
+          left('Graphics')}, ${left('uploaded pictures')} of it pictures`);
     }
     return app;
   },

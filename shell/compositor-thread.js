@@ -86,8 +86,7 @@ export async function serve({ port, canvases, gpu }, Module, exports) {
         waiting = false;
         exports().ready();
       });
-      post({ type: 'frame', time: submitted - began, gpu: gpuTime, popupDrawn,
-             gpuMemory: remote ? undefined : gpuMemory(device) });
+      post({ type: 'frame', time: submitted - began, gpu: gpuTime, popupDrawn });
       popupDrawn = false;
     },
     inputDone(flags) {
@@ -147,6 +146,9 @@ export async function serve({ port, canvases, gpu }, Module, exports) {
   port.onmessage = ({ data }) => {
     if (data.type === 'gpu') receive(data);
     else if (data.type === 'timing') timing(data.on);
+    else if (data.type === 'gpuMemory') {
+      post({ type: 'gpuMemory', held: gpuMemory(device) });
+    }
     else input(data);
   };
   addEventListener('message', ({ data }) => {
