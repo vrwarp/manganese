@@ -210,6 +210,9 @@ its users at once.
     tools/optimize.sh /path/to/work/emsdk         # dist/, before the checks; minutes
     tools/build_site.sh /path/to/work/emsdk       # docs/ from dist/ and shell/
 
+Then look at what changed in `docs/`: something that you did not touch means that your
+`dist/` is older than what is live. `tools/build_tls.sh` makes the TLS client anew.
+
 1. Run the checks on exactly what you will publish, and do not edit `shell/`
    while they or `build_site.sh` run.
 2. `git fetch origin main` and merge: others push there too. Merging a change to
