@@ -56,7 +56,9 @@
 #include "third_party/blink/renderer/manganese/session_history.h"
 #include "third_party/blink/renderer/manganese/tab.h"
 #include "third_party/blink/renderer/manganese/missing.h"
+#include "third_party/blink/renderer/manganese/service_workers.h"
 #include "third_party/blink/renderer/manganese/workers.h"
+#include "third_party/blink/public/platform/modules/service_worker/web_service_worker_provider.h"
 #include "media/base/output_device_info.h"
 #include "third_party/blink/public/platform/web_worker_fetch_context.h"
 #include "v8/include/v8-context.h"
@@ -147,8 +149,10 @@ class FrameClientImpl final : public FrameClient {
     }
     CancelFetch();
     from_host_ = true;
+    const bool reload =
+        params->frame_load_type == blink::WebFrameLoadType::kReload;
     fetch_ = DocumentFetch::FromHost(
-        url, base::BindOnce(&FrameClientImpl::OnDocument,
+        url, reload, base::BindOnce(&FrameClientImpl::OnDocument,
                             navigation_factory_.GetWeakPtr(),
                             std::move(params), NavigationSource()));
   }
@@ -158,6 +162,7 @@ class FrameClientImpl final : public FrameClient {
     CancelFetch();
     fetch_ = DocumentFetch::FromHistory(
         static_cast<blink::WebLocalFrame*>(frame_), url, source,
+        /*traversal=*/false,
         base::BindOnce(&FrameClientImpl::OnDocument,
                        navigation_factory_.GetWeakPtr(),
                        LinkParams(url, source),
@@ -220,6 +225,7 @@ class FrameClientImpl final : public FrameClient {
     CancelNavigation();
     frame_->Close(reason);
     frame_ = nullptr;
+    NoteServiceWorkerClientGone();
     if (owned_by_frame_) {
       NoteDroppedFrames(1);
       delete this;
@@ -300,6 +306,8 @@ class FrameClientImpl final : public FrameClient {
     next_child_ = 0;
     ProvideStorageAreas(frame_, tab_->session());
     ProvideBlobUrlStore(frame_);
+    NoteServiceWorkerClientGone();
+    NoteServiceWorkerClient(frame_);
     if (!owned_by_frame_) {
       tab_->Committed();
     }
@@ -340,11 +348,16 @@ class FrameClientImpl final : public FrameClient {
       blink::WebDedicatedWorkerHostFactoryClient*) override {
     return manganese::CreateWorkerFetchContext(frame_);
   }
-  std::unique_ptr<blink::URLLoader> CreateURLLoaderForTesting() override {
-    return std::make_unique<FetchLoader>();
+  std::unique_ptr<blink::WebServiceWorkerProvider> CreateServiceWorkerProvider()
+      override {
+    return ManganeseHasThreads()
+               ? manganese::CreateServiceWorkerProvider(frame_)
+               : nullptr;
   }
-  // There is no Cache Storage, and reading `caches` would throw, which stops
-  // scripts that only ask whether it is there (YouTube's).
+  std::unique_ptr<blink::URLLoader> CreateURLLoaderForTesting() override {
+    return std::make_unique<FetchLoader>(
+        static_cast<blink::WebLocalFrameImpl*>(frame_)->GetFrame()->DomWindow());
+  }
   // The host plays all sound, on the output that it is set to. Left to itself
   // Blink asks an audio process, and waits for ever.
   std::optional<media::OutputDeviceStatus>
@@ -358,14 +371,6 @@ class FrameClientImpl final : public FrameClient {
   void DidCreateScriptContext(v8::Local<v8::Context> context,
                               int32_t world_id) override {
     HideWhatIsMissing(context);
-  }
-  void DidClearWindowObject() override {
-    v8::Isolate* isolate = v8::Isolate::GetCurrent();
-    v8::HandleScope handles(isolate);
-    v8::Local<v8::Context> context = frame_->MainWorldScriptContext();
-    v8::Context::Scope scope(context);
-    std::ignore = context->Global()->Delete(
-        context, v8::String::NewFromUtf8Literal(isolate, "caches"));
   }
   void DidAddMessageToConsole(const blink::WebConsoleMessage& message,
                               const blink::WebString& source_name,
@@ -576,7 +581,7 @@ class FrameClientImpl final : public FrameClient {
       CommitBlocked(std::move(params), state.source);
     } else {
       fetch_ = DocumentFetch::FromHistory(
-          frame_, GURL(state.url), state.source,
+          frame_, GURL(state.url), state.source, /*traversal=*/true,
           base::BindOnce(&FrameClientImpl::OnDocument,
                          navigation_factory_.GetWeakPtr(), std::move(params),
                          state.source));

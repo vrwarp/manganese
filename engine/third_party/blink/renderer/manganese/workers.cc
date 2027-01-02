@@ -9,6 +9,7 @@
 #include <emscripten/proxying.h>
 #include <emscripten/threading.h>
 
+#include <algorithm>
 #include <atomic>
 #include <optional>
 #include <string>
@@ -28,6 +29,7 @@
 #include "mojo/public/cpp/bindings/generic_pending_receiver.h"
 #include "mojo/public/cpp/bindings/self_owned_receiver.h"
 #include "mojo/public/cpp/system/data_pipe_drainer.h"
+#include "net/http/http_status_code.h"
 #include "net/base/net_errors.h"
 #include "net/cookies/site_for_cookies.h"
 #include "services/network/public/cpp/cross_origin_embedder_policy.h"
@@ -46,6 +48,7 @@
 #include "third_party/blink/public/platform/web_url_error.h"
 #include "third_party/blink/public/platform/web_url_request.h"
 #include "third_party/blink/public/platform/web_url_response.h"
+#include "third_party/blink/public/platform/modules/service_worker/web_service_worker_fetch_context.h"
 #include "third_party/blink/public/platform/web_worker_fetch_context.h"
 #include "third_party/blink/renderer/core/dom/document.h"
 #include "third_party/blink/renderer/core/frame/local_dom_window.h"
@@ -54,10 +57,12 @@
 #include "third_party/blink/renderer/core/workers/dedicated_worker.h"
 #include "third_party/blink/renderer/manganese/blob_store.h"
 #include "third_party/blink/renderer/manganese/browser_interfaces.h"
+#include "third_party/blink/renderer/manganese/cache_storage.h"
 #include "third_party/blink/renderer/manganese/fetch_loader.h"
 #include "third_party/blink/renderer/manganese/indexed_db.h"
 #include "third_party/blink/renderer/manganese/interface_binder.h"
 #include "third_party/blink/renderer/manganese/sharing.h"
+#include "third_party/blink/renderer/manganese/site.h"
 #include "third_party/blink/renderer/manganese/websocket.h"
 #include "third_party/blink/renderer/platform/blob/blob_data.h"
 #include "third_party/blink/renderer/platform/loader/fetch/back_forward_cache_loader_helper.h"
@@ -232,6 +237,12 @@ blink::WebURLResponse FromHead(const Head& head) {
   blink::WebURLResponse response{blink::WebURL(blink::KURL(
       blink::String::FromUtf8(head.url)))};
   response.SetHttpStatusCode(head.status);
+  // The host does not pass on what the server called it.
+  const std::optional<net::HttpStatusCode> known =
+      net::TryToGetHttpStatusCode(head.status);
+  response.SetHttpStatusText(blink::WebString::FromUtf8(
+      known ? net::GetHttpReasonPhrase(*known) : ""));
+  response.SetAlpnNegotiatedProtocol(blink::WebString::FromUtf8("http/1.1"));
   for (const auto& [name, value] : head.headers) {
     response.AddHttpHeaderField(blink::WebString::FromUtf8(name),
                                 blink::WebString::FromUtf8(value));
@@ -250,11 +261,31 @@ class MainRequest final : public blink::URLLoaderClient,
                           public mojo::DataPipeDrainer::Client {
  public:
   // `whole`: with all of the body, for a worker that waits for it.
-  MainRequest(EventCallback callback, bool whole)
-      : callback_(std::move(callback)), whole_(whole) {}
+  // `scripts`: of a service worker, whose script this may be.
+  MainRequest(EventCallback callback,
+              bool whole,
+              scoped_refptr<KeptScripts> scripts)
+      : callback_(std::move(callback)),
+        whole_(whole),
+        scripts_(std::move(scripts)) {}
 
   void Start(std::unique_ptr<network::ResourceRequest> request,
              scoped_refptr<const blink::SecurityOrigin> top_frame_origin) {
+    if (request->destination ==
+            network::mojom::RequestDestination::kServiceWorker ||
+        request->destination == network::mojom::RequestDestination::kScript) {
+      if (scripts_ && GiveKept(request->url.spec())) {
+        return;
+      }
+      whole_ |= !!scripts_;
+    } else {
+      scripts_ = nullptr;
+    }
+    script_url_ = request->url.spec();
+    if (request->destination ==
+        network::mojom::RequestDestination::kServiceWorker) {
+      request->headers.SetHeader("Service-Worker", "script");
+    }
     loader_ = std::make_unique<FetchLoader>();
     loader_->LoadAsynchronously(
         std::move(request), std::move(top_frame_origin),
@@ -317,6 +348,12 @@ class MainRequest final : public blink::URLLoaderClient,
       return;
     }
     if (whole_) {
+      if (scripts_ && event_.head.status >= 200 && event_.head.status < 300 &&
+          !scripts_->Find(script_url_)) {
+        scripts_->scripts.push_back(
+            {script_url_, event_.head.status, event_.head.mime_type,
+             event_.head.charset, event_.head.headers, bytes_, std::string()});
+      }
       event_.body = std::move(bytes_);
       callback_.Run(std::move(event_));
     }
@@ -326,8 +363,37 @@ class MainRequest final : public blink::URLLoaderClient,
     callback_.Run(std::move(last));
   }
 
+  // Whether that was all.
+  bool GiveKept(const std::string& url) {
+    const KeptScripts::Script* script = scripts_->Find(url);
+    if (!script) {
+      if (scripts_->sealed) {
+        callback_.Run(Event());
+      }
+      return scripts_->sealed;
+    }
+    Event event;
+    event.kind = Event::kHead;
+    event.head.url = script->url;
+    event.head.status = script->status;
+    event.head.type = network::mojom::FetchResponseType::kBasic;
+    event.head.mime_type = script->mime_type;
+    event.head.charset = script->charset;
+    event.head.headers = script->headers;
+    event.head.length = static_cast<int64_t>(script->body.size());
+    event.body = script->body;
+    callback_.Run(std::move(event));
+    Event last;
+    last.kind = Event::kFinished;
+    last.size = static_cast<int64_t>(script->body.size());
+    callback_.Run(std::move(last));
+    return true;
+  }
+
   const EventCallback callback_;
-  const bool whole_;
+  bool whole_;
+  scoped_refptr<KeptScripts> scripts_;
+  std::string script_url_;
   std::unique_ptr<FetchLoader> loader_;
   std::unique_ptr<mojo::DataPipeDrainer> drainer_;
   Event event_;
@@ -369,8 +435,11 @@ class Waited final : public base::RefCountedThreadSafe<Waited> {
 // A worker's requests, on its thread.
 class WorkerLoader final : public blink::URLLoader {
  public:
-  explicit WorkerLoader(base::WaitableEvent* terminated)
-      : terminated_(terminated), request_(nullptr, Deleter()) {}
+  WorkerLoader(base::WaitableEvent* terminated,
+               scoped_refptr<KeptScripts> scripts)
+      : terminated_(terminated),
+        scripts_(std::move(scripts)),
+        request_(nullptr, Deleter()) {}
 
   void LoadSynchronously(
       std::unique_ptr<network::ResourceRequest> request,
@@ -449,8 +518,8 @@ class WorkerLoader final : public blink::URLLoader {
              scoped_refptr<const blink::SecurityOrigin> top_frame_origin,
              EventCallback callback,
              bool whole) {
-    request_ = MainRequestPtr(new MainRequest(std::move(callback), whole),
-                              Deleter());
+    request_ = MainRequestPtr(
+        new MainRequest(std::move(callback), whole, scripts_), Deleter());
     scoped_refptr<const blink::SecurityOrigin> origin =
         top_frame_origin ? top_frame_origin->IsolatedCopy() : nullptr;
     // It is deleted there too, and so after this.
@@ -489,6 +558,7 @@ class WorkerLoader final : public blink::URLLoader {
   }
 
   const raw_ptr<base::WaitableEvent> terminated_;
+  const scoped_refptr<KeptScripts> scripts_;
   MainRequestPtr request_;
   raw_ptr<blink::URLLoaderClient> client_ = nullptr;
   blink::KURL url_;
@@ -497,8 +567,9 @@ class WorkerLoader final : public blink::URLLoader {
 
 class WorkerLoaderFactory final : public blink::URLLoaderFactory {
  public:
-  explicit WorkerLoaderFactory(base::WaitableEvent* terminated)
-      : terminated_(terminated) {}
+  WorkerLoaderFactory(base::WaitableEvent* terminated,
+                      scoped_refptr<KeptScripts> scripts)
+      : terminated_(terminated), scripts_(std::move(scripts)) {}
 
   std::unique_ptr<blink::URLLoader> CreateURLLoader(
       const network::ResourceRequest&,
@@ -507,25 +578,30 @@ class WorkerLoaderFactory final : public blink::URLLoaderFactory {
       mojo::PendingRemote<blink::mojom::blink::KeepAliveHandle>,
       blink::BackForwardCacheLoaderHelper*,
       blink::Vector<std::unique_ptr<blink::URLLoaderThrottle>>) override {
-    return std::make_unique<WorkerLoader>(terminated_);
+    return std::make_unique<WorkerLoader>(terminated_, scripts_);
   }
 
  private:
   const raw_ptr<base::WaitableEvent> terminated_;
+  const scoped_refptr<KeptScripts> scripts_;
 };
 
-class WorkerFetchContext final : public blink::WebWorkerFetchContext {
+// For web workers, and for service workers, which Blink gives a type of its own.
+template <typename Base>
+class FetchContextOf final : public Base {
  public:
-  WorkerFetchContext(net::SiteForCookies site_for_cookies,
+  FetchContextOf(net::SiteForCookies site_for_cookies,
                      std::optional<url::Origin> top_frame_origin,
-                     scoped_refptr<Access> access)
-      : WebWorkerFetchContext(blink::RendererPreferences()),
+                     scoped_refptr<Access> access,
+                     scoped_refptr<KeptScripts> scripts = nullptr)
+      : Base(blink::RendererPreferences()),
         access_(std::move(access)),
+        scripts_(std::move(scripts)),
         site_for_cookies_(std::move(site_for_cookies)),
         top_frame_origin_(std::move(top_frame_origin)) {}
 
-  scoped_refptr<WorkerFetchContext> Clone() const {
-    auto clone = base::MakeRefCounted<WorkerFetchContext>(
+  scoped_refptr<FetchContextOf> Clone() const {
+    auto clone = base::MakeRefCounted<FetchContextOf>(
         site_for_cookies_, top_frame_origin_, access_);
     clone->on_subframe_ = on_subframe_;
     return clone;
@@ -536,7 +612,7 @@ class WorkerFetchContext final : public blink::WebWorkerFetchContext {
     terminated_ = event;
   }
   void InitializeOnWorkerThread(blink::AcceptLanguagesWatcher*) override {
-    factory_ = std::make_unique<WorkerLoaderFactory>(terminated_);
+    factory_ = std::make_unique<WorkerLoaderFactory>(terminated_, scripts_);
     AccessOfThread() = access_;
   }
   blink::URLLoaderFactory* GetURLLoaderFactory() override {
@@ -546,7 +622,7 @@ class WorkerFetchContext final : public blink::WebWorkerFetchContext {
   std::unique_ptr<blink::URLLoaderFactory> WrapURLLoaderFactory(
       blink::CrossVariantMojoRemote<
           network::mojom::URLLoaderFactoryInterfaceBase>) override {
-    return std::make_unique<WorkerLoaderFactory>(terminated_);
+    return std::make_unique<WorkerLoaderFactory>(terminated_, scripts_);
   }
   void FinalizeRequest(blink::WebURLRequest&) override {}
   std::vector<std::unique_ptr<blink::URLLoaderThrottle>> CreateThrottles(
@@ -578,15 +654,17 @@ class WorkerFetchContext final : public blink::WebWorkerFetchContext {
   }
 
  private:
-  ~WorkerFetchContext() override = default;
+  ~FetchContextOf() override = default;
 
   const scoped_refptr<Access> access_;
+  const scoped_refptr<KeptScripts> scripts_;
   const net::SiteForCookies site_for_cookies_;
   const std::optional<url::Origin> top_frame_origin_;
   bool on_subframe_ = false;
   raw_ptr<base::WaitableEvent> terminated_ = nullptr;
   std::unique_ptr<WorkerLoaderFactory> factory_;
 };
+using WorkerFetchContext = FetchContextOf<blink::WebWorkerFetchContext>;
 
 // Blink makes a thread and waits for it, but a browser starts a Worker only when
 // the one that asked has returned to its event loop. So a thread is got ready
@@ -656,6 +734,23 @@ class ThreadPreparation {
   int promised_ = 0;  // Of the idle threads.
 };
 
+mojo::PendingRemote<blink::mojom::BrowserInterfaceBroker> BrokerFor(
+    scoped_refptr<Access> access) {
+  mojo::PendingRemote<blink::mojom::BrowserInterfaceBroker> broker;
+  MainRunner()->PostTask(
+      FROM_HERE,
+      base::BindOnce(
+          [](scoped_refptr<Access> access,
+             mojo::PendingReceiver<blink::mojom::BrowserInterfaceBroker>
+                 receiver) {
+            mojo::MakeSelfOwnedReceiver(
+                std::make_unique<Broker>(std::move(access)),
+                std::move(receiver), MainRunner());
+          },
+          std::move(access), broker.InitWithNewPipeAndPassReceiver()));
+  return broker;
+}
+
 class WorkerHostFactoryClient final
     : public blink::WebDedicatedWorkerHostFactoryClient {
  public:
@@ -689,18 +784,8 @@ class WorkerHostFactoryClient final
 
  private:
   void Answer(url::Origin origin) {
-    mojo::PendingRemote<blink::mojom::BrowserInterfaceBroker> broker;
-    MainRunner()->PostTask(
-        FROM_HERE,
-        base::BindOnce(
-            [](scoped_refptr<Access> access,
-               mojo::PendingReceiver<blink::mojom::BrowserInterfaceBroker>
-                   receiver) {
-              mojo::MakeSelfOwnedReceiver(
-                  std::make_unique<Broker>(std::move(access)),
-                  std::move(receiver), MainRunner());
-            },
-            access_, broker.InitWithNewPipeAndPassReceiver()));
+    mojo::PendingRemote<blink::mojom::BrowserInterfaceBroker> broker =
+        BrokerFor(access_);
     // Nobody is at the other end of this.
     mojo::PendingRemote<blink::mojom::DedicatedWorkerHost> host;
     std::ignore = host.InitWithNewPipeAndPassReceiver();
@@ -723,14 +808,18 @@ class WorkerHostFactoryClient final
   base::WeakPtrFactory<WorkerHostFactoryClient> weak_factory_{this};
 };
 
-scoped_refptr<Access> AccessFor(blink::ExecutionContext* context) {
+scoped_refptr<Access> AccessFor(const Site& site, InterfaceBinder sockets) {
   std::vector<InterfaceBinder> binders;
   binders.push_back(base::BindRepeating(&BindBlobUrlStoreForWorker));
-  binders.push_back(IndexedDbBinderFor(context));
-  binders.push_back(WebSocketBinderFor(context));
-  binders.push_back(WorkerBinderFor(context));
-  binders.push_back(SharingBinderFor(context));
+  binders.push_back(IndexedDbBinderFor(site));
+  binders.push_back(std::move(sockets));
+  binders.push_back(WorkerBinderFor(site));
+  binders.push_back(SharingBinderFor(site));
+  binders.push_back(CacheStorageBinderFor(site));
   return base::MakeRefCounted<Access>(std::move(binders));
+}
+scoped_refptr<Access> AccessFor(blink::ExecutionContext* context) {
+  return AccessFor(Site::Of(context), WebSocketBinderFor(context));
 }
 
 }  // namespace
@@ -750,6 +839,38 @@ CreateWorkerHostFactoryClient(blink::WebDedicatedWorker* worker) {
   return std::make_unique<WorkerHostFactoryClient>(
       worker, emscripten_is_main_runtime_thread() ? AccessFor(context)
                                                   : AccessOfThread());
+}
+
+scoped_refptr<blink::WebServiceWorkerFetchContext>
+CreateServiceWorkerFetchContext(const Site& site,
+                                scoped_refptr<KeptScripts> scripts) {
+  const url::Origin origin = site.origin->ToUrlOrigin();
+  return base::MakeRefCounted<
+      FetchContextOf<blink::WebServiceWorkerFetchContext>>(
+      // Within another site's page it gets none of the cookies for its own.
+      site.partition.empty() ? net::SiteForCookies::FromOrigin(origin)
+                             : net::SiteForCookies(),
+      origin, AccessFor(site, WebSocketBinderFor(site)), std::move(scripts));
+}
+
+KeptScripts::KeptScripts() = default;
+KeptScripts::~KeptScripts() = default;
+
+const KeptScripts::Script* KeptScripts::Find(const std::string& url) const {
+  const auto it = std::ranges::find(scripts, url, &Script::url);
+  return it == scripts.end() ? nullptr : &*it;
+}
+
+mojo::PendingRemote<blink::mojom::BrowserInterfaceBroker>
+CreateServiceWorkerBroker(const Site& site) {
+  return BrokerFor(AccessFor(site, WebSocketBinderFor(site)));
+}
+
+void WithThread(base::OnceClosure start) {
+  if (!MainRunner()) {
+    MainRunner() = base::SingleThreadTaskRunner::GetCurrentDefault();
+  }
+  ThreadPreparation::Get().Then(std::move(start));
 }
 
 scoped_refptr<blink::WebWorkerFetchContext> CreateWorkerFetchContext(

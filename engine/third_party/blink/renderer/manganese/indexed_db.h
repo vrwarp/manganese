@@ -5,6 +5,7 @@
 #ifndef THIRD_PARTY_BLINK_RENDERER_MANGANESE_INDEXED_DB_H_
 #define THIRD_PARTY_BLINK_RENDERER_MANGANESE_INDEXED_DB_H_
 
+#include "third_party/blink/renderer/manganese/site.h"
 #include "third_party/blink/renderer/manganese/interface_binder.h"
 #include "base/memory/scoped_refptr.h"
 #include "base/task/single_thread_task_runner.h"
@@ -25,7 +26,7 @@ namespace manganese {
 void ProvideIndexedDb(blink::LocalDOMWindow* window,
                       scoped_refptr<base::SingleThreadTaskRunner> task_runner);
 // For the workers that `context` starts.
-InterfaceBinder IndexedDbBinderFor(blink::ExecutionContext* context);
+InterfaceBinder IndexedDbBinderFor(const Site& site);
 
 }  // namespace manganese
 

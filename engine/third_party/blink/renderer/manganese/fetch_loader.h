@@ -20,6 +20,8 @@
 #include "third_party/blink/renderer/manganese/body_pipe.h"
 #include "third_party/blink/renderer/manganese/cookies.h"
 #include "third_party/blink/public/platform/web_url_response.h"
+#include "third_party/blink/renderer/core/frame/local_dom_window.h"
+#include "third_party/blink/renderer/platform/heap/persistent.h"
 #include "third_party/blink/renderer/platform/loader/fetch/url_loader/url_loader.h"
 #include "url/gurl.h"
 
@@ -89,7 +91,8 @@ blink::WebURLResponse ToWebURLResponse(const HostResponse& response);
 // Loads a document's subresources through the host.
 class FetchLoader final : public blink::URLLoader {
  public:
-  FetchLoader();
+  // `page` is whose it is, or null. Its service worker is asked first.
+  explicit FetchLoader(blink::LocalDOMWindow* page = nullptr);
   ~FetchLoader() override;
 
   void LoadSynchronously(
@@ -122,6 +125,11 @@ class FetchLoader final : public blink::URLLoader {
       override;
 
  private:
+  // To the network, or to what stands in for it.
+  void Load(std::unique_ptr<network::ResourceRequest> request,
+            blink::URLLoaderClient* client,
+            std::string headers);
+  void OnWorkerHead(HostResponse head, network::mojom::FetchResponseType type);
   void Send(std::unique_ptr<network::ResourceRequest> request,
             blink::URLLoaderClient* client,
             std::string headers,
@@ -150,6 +158,9 @@ class FetchLoader final : public blink::URLLoader {
   int64_t received_ = 0;
   int fetch_id_ = 0;
   RequestContext context_;
+  const blink::WeakPersistent<blink::LocalDOMWindow> page_;
+  // Once a service worker has answered, which says what its response is.
+  std::optional<network::mojom::FetchResponseType> worker_type_;
   base::WeakPtrFactory<FetchLoader> weak_factory_{this};
 };
 

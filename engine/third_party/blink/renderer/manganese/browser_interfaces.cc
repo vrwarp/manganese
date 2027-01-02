@@ -51,6 +51,7 @@
 #include "third_party/blink/renderer/manganese/page_drag.h"
 #include "third_party/blink/renderer/manganese/site_permissions.h"
 #include "third_party/blink/renderer/manganese/websocket.h"
+#include "third_party/blink/renderer/manganese/cache_storage.h"
 #include "third_party/blink/renderer/manganese/sharing.h"
 #include "third_party/blink/renderer/platform/storage/blink_storage_key.h"
 #include "third_party/blink/renderer/platform/weborigin/security_origin.h"
@@ -499,7 +500,9 @@ bool BindForContext(blink::ExecutionContext* context,
     BindLocation(AskingOrigin(context), std::move(location));
     return true;
   }
-  if (SharingBinderFor(context).Run(receiver)) {
+  const Site site = Site::Of(context);
+  if (CacheStorageBinderFor(site).Run(receiver) ||
+      SharingBinderFor(site).Run(receiver)) {
     return true;
   }
   return BindFileSystem(context, receiver);
@@ -507,7 +510,7 @@ bool BindForContext(blink::ExecutionContext* context,
 
 }  // namespace
 
-InterfaceBinder WorkerBinderFor(blink::ExecutionContext* context) {
+InterfaceBinder WorkerBinderFor(const Site& site) {
   return base::BindRepeating(
       [](const std::string& origin, const InterfaceBinder& files,
          mojo::GenericPendingReceiver& receiver) {
@@ -519,7 +522,7 @@ InterfaceBinder WorkerBinderFor(blink::ExecutionContext* context) {
         }
         return files.Run(receiver);
       },
-      AskingOrigin(context), FileSystemBinderFor(context));
+      site.asking, FileSystemBinderFor(site));
 }
 
 void InitializeBrowserInterfaces() {

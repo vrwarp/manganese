@@ -118,7 +118,9 @@ Chromium.
 - Two windows of manganese are two browsers: `BroadcastChannel` and
   `navigator.locks` reach the tabs of one.
 - Web workers need shared memory, which the published page has from its second
-  visit on. No shared workers or service workers, and no more than 32 at once.
+  visit on. No shared workers, and no
+  more than 32 at once. Service workers answer for pages, but not for those
+  within another site's page nor for web workers, and get no push messages.
 - Tabs share one thread, so a busy page stalls all of them, and all are in one
   process. Pop-ups, which are windows that a page gives a size, lie over the page
   in a window that can be pinned, put away as a bubble or made a tab; other new
@@ -194,7 +196,8 @@ Chromium.
   Safari.
 - YouTube's pages load and search, but whether its videos play depends on
   YouTube accepting where you connect from: from the build machine it refused
-  them. There is no Cache Storage (`caches` is absent).
+  them.
+- Files are kept as HTTP says, up to 300 MB, for each site apart.
 - WebSockets, server-sent events and streamed `fetch` bodies work, over
   HTTP/1.1. WebSockets have no `permessage-deflate`. A Wisp
   client cannot slow a sender, so what a page is slow to read waits in the

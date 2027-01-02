@@ -5,6 +5,7 @@
 #ifndef THIRD_PARTY_BLINK_RENDERER_MANGANESE_SHARING_H_
 #define THIRD_PARTY_BLINK_RENDERER_MANGANESE_SHARING_H_
 
+#include "third_party/blink/renderer/manganese/site.h"
 #include "third_party/blink/renderer/manganese/interface_binder.h"
 
 namespace blink {
@@ -16,7 +17,7 @@ namespace manganese {
 // What a site's tabs, frames and workers have in common: BroadcastChannel and
 // navigator.locks. Each is for those of the same origin below the same site, as
 // `context` is, and the workers that it starts.
-InterfaceBinder SharingBinderFor(blink::ExecutionContext* context);
+InterfaceBinder SharingBinderFor(const Site& site);
 
 }  // namespace manganese
 

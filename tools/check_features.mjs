@@ -54,7 +54,8 @@ const freePort = async () => {
   return port;
 };
 
-// One run of the app. `pages` maps paths to HTML, or to [type, body]; the page
+// One run of the app. `pages` maps paths to HTML, to [type, body] or to a function
+// that takes the request and the reply; the page
 // at / is opened. Pages say things with console.log('T ...').
 class App {
   static async open(name, pages, { hash = '', flags = [], context = {}, init } = {}) {
@@ -68,6 +69,7 @@ class App {
       if (request.url === '/headers') return reply.end(JSON.stringify(request.headers));
       const page = pages[request.url.split('?')[0]];
       if (!page) return reply.writeHead(404).end();
+      if (typeof page === 'function') return page(request, reply);
       const [type, body] = Array.isArray(page) ? page : ['text/html', page];
       reply.writeHead(200, { 'content-type': type }).end(body);
     });
@@ -1075,7 +1077,7 @@ const checks = {
         // What only the main thread could do looks absent.
         all.push(await next(from(\`navigator.mediaCapabilities.decodingInfo({
             type: 'file', audio: { contentType: 'audio/mpeg' } }).then(() =>
-            postMessage(['MediaSource', 'RTCDataChannel', 'caches'].filter((one) => one in self)
+            postMessage(['MediaSource', 'RTCDataChannel'].filter((one) => one in self)
                 .concat('gpu' in navigator ? 'gpu' : []).join('+') || 'none'))\`)));
         // Direct access to a file, for one at a time; and frames, as a page has.
         all.push(await next(from(\`(async () => {
@@ -1322,6 +1324,207 @@ const checks = {
     await app.hears('in turn true');
     await app.hears('second tab');
     equal(app.said.filter((one) => /stranger/.test(one)), [], 'strangers');
+    return app;
+  },
+  // Responses that a site keeps, for its pages and workers, over a restart.
+  async caches(name) {
+    const app = await App.open(name, {
+      '/data': ['text/plain', 'kept'],
+      '/image': ['image/png', Buffer.from([137, 80, 78, 71, 0, 255])],
+      '/stranger': `<script>caches.keys().then((all) =>
+          console.log('T a stranger sees ' + all.length))</script>`,
+      '/': `${READY}<iframe id=f></iframe><script>
+      const test = async () => {
+        const said = [];
+        if (await caches.has('one')) {
+          const cache = await caches.open('one');
+          return 'again ' + [await caches.keys(),
+            await (await cache.match('/data')).text(),
+            (await (await caches.match('/image')).arrayBuffer()).byteLength];
+        }
+        const cache = await caches.open('one');
+        await cache.addAll(['/data', '/image']);
+        const reply = await cache.match('/data');
+        said.push(await reply.text(), reply.status, reply.headers.get('content-type'));
+        await cache.put('/made?a=1', new Response('made', {
+            status: 201, headers: { 'x-mine': 'yes', vary: 'x-who' } }));
+        said.push((await cache.keys()).length);
+        said.push(await cache.match('/made') === undefined);
+        const loose = await cache.match('/made', { ignoreSearch: true });
+        said.push(loose.status + loose.headers.get('x-mine'));
+        said.push(await cache.match(new Request('/made?a=1',
+            { headers: { 'x-who': 'me' } })) === undefined);
+        await cache.put('/made?a=1', new Response('newer'));
+        said.push(await (await caches.match('/made?a=1')).text());
+        said.push(await cache.delete('/made?a=1'), await cache.delete('/made?a=1'));
+        await caches.open('two');
+        said.push((await caches.keys()).join('+'), await caches.delete('two'),
+                  await caches.delete('two'));
+        try {
+          const w = new Worker(URL.createObjectURL(new Blob([\`(async () =>
+              (await (await caches.match(name + '/data')).text()))()
+              .then(postMessage, (e) => postMessage(String(e)))\`])),
+              { name: location.origin });
+          said.push(await new Promise((done) => { w.onmessage =
+              ({ data }) => done(data); }));
+        } catch ({ name }) { said.push(name); }
+        f.src = location.href.replace('127.0.0.1', 'localhost') + 'stranger';
+        return said.join();
+      };
+      onload = () => test().then((text) => console.log('T caches ' + text),
+          (error) => console.log('T caches failed ' + error));</script>`,
+    });
+    const first = await app.hears('caches ');
+    equal(first, 'caches kept,200,text/plain,3,true,201yes,true,newer,true,false,' +
+        'one+two,true,false,' +
+        (options['no-threads'] ? 'NotSupportedError' : 'kept'), 'caches');
+    await app.hears('a stranger sees 0');
+    await app.page.reload();  // Another engine.
+    await app.hears('caches again one,kept,6', 40000);
+    return app;
+  },
+  // The system takes the GPU away: once, it starts again; at once again, it says so.
+  async gpu(name) {
+    const app = await App.open(name, { '/': READY }, { init: () => {
+      const request = GPUAdapter.prototype.requestDevice;
+      GPUAdapter.prototype.requestDevice = async function(...all) {
+        return self.device = await request.apply(this, all);
+      };
+    } });
+    if (!options['page-gpu']) return app;  // Else the device is out of reach.
+    await app.page.evaluate(() => device.destroy());
+    await app.hears('ready', 40000);
+    await app.page.evaluate(() => device.destroy());
+    await app.until('the report', () => app.page.evaluate(() =>
+        [...document.querySelectorAll('#view textarea, #view pre')].some((one) =>
+            /WebGPU device lost/.test(one.value ?? one.textContent))));
+    return app;
+  },
+  // Files are kept for as long as the site says, also for another engine.
+  async kept(name) {
+    const asked = {};
+    const count = (make) => (request, response) => {
+      const at = request.url;
+      asked[at] = (asked[at] ?? 0) + 1;
+      make(request, response, asked[at]);
+    };
+    const app = await App.open(name, {
+      '/lasting': count((request, response, n) => {
+        response.setHeader('cache-control', 'max-age=3600, immutable');
+        response.end(`lasting ${n}`);
+      }),
+      '/asks': count((request, response) => {
+        response.setHeader('etag', '"1"');
+        response.setHeader('cache-control', 'no-cache');
+        response.statusCode = request.headers['if-none-match'] === '"1"' ? 304 : 200;
+        response.end(response.statusCode === 200 ? 'asks' : undefined);
+      }),
+      '/never': count((request, response, n) => {
+        response.setHeader('cache-control', 'no-store');
+        response.end(`never ${n}`);
+      }),
+      '/': `${READY}<script>onload = async () => {
+        const get = async (url) => (await fetch(url)).text();
+        // At once, so that the later ones wait for the first.
+        const all = await Promise.all(Array.from({ length: 50 }, () => get('/lasting')));
+        console.log('T kept ' + [new Set(all).size, all[0], await get('/asks'),
+            await get('/asks'), await get('/never'), await get('/never')].join());
+      };</script>` });
+    equal(await app.hears('kept '), 'kept 1,lasting 1,asks,asks,never 1,never 2', 'it');
+    equal(JSON.stringify(asked), '{"/lasting":1,"/asks":2,"/never":2}', 'the server');
+    await app.page.reload();
+    equal(await app.hears('kept ', 40000), 'kept 1,lasting 1,asks,asks,never 3,never 4',
+          'another engine');
+    return app;
+  },
+  // More downloads in one burst than there was memory for, or files: a worker
+  // answers faster than the page reads.
+  async flood(name) {
+    const app = await App.open(name, {
+      '/sw.js': ['text/javascript', `
+        addEventListener('install', () => skipWaiting());
+        addEventListener('activate', (e) => e.waitUntil(clients.claim()));
+        const text = 'x'.repeat(20000);
+        addEventListener('fetch', (e) => {
+          if (e.request.url.includes('/file')) e.respondWith(new Response(text));
+        });`],
+      '/file': ['text/plain', 'x'.repeat(20000)],
+      '/': `${READY}<script>onload = async () => {
+        const workers = navigator.serviceWorker;
+        if (${!options['no-threads']}) {
+          await workers.register('/sw.js');
+          while (!workers.controller) {
+            await new Promise((done) => setTimeout(done, 50));
+          }
+        }
+        const all = await Promise.all(Array.from({ length: 2400 }, async (_, i) =>
+            (await (await fetch('/file?' + i)).text()).length));
+        console.log('T flood ' + all.reduce((a, b) => a + b));
+      };</script>` });
+    equal(await app.hears('flood ', 60000), 'flood 48000000', 'it');
+    return app;
+  },
+  // A site whose service worker keeps it opens without its server, also in another
+  // engine.
+  async serviceworker(name) {
+    const js = (body) => ['text/javascript', body];
+    const app = await App.open(name, {
+      '/style.css': ['text/css', 'h1 { color: rgb(1, 2, 3) }'],
+      '/direct': ['text/plain', 'direct'],
+      '/bad.js': js('throw new Error("bad")'),
+      '/sw.js': js(`
+        addEventListener('install', (e) => e.waitUntil((async () => {
+          const cache = await caches.open('v1');
+          await cache.addAll(['/', '/style.css']);
+          skipWaiting();
+        })()));
+        addEventListener('activate', (e) => e.waitUntil(clients.claim()));
+        addEventListener('message', (e) => e.source.postMessage('got ' + e.data));
+        addEventListener('fetch', (e) => {
+          const { pathname } = new URL(e.request.url);
+          if (pathname === '/made') {
+            e.respondWith(e.request.text().then((text) => new Response(
+                e.request.method + ' ' + text, { status: 203 })));
+          } else if (pathname === '/fails') {
+            e.respondWith(Promise.reject(new Error()));
+          } else if (pathname !== '/direct') {
+            e.respondWith(caches.match(e.request).then((kept) => kept ?? fetch(e.request)));
+          }
+        });`),
+      '/': `<link rel=stylesheet href=/style.css><h1 id=h>site</h1>${READY}<script>
+        const test = async () => {
+          const workers = navigator.serviceWorker;
+          if (!workers) return 'none';
+          if (workers.controller) return 'kept ' + getComputedStyle(h).color;
+          const said = [];
+          const registration = await workers.register('/sw.js');
+          await workers.ready;
+          while (!workers.controller) {
+            await new Promise((done) => setTimeout(done, 50));
+          }
+          const reply = new Promise((done) => workers.onmessage = (e) => done(e.data));
+          registration.active.postMessage('hello');
+          said.push(await reply);
+          const made = await fetch('/made', { method: 'POST', body: 'body' });
+          said.push(made.status + await made.text());
+          said.push(await (await fetch('/direct')).text());
+          said.push(await fetch('/fails').catch(({ name }) => name));
+          said.push(await workers.register('/bad.js', { scope: '/bad/' }).catch(
+              ({ name }) => name));
+          said.push((await workers.getRegistrations()).length);
+          return said.join();
+        };
+        onload = () => test().then((text) => console.log('T worker ' + text),
+            (error) => console.log('T worker failed ' + error));</script>` });
+    const first = await app.hears('worker ');
+    if (options['no-threads']) return app;
+    equal(first, 'worker got hello,203POST body,direct,TypeError,TypeError,1', 'it');
+    app.site.close();
+    app.site.closeAllConnections();
+    await app.page.locator('#reload').click();
+    await app.hears('worker kept rgb(1, 2, 3)');
+    await app.page.reload();
+    await app.hears('worker kept rgb(1, 2, 3)', 40000);
     return app;
   },
   // The compositor draws the next picture without having heard from the page.

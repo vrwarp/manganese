@@ -36,12 +36,15 @@ class DocumentFetch {
       HostFetchCallback callback);
   // For an address that the host page gives.
   static std::unique_ptr<DocumentFetch> FromHost(const GURL& url,
+                                                 bool reload,
                                                  HostFetchCallback callback);
-  // For an entry of the session history, with the standing it had before.
+  // For an entry of the session history, with the standing it had before; or for
+  // a link, if it is no `traversal`.
   static std::unique_ptr<DocumentFetch> FromHistory(
       blink::WebLocalFrame* frame,
       const GURL& url,
       const NavigationSource& source,
+      bool traversal,
       HostFetchCallback callback);
   // Cancels.
   ~DocumentFetch();
@@ -52,11 +55,15 @@ class DocumentFetch {
   // A subframe's cookies are judged by the page it is in.
   void SetFrame(blink::WebLocalFrame* frame);
   void Start(const GURL& url, std::string headers, std::string body);
+  void Send(const GURL& url, std::string headers, std::string body);
   void OnResponse(HostResponse response);
 
   RequestContext context_;
   HostFetchCallback callback_;
   int fetch_id_ = 0;
+  // Null for a new tab. It outlives this, which goes with its navigation.
+  blink::WebLocalFrame* frame_ = nullptr;
+  HostResponse from_worker_;
   base::WeakPtrFactory<DocumentFetch> weak_factory_{this};
 };
 
