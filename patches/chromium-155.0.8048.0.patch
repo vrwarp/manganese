@@ -86,8 +86,174 @@ index 6c4537c..3357adf 100644
        "memory/platform_shared_memory_region_posix.cc",
        "version_info/nix/version_extra_utils.cc",
        "version_info/nix/version_extra_utils.h",
+diff --git b/base/allocator/partition_allocator/src/partition_alloc/manganese_page_pool.h b/base/allocator/partition_allocator/src/partition_alloc/manganese_page_pool.h
+new file mode 100644
+index 0000000..ba75729
+--- /dev/null
++++ b/base/allocator/partition_allocator/src/partition_alloc/manganese_page_pool.h
+@@ -0,0 +1,160 @@
++// Copyright 2027 The Manganese Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef PARTITION_ALLOC_MANGANESE_PAGE_POOL_H_
++#define PARTITION_ALLOC_MANGANESE_PAGE_POOL_H_
++
++// Where the heaps of V8 and Blink get their pages in WebAssembly, which begin at
++// a multiple of their size. The C heap puts a few bytes before each block, so the
++// next page could not begin where one ends, and a hole as large as a page was
++// left between two. Here there is nothing between them, and a page goes to the
++// lowest place that it fits in.
++//
++// It also knows what has never been used and so is still zero. To clear it again
++// would have the system count it, when much of a page may never be used.
++
++#include <stddef.h>
++#include <stdint.h>
++#include <string.h>
++#include <unistd.h>
++
++#include <atomic>
++
++namespace partition_alloc::internal {
++
++class ManganesePagePool {
++ public:
++  void* Allocate(size_t size, size_t alignment) {
++    const uint32_t count = (size + kUnit - 1) / kUnit;
++    const uint32_t step = alignment > kUnit ? alignment / kUnit : 1;
++    Lock lock(busy_);
++    uint32_t start = Find(count, step);
++    if (!start) {
++      if (!Grow(count, step)) {
++        return nullptr;
++      }
++      start = Find(count, step);
++      if (!start) {
++        return nullptr;
++      }
++    }
++    for (uint32_t i = start; i < start + count; ++i) {
++      if (state_[i] == kUsedBefore) {
++        memset(reinterpret_cast<void*>(i * kUnit), 0, kUnit);
++      }
++      state_[i] = kTaken;
++    }
++    length_[start] = count;
++    taken_ += count;
++    return reinterpret_cast<void*>(start * kUnit);
++  }
++
++  // All of it, whatever size the caller has in mind.
++  void Free(void* address) {
++    const uint32_t start = reinterpret_cast<uintptr_t>(address) / kUnit;
++    Lock lock(busy_);
++    const uint32_t count = length_[start];
++    memset(&state_[start], kUsedBefore, count);
++    length_[start] = 0;
++    taken_ -= count;
++    if (start < lowest_) {
++      lowest_ = start;
++    }
++  }
++
++  size_t Taken() const { return size_t{taken_} * kUnit; }
++  size_t Held() const { return size_t{held_} * kUnit; }
++
++ private:
++  static constexpr uint32_t kUnit = 64 * 1024;
++  static constexpr uint32_t kUnits = 32768;  // 2 GB.
++  // So that the C heap's blocks are not between ours too often. What is not used
++  // of it costs nothing.
++  static constexpr uint32_t kGrowth = 128;
++
++  enum State : uint8_t { kElsewhere, kFresh, kUsedBefore, kTaken };
++
++  class Lock {
++   public:
++    // Held for a moment only.
++    explicit Lock(std::atomic<bool>& busy) : busy_(busy) {
++      while (busy_.exchange(true, std::memory_order_acquire)) {
++      }
++    }
++    ~Lock() { busy_.store(false, std::memory_order_release); }
++
++   private:
++    std::atomic<bool>& busy_;
++  };
++
++  bool IsFree(uint32_t i) const {
++    return state_[i] == kFresh || state_[i] == kUsedBefore;
++  }
++
++  uint32_t Find(uint32_t count, uint32_t step) {
++    while (lowest_ < end_ && !IsFree(lowest_)) {
++      ++lowest_;
++    }
++    for (uint32_t start = (lowest_ + step - 1) / step * step;
++         start + count <= end_;) {
++      uint32_t i = start + count;
++      while (i > start && IsFree(i - 1)) {
++        --i;
++      }
++      if (i == start) {
++        return start;
++      }
++      start = (i + step - 1) / step * step;
++    }
++    return 0;
++  }
++
++  bool Grow(uint32_t count, uint32_t step) {
++    // What is free at the end counts if nobody else has taken memory since.
++    const uintptr_t now = reinterpret_cast<uintptr_t>(sbrk(0));
++    uint32_t first = (now + kUnit - 1) / kUnit;
++    uint32_t start = first;
++    if (now == size_t{end_} * kUnit) {
++      while (start && IsFree(start - 1)) {
++        --start;
++      }
++    }
++    const uint32_t needed = (start + step - 1) / step * step + count;
++    // In whole steps of growth if there is that much, or else what is needed.
++    for (uint32_t end : {(needed + kGrowth - 1) / kGrowth * kGrowth, needed}) {
++      // Another thread's allocation may come between the two calls.
++      const uintptr_t from = reinterpret_cast<uintptr_t>(
++          sbrk((end - first) * size_t{kUnit} + (first * size_t{kUnit} - now)));
++      if (from == static_cast<uintptr_t>(-1)) {
++        continue;
++      }
++      const uint32_t got = (from + kUnit - 1) / kUnit;
++      const uint32_t until =
++          (from + (end - first) * size_t{kUnit} +
++           (first * size_t{kUnit} - now)) / kUnit;
++      memset(&state_[got], kFresh, until - got);
++      held_ += until - got;
++      end_ = until;
++      if (from == now) {
++        return true;
++      }
++      return Grow(count, step);
++    }
++    return false;
++  }
++
++  std::atomic<bool> busy_ = false;
++  uint32_t lowest_ = 1;  // None before it is free.
++  uint32_t end_ = 1;     // Nor any from here on.
++  uint32_t taken_ = 0;
++  uint32_t held_ = 0;
++  uint8_t state_[kUnits] = {};
++  uint16_t length_[kUnits] = {};
++};
++
++inline constinit ManganesePagePool g_manganese_page_pool;
++
++}  // namespace partition_alloc::internal
++
++#endif  // PARTITION_ALLOC_MANGANESE_PAGE_POOL_H_
 diff --git a/base/allocator/partition_allocator/src/partition_alloc/page_allocator.cc b/base/allocator/partition_allocator/src/partition_alloc/page_allocator.cc
-index e7ab4f9..347acd0 100644
+index e7ab4f9..88084a8 100644
 --- a/base/allocator/partition_allocator/src/partition_alloc/page_allocator.cc
 +++ b/base/allocator/partition_allocator/src/partition_alloc/page_allocator.cc
 @@ -7,6 +7,8 @@
@@ -99,22 +265,21 @@ index e7ab4f9..347acd0 100644
  #include <utility>
  
  #include "partition_alloc/address_space_randomization.h"
-@@ -206,6 +208,22 @@ uintptr_t AllocPagesWithAlignOffset(
+@@ -206,6 +208,21 @@ uintptr_t AllocPagesWithAlignOffset(
    uintptr_t align_base_mask = ~align_offset_mask;
    PA_DCHECK(!address || (address & align_offset_mask) == align_offset);
  
 +#if PA_BUILDFLAG(IS_ASMJS)
 +  // Linear memory cannot be mapped at a chosen address, and a block of it
 +  // cannot be trimmed down to an alignment afterwards, which is how the code
-+  // below gets one. Take the block from the C heap at the alignment asked for
-+  // instead. No 32-bit configuration asks for an offset.
++  // below gets one. Take it from a pool instead. It reads as zero, as a fresh
++  // mapping does. No 32-bit configuration asks for an offset.
 +  PA_CHECK(!align_offset);
-+  void* block = nullptr;
-+  if (posix_memalign(&block, align, length) != 0) {
++  void* const block =
++      internal::g_manganese_page_pool.Allocate(length, align);
++  if (!block) {
 +    return 0;
 +  }
-+  // A fresh mapping reads as zero, and the allocator relies on it.
-+  memset(block, 0, length);
 +  g_total_mapped_address_space.fetch_add(length, std::memory_order_relaxed);
 +  return reinterpret_cast<uintptr_t>(block);
 +#endif
@@ -138,7 +303,7 @@ index 0711808..95ed1f0 100644
  #else
    return true;
 diff --git a/base/allocator/partition_allocator/src/partition_alloc/page_allocator_internals_posix.h b/base/allocator/partition_allocator/src/partition_alloc/page_allocator_internals_posix.h
-index 2c35ada..72aca08 100644
+index 2c35ada..295f91e 100644
 --- a/base/allocator/partition_allocator/src/partition_alloc/page_allocator_internals_posix.h
 +++ b/base/allocator/partition_allocator/src/partition_alloc/page_allocator_internals_posix.h
 @@ -12,6 +12,7 @@
@@ -149,7 +314,18 @@ index 2c35ada..72aca08 100644
  #include <cstring>
  
  #include "partition_alloc/build_config.h"
-@@ -114,6 +115,10 @@ bool TrySetSystemPagesAccessInternal(
+@@ -24,6 +25,10 @@
+ #include "partition_alloc/partition_alloc_check.h"
+ #include "partition_alloc/thread_isolation/thread_isolation.h"
+ 
++#if PA_BUILDFLAG(IS_ASMJS)
++#include "partition_alloc/manganese_page_pool.h"
++#endif
++
+ #if PA_BUILDFLAG(IS_ANDROID) || PA_BUILDFLAG(IS_LINUX)
+ #include <sys/prctl.h>
+ #endif
+@@ -114,6 +119,10 @@ bool TrySetSystemPagesAccessInternal(
      uintptr_t address,
      size_t length,
      PageAccessibilityConfiguration accessibility) {
@@ -160,7 +336,7 @@ index 2c35ada..72aca08 100644
  #if PA_BUILDFLAG(ENABLE_THREAD_ISOLATION)
    if (accessibility.thread_isolation.enabled) {
      return 0 == MprotectWithThreadIsolation(reinterpret_cast<void*>(address),
-@@ -130,6 +135,9 @@ void SetSystemPagesAccessInternal(
+@@ -130,6 +139,9 @@ void SetSystemPagesAccessInternal(
      uintptr_t address,
      size_t length,
      PageAccessibilityConfiguration accessibility) {
@@ -170,20 +346,20 @@ index 2c35ada..72aca08 100644
    int access_flags = GetAccessFlags(accessibility);
    int ret;
  #if PA_BUILDFLAG(ENABLE_THREAD_ISOLATION)
-@@ -173,7 +181,12 @@ void SetSystemPagesAccessInternal(
+@@ -173,7 +185,12 @@ void SetSystemPagesAccessInternal(
  }
  
  void FreePagesInternal(uintptr_t address, size_t length) {
 +#if PA_BUILDFLAG(IS_ASMJS)
-+  // The block AllocPagesWithAlignOffset() took from the C heap.
-+  free(reinterpret_cast<void*>(address));
++  // The block that AllocPagesWithAlignOffset() took from it.
++  g_manganese_page_pool.Free(reinterpret_cast<void*>(address));
 +#else
    PA_PCHECK(0 == munmap(reinterpret_cast<void*>(address), length));
 +#endif
  }
  
  uintptr_t TrimMappingInternal(uintptr_t base_address,
-@@ -242,6 +255,11 @@ void DecommitSystemPagesInternal(
+@@ -242,6 +259,11 @@ void DecommitSystemPagesInternal(
  bool DecommitAndZeroSystemPagesInternal(uintptr_t address,
                                          size_t length,
                                          PageTag page_tag) {
@@ -195,7 +371,7 @@ index 2c35ada..72aca08 100644
    int fd = -1;
  #if PA_BUILDFLAG(IS_APPLE)
    fd = VM_MAKE_TAG(static_cast<int>(page_tag));
-@@ -317,6 +335,10 @@ bool TryRecommitSystemPagesInternal(
+@@ -317,6 +339,10 @@ bool TryRecommitSystemPagesInternal(
  }
  
  void DiscardSystemPagesInternal(uintptr_t address, size_t length) {
@@ -6367,6 +6543,22 @@ index 5ec59dd..b33867d 100644
  };
  
  }  // namespace blink
+diff --git a/third_party/blink/renderer/modules/cache_storage/cache.cc b/third_party/blink/renderer/modules/cache_storage/cache.cc
+index c298279..b853cfd 100644
+--- a/third_party/blink/renderer/modules/cache_storage/cache.cc
++++ b/third_party/blink/renderer/modules/cache_storage/cache.cc
+@@ -136,6 +136,11 @@ CodeCachePolicy GetCodeCachePolicy(ExecutionContext* context,
+ bool ShouldGenerateV8CodeCache(ScriptState* script_state,
+                                const Request* request,
+                                const Response* response) {
++#if defined(__EMSCRIPTEN__)
++  // Nothing reads what this would keep, and it is made by compiling every function
++  // of a script: 160 MB for one of YouTube's.
++  return false;
++#endif
+   ExecutionContext* context = ExecutionContext::From(script_state);
+   auto* global_scope = DynamicTo<ServiceWorkerGlobalScope>(context);
+   if (!global_scope)
 diff --git a/third_party/blink/renderer/modules/cache_storage/cache_storage.cc b/third_party/blink/renderer/modules/cache_storage/cache_storage.cc
 index 4551d54..1d19a3d 100644
 --- a/third_party/blink/renderer/modules/cache_storage/cache_storage.cc

@@ -99,8 +99,10 @@ if (!ENVIRONMENT_IS_PTHREAD) {
   growMemory = (size) => {
     const before = wasmMemory.buffer.byteLength;
     const grown = grow(size);
+    // In a piece (pieces.js) they have names, by their number before it was split.
     const functions = [...new Error().stack.matchAll(
-        /wasm-function\[(\d+)\]/g)].map((match) => match[1]);
+        /\b(f\d+)\b.*|wasm-function\[(\d+)\]/g)].map(
+        (match) => match[1] ?? match[2]);
     const all = functions.filter((one, i) => one !== functions[i - 1]);
     err(`Memory grew from ${before >> 20} to ${
         wasmMemory.buffer.byteLength >> 20} MB: ${all.slice(0, 24).join(' ')}`);

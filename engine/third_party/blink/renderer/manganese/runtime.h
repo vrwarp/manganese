@@ -24,6 +24,9 @@ void SetTimeZone(std::string_view name);
 // header.
 void SetUserAgent(std::string_view user_agent);
 
+// More flags for V8. Only before the engine starts.
+void SetScriptFlags(const char* flags);
+
 }  // namespace manganese
 
 #endif  // THIRD_PARTY_BLINK_RENDERER_MANGANESE_RUNTIME_H_

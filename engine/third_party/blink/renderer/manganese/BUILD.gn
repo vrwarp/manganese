@@ -150,6 +150,7 @@ executable("engine") {
     "sent_video.h",
     "video_layer.cc",
     "video_layer.h",
+    "pieces.cc",
     "runtime.cc",
     "runtime.h",
     "shared_workers.cc",
@@ -227,7 +228,10 @@ executable("engine") {
     "//v8",
   ]
 
-  inputs = [ "threads.js" ]
+  inputs = [
+    "pieces.js",
+    "threads.js",
+  ]
 
   ldflags = [
     "--no-entry",
@@ -257,6 +261,8 @@ executable("engine") {
     "-sMODULARIZE",
     "--post-js",
     rebase_path("threads.js", root_build_dir),
+    "--post-js",
+    rebase_path("pieces.js", root_build_dir),
     "-sEXPORT_ES6",
     "-sFILESYSTEM=1",
     "-O1",

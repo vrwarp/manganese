@@ -296,7 +296,16 @@ class EnginePlatform final : public blink::Platform {
   EngineCrypto crypto_;
 };
 
+std::string& ScriptFlags() {
+  static base::NoDestructor<std::string> flags;
+  return *flags;
+}
+
 }  // namespace
+
+void SetScriptFlags(const char* flags) {
+  ScriptFlags() = flags;
+}
 
 void SetTimeZone(std::string_view name) {
   std::unique_ptr<icu::TimeZone> zone(
@@ -353,6 +362,9 @@ blink::scheduler::WebThreadScheduler* InitializeRuntime() {
   v8::V8::SetFlagsFromString(
       "--single-threaded --no-incremental-marking --no-idle-gc-on-context-"
       "disposal --no-memory-reducer --stack-size=900");
+  if (!ScriptFlags().empty()) {
+    v8::V8::SetFlagsFromString(ScriptFlags().c_str());
+  }
 
   blink::Platform::InitializeBlink();
   static base::NoDestructor<

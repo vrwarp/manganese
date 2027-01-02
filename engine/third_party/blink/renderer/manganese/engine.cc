@@ -22,6 +22,7 @@
 #include "cc/trees/layer_tree_host.h"
 #include "cc/paint/paint_recorder.h"
 #include "cc/paint/skia_paint_canvas.h"
+#include "partition_alloc/manganese_page_pool.h"
 #include "third_party/blink/public/common/input/web_coalesced_input_event.h"
 #include "third_party/blink/public/common/input/web_keyboard_event.h"
 #include "third_party/blink/public/common/input/web_mouse_event.h"
@@ -665,6 +666,11 @@ using manganese::Engine;
 extern "C" {
 
 // Before manganese_start(): whether V8's built-in functions run as WebAssembly.
+// For trying them out, after our own and before the engine starts.
+EMSCRIPTEN_KEEPALIVE void manganese_set_script_flags(const char* flags) {
+  manganese::SetScriptFlags(flags);
+}
+
 EMSCRIPTEN_KEEPALIVE void manganese_set_translated(int on) {
   manganese::translated::Enable(on);
 }
@@ -767,7 +773,9 @@ EMSCRIPTEN_KEEPALIVE const char* manganese_memory() {
   static base::NoDestructor<std::string> json;
   v8::HeapStatistics script;
   v8::Isolate::GetCurrent()->GetHeapStatistics(&script);
+  // Which does not know of the pages of the heaps.
   const struct mallinfo all = mallinfo();
+  const auto& pages = partition_alloc::internal::g_manganese_page_pool;
   const blink::MemoryCache::Statistics files =
       blink::MemoryCache::Get()->GetStatistics();
   const manganese::GpuMemory& graphics = manganese::GetGpuMemory();
@@ -781,8 +789,8 @@ EMSCRIPTEN_KEEPALIVE const char* manganese_memory() {
       script.external_memory(), blink::ProcessHeap::TotalAllocatedObjectSize(),
       blink::ProcessHeap::TotalAllocatedSpace(),
       blink::Partitions::TotalSizeOfCommittedPages(),
-      static_cast<size_t>(static_cast<uint32_t>(all.uordblks)),
-      static_cast<size_t>(static_cast<uint32_t>(all.arena)),
+      static_cast<size_t>(static_cast<uint32_t>(all.uordblks)) + pages.Taken(),
+      static_cast<size_t>(static_cast<uint32_t>(all.arena)) + pages.Held(),
       script.number_of_native_contexts(), script.number_of_detached_contexts(),
       manganese::CollectionsOfDroppedFrames(),
       base::DiscardableMemoryAllocator::GetInstance()->GetBytesAllocated(),
