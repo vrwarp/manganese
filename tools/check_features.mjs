@@ -696,6 +696,60 @@ const checks = {
     return app;
   },
 
+  // While two fingers zoom, tiles are stretched and not drawn anew for each step,
+  // for which there is no time: a page would have holes.
+  async pinch(name) {
+    const app = await App.open(name, {
+      '/': `<body style="background:black"><div style="position:fixed;inset:-50px;
+          background:white;overflow:hidden;will-change:transform">${
+          Array.from({ length: 900 }, (_, i) => ` word ${i} `).join('')}
+          </div><script>onkeydown = () => console.log('T zoom ' +
+              visualViewport.scale.toFixed(1));</script>${READY}`,
+    }, { hash: '&compositor=1&gpu=page',
+         context: { hasTouch: true, deviceScaleFactor: 2 } });
+    const { page } = app;
+    const box = await page.locator('#page').boundingBox();
+    const client = await page.context().newCDPSession(page);
+    const touch = (type, apart) => client.send('Input.dispatchTouchEvent', {
+      type, touchPoints: type === 'touchEnd' ? [] : [
+        { x: box.x + 400 - apart, y: box.y + 300, id: 0 },
+        { x: box.x + 400 + apart, y: box.y + 300, id: 1 }] });
+    await app.rest(1000);
+    await page.evaluate(() => {
+      window.tiles = 0;
+      const sizes = new WeakMap();
+      const { createView } = GPUTexture.prototype;
+      GPUTexture.prototype.createView = function(...args) {
+        const view = createView.apply(this, args);
+        sizes.set(view, this.width * this.height);
+        return view;
+      };
+      const { beginRenderPass } = GPUCommandEncoder.prototype;
+      GPUCommandEncoder.prototype.beginRenderPass = function(descriptor) {
+        const size = sizes.get(descriptor.colorAttachments[0].view);
+        if (size > 200000 && size < 1100000) ++tiles;
+        return beginRenderPass.call(this, descriptor);
+      };
+    });
+    await touch('touchStart', 60);
+    for (let apart = 70; apart <= 210; apart += 5) {
+      await touch('touchMove', apart);
+      await app.rest(20);
+    }
+    const drawn = await page.evaluate(() => tiles);
+    await touch('touchEnd');
+    await app.rest(900);
+    await app.click(400, 300);
+    await page.keyboard.press('a');
+    const zoom = Number((await app.hears('zoom')).slice(5));
+    if (!(zoom > 2)) throw new Error(`zoomed to ${zoom}`);
+    // Two sets, for twice and four times as large. For each step, it was 258.
+    if (drawn > 90) throw new Error(`${drawn} tiles drawn while zooming`);
+    const sharp = await page.evaluate(() => tiles) - drawn;
+    if (sharp < 2) throw new Error('not drawn again once the fingers left');
+    return app;
+  },
+
   // A tab behind another neither draws over it nor makes the GPU work.
   async behind(name) {
     const app = await App.open(name, {

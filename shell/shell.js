@@ -561,6 +561,7 @@ const handlers = {
   },
   fullscreen({ on }) { fullscreen.set(on); },
   console({ level, text }) {
+    if (text.startsWith('Memory grew')) memory.grew(text);
     crashReport.note(level, text);
     (level >= 3 ? console.error : level === 2 ? console.warn : console.log)(text);
   },

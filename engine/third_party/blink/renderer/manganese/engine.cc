@@ -14,10 +14,12 @@
 #include <stdint.h>
 
 #include "manganese/translator/translated-code.h"
+#include "base/timer/timer.h"
 #include "base/memory/discardable_memory_allocator.h"
 #include "base/containers/span.h"
 #include "base/no_destructor.h"
 #include "base/run_loop.h"
+#include "cc/trees/layer_tree_host.h"
 #include "cc/paint/paint_recorder.h"
 #include "cc/paint/skia_paint_canvas.h"
 #include "third_party/blink/public/common/input/web_coalesced_input_event.h"
@@ -365,10 +367,33 @@ class Engine final {
         viewport.GetScrollOffset());
     location += gfx::ScaleVector2d(gfx::Vector2dF(x - dx, y - dy),
                                    1 / before - 1 / after);
-    viewport.SetScaleAndLocation(after, /*is_pinch_gesture_active=*/false,
+    SetPinching(true);
+    viewport.SetScaleAndLocation(after, /*is_pinch_gesture_active=*/true,
                                  location);
+    // Nobody says when a touchpad's ends. Of fingers, touch_input.cc does.
+    pinch_end_.Start(FROM_HERE, fingers_pinch_ ? base::Seconds(20) : base::Milliseconds(300),
+                     base::BindOnce(&Engine::SetPinching,
+                                    base::Unretained(this), false));
     Scroll(frame->View()->GetScrollableArea(),
            gfx::ScaleVector2d(gfx::Vector2dF(-dx, -dy), 1 / after));
+  }
+
+  void SetFingersPinch(bool on) {
+    fingers_pinch_ = on;
+    if (!on) {
+      pinch_end_.Stop();
+      SetPinching(false);
+    }
+  }
+
+  // While two fingers zoom, the compositor is to stretch the tiles it has. If it
+  // drew new ones for each step it would never be done, and leave holes.
+  void SetPinching(bool on) {
+    Tab* tab = Active();
+    if (composited_ && tab && tab->MainFrame()) {
+      tab->Widget()->LayerTreeHostForTesting()->SetExternalPageScaleFactor(
+          1, /*is_external_pinch_gesture_active=*/on);
+    }
   }
 
   void Key(blink::WebInputEvent::Type type,
@@ -620,6 +645,8 @@ class Engine final {
   int active_ = 0;  // The id of the tab in front.
   int beside_ = 0;  // Seen next to it: a pop-up, or the page below one.
   bool has_gpu_ = false;
+  base::OneShotTimer pinch_end_;
+  bool fingers_pinch_ = false;
   bool on_own_thread_ = false;  // The compositor is, and the GPU is its.
   bool composited_ = false;  // Draws through Chromium's compositor.
   SkBitmap bitmap_;
@@ -814,6 +841,10 @@ EMSCRIPTEN_KEEPALIVE void manganese_wheel(float x,
                                           int modifiers,
                                           int scrolled) {
   Engine::Get().Wheel(x, y, dx, dy, modifiers, scrolled);
+}
+
+void manganese_fingers_pinch(bool on) {
+  Engine::Get().SetFingersPinch(on);
 }
 
 EMSCRIPTEN_KEEPALIVE void manganese_pinch(float x,

@@ -89,3 +89,23 @@ if (!ENVIRONMENT_IS_PTHREAD) {
     }
   };
 }
+
+// The engine's memory never shrinks, so what made it grow is worth knowing. Says
+// how far and for what, by the numbers of the functions: a build of the same
+// version has their names. Any thread may be the one. For the memory report.
+{
+  const grow = _emscripten_resize_heap;
+  _emscripten_resize_heap = (wanted) => {
+    const before = wasmMemory.buffer.byteLength;
+    const grown = grow(wanted);
+    const after = wasmMemory.buffer.byteLength;
+    if (after - before >= 8 << 20 || !grown) {
+      const functions = [...new Error().stack.matchAll(
+          /wasm-function\[(\d+)\]/g)].map((match) => match[1]);
+      const all = functions.filter((one, i) => one !== functions[i - 1]);
+      err(`Memory grew from ${before >> 20} to ${after >> 20} MB, ${
+          (wanted >>> 0) >> 20} wanted: ${all.slice(0, 24).join(' ')}`);
+    }
+    return grown;
+  };
+}

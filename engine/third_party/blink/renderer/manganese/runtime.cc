@@ -88,7 +88,8 @@ class HeapDiscardableMemoryAllocator final
 
  private:
   friend class HeapDiscardableMemory;
-  static constexpr size_t kUnusedLimit = 64 * 1024 * 1024;
+  // Another thread decodes them again if need be.
+  static constexpr size_t kUnusedLimit = 24 * 1024 * 1024;
 
   void DiscardDownTo(size_t limit) EXCLUSIVE_LOCKS_REQUIRED(lock_);
 
