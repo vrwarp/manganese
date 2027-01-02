@@ -87,6 +87,7 @@ struct PendingFetch {
   // Instead of `stream`, for one who wants the whole answer.
   HostFetchCallback whole;
   HostResponse response;
+  std::vector<uint8_t> code;
   RequestContext context;
 };
 
@@ -697,7 +698,17 @@ void FetchLoader::OnEnd(bool ok) {
     blink::SegmentedBuffer body;
     body.Append(base::span(whole_->body));
     base::WeakPtr<FetchLoader> self = weak_factory_.GetWeakPtr();
-    client_->DidReceiveResponse(response, std::move(body), std::nullopt);
+    std::optional<mojo_base::BigBuffer> code;
+    if (whole_->kept) {
+      const base::Time kept =
+          base::Time::FromMillisecondsSinceUnixEpoch(whole_->kept);
+      response.SetResponseTime(kept);
+      response.SetOriginalResponseTime(kept);
+      if (!whole_->code.empty()) {
+        code.emplace(base::span(whole_->code));
+      }
+    }
+    client_->DidReceiveResponse(response, std::move(body), std::move(code));
     if (!self) {
       return;
     }
@@ -756,6 +767,17 @@ EMSCRIPTEN_KEEPALIVE void manganese_hop_response(int id,
   }
 }
 
+// Before the answer: what V8 made of this script, as keepCode() of the host got it.
+EMSCRIPTEN_KEEPALIVE void manganese_response_code(int id,
+                                                  const uint8_t* data,
+                                                  int length) {
+  auto it = manganese::Pending().find(id);
+  if (it != manganese::Pending().end()) {
+    // SAFETY: the host passes a buffer it allocated with this length.
+    it->second.code.assign(data, UNSAFE_BUFFERS(data + length));
+  }
+}
+
 // The host's answer, in three parts. `headers` is "Name: value" lines; a zero
 // status is a failure to get one, and then nothing follows. `length` is that of
 // the body to come, or -1 if not known.
@@ -777,6 +799,11 @@ EMSCRIPTEN_KEEPALIVE void manganese_response(int id,
   response.method = pending.context.method;
   response.referrer = pending.context.referrer;
   response.headers = manganese::ParseHeaderLines(headers);
+  response.code = std::move(pending.code);
+  std::erase_if(response.headers, [&](const auto& header) {
+    return header.first == "x-manganese-kept" &&
+           base::StringToDouble(header.second, &response.kept);
+  });
   if (pending.whole) {
     pending.response = std::move(response);
     if (status) {

@@ -92,7 +92,9 @@ const toPairs = (lines) => lines.split('\n').filter(Boolean).map((line) => {
   const colon = line.indexOf(':');
   return [line.slice(0, colon), line.slice(colon + 1).trim()];
 });
-const toLines = (pairs) => pairs.map(([n, v]) => `${n}: ${v}`).join('\n');
+// Without those that only this file may say: see `kept`, below.
+const toLines = (pairs) => pairs.filter(([n]) => !/^x-manganese-/i.test(n))
+    .map(([n, v]) => `${n}: ${v}`).join('\n');
 
 // A header value is bytes, one to a character here; a cookie's may be UTF-8.
 const fromBytes = (value) =>
@@ -174,8 +176,14 @@ const host = {
         head(reply) {
           signal.throwIfAborted();
           headed = true;
+          if (reply.code) {
+            withBytes(reply.code, (p) =>
+                engine._manganese_response_code(id, p, reply.code.length));
+          }
+          const lines = toLines(reply.headers);
           respond(id, reply.status, reply.url,
-                  toLines(reply.headers), reply.length);
+                  reply.kept ? `${lines}\nx-manganese-kept: ${reply.kept}` : lines,
+                  reply.length);
         },
         async data(bytes) {
           signal.throwIfAborted();
@@ -203,6 +211,7 @@ const host = {
     }
     schedule(0);
   },
+  keepCode: (number, code) => files.keepCode(number, code),
   fetchConsumed(id, bytes) {
     const request = inFlight.get(id);
     if (!request) return;

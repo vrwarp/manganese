@@ -172,8 +172,12 @@ class Broker final : public blink::mojom::BrowserInterfaceBroker {
 class MainMessagePump final : public base::MessagePumpDefault {
  public:
   void ScheduleWork() override {
+    // The main thread never waits for itself: it looks again before it does.
+    if (emscripten_is_main_runtime_thread()) {
+      return;
+    }
     base::MessagePumpDefault::ScheduleWork();
-    if (emscripten_is_main_runtime_thread() || g_wake_sent.exchange(true)) {
+    if (g_wake_sent.exchange(true)) {
       return;
     }
     emscripten_proxy_async(
@@ -690,8 +694,9 @@ class ThreadPreparation {
   }
 
  private:
-  // Each takes some 16 MB. Workers beyond these start once others have ended.
-  static constexpr int kMostThreads = 32;
+  // Each takes 5.4 MB of the 2 GB there are, most of it stack, and some of the
+  // browser. Workers beyond these start once others have ended.
+  static constexpr int kMostThreads = 100;
 
   void Continue() {
     while (!held_.empty()) {
