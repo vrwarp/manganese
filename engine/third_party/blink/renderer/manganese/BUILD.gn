@@ -125,6 +125,7 @@ executable("engine") {
     "location.h",
     "notifications.cc",
     "notifications.h",
+    "heap_profile.cc",
     "frame_policy.cc",
     "frame_policy.h",
     "host_fonts.cc",
@@ -250,6 +251,8 @@ executable("engine") {
     # from the link become imports that report their name if called; data, null.
     "-sERROR_ON_UNDEFINED_SYMBOLS=0",
     "-Wl,--unresolved-symbols=ignore-all",
+    # See heap_profile.cc.
+    "-Wl,--wrap=malloc,--wrap=calloc,--wrap=realloc,--wrap=posix_memalign,--wrap=free",
     "-sMODULARIZE",
     "--post-js",
     rebase_path("threads.js", root_build_dir),

@@ -70,3 +70,16 @@ GPU: they compare builds, and say little about an iPad.
 - 10:48 HTTP/2 with real sites: Wikipedia, the New York Times, Cloudflare and the BBC
   load without an error.
 - 10:50 First report.
+- 10:58 **Blobs are given back: holds, and it is the largest gain so far.** A page that
+  makes and throws away 1,200 MB of them stays at 256 MB, where it took all 2,048 MB
+  before; so does a worker. The user's booth page: 1,212 MB at its highest and 604 MB
+  in use once settled, before 1,904 MB (1,339 in use) and growing. There is a check
+  for it (`letgo`).
+- 10:59 Checks of a release with HTTP/2 and this begin.
+- **Round 2, ideas.** (6) WebGL by way of the host's: Chromium's own WebGL code is
+  compiled in already and lacks only what talks to a GPU process. Hypothesis: a
+  class that hands each of its 333 calls to Emscripten's GL is enough for real 3D
+  pages, with the picture read back. (7) Packed answers by Brotli, which most sites
+  send 15 to 20 % smaller than gzip: can the browsers' DecompressionStream do it?
+  (8) Wild: a tab that has not been used for long is put away (its page's memory
+  given back) and comes back as it was from what HTTP keeps.
