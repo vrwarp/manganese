@@ -56,7 +56,9 @@
 #include "third_party/blink/renderer/manganese/session_history.h"
 #include "third_party/blink/renderer/manganese/tab.h"
 #include "third_party/blink/renderer/manganese/missing.h"
+#include "third_party/blink/renderer/manganese/service_workers.h"
 #include "third_party/blink/renderer/manganese/workers.h"
+#include "third_party/blink/public/platform/modules/service_worker/web_service_worker_provider.h"
 #include "media/base/output_device_info.h"
 #include "third_party/blink/public/platform/web_worker_fetch_context.h"
 #include "v8/include/v8-context.h"
@@ -339,6 +341,12 @@ class FrameClientImpl final : public FrameClient {
   scoped_refptr<blink::WebWorkerFetchContext> CreateWorkerFetchContext(
       blink::WebDedicatedWorkerHostFactoryClient*) override {
     return manganese::CreateWorkerFetchContext(frame_);
+  }
+  std::unique_ptr<blink::WebServiceWorkerProvider> CreateServiceWorkerProvider()
+      override {
+    return ManganeseHasThreads()
+               ? manganese::CreateServiceWorkerProvider(frame_)
+               : nullptr;
   }
   std::unique_ptr<blink::URLLoader> CreateURLLoaderForTesting() override {
     return std::make_unique<FetchLoader>();

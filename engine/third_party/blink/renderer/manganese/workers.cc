@@ -47,6 +47,7 @@
 #include "third_party/blink/public/platform/web_url_error.h"
 #include "third_party/blink/public/platform/web_url_request.h"
 #include "third_party/blink/public/platform/web_url_response.h"
+#include "third_party/blink/public/platform/modules/service_worker/web_service_worker_fetch_context.h"
 #include "third_party/blink/public/platform/web_worker_fetch_context.h"
 #include "third_party/blink/renderer/core/dom/document.h"
 #include "third_party/blink/renderer/core/frame/local_dom_window.h"
@@ -523,18 +524,20 @@ class WorkerLoaderFactory final : public blink::URLLoaderFactory {
   const raw_ptr<base::WaitableEvent> terminated_;
 };
 
-class WorkerFetchContext final : public blink::WebWorkerFetchContext {
+// For web workers, and for service workers, which Blink gives a type of its own.
+template <typename Base>
+class FetchContextOf final : public Base {
  public:
-  WorkerFetchContext(net::SiteForCookies site_for_cookies,
+  FetchContextOf(net::SiteForCookies site_for_cookies,
                      std::optional<url::Origin> top_frame_origin,
                      scoped_refptr<Access> access)
-      : WebWorkerFetchContext(blink::RendererPreferences()),
+      : Base(blink::RendererPreferences()),
         access_(std::move(access)),
         site_for_cookies_(std::move(site_for_cookies)),
         top_frame_origin_(std::move(top_frame_origin)) {}
 
-  scoped_refptr<WorkerFetchContext> Clone() const {
-    auto clone = base::MakeRefCounted<WorkerFetchContext>(
+  scoped_refptr<FetchContextOf> Clone() const {
+    auto clone = base::MakeRefCounted<FetchContextOf>(
         site_for_cookies_, top_frame_origin_, access_);
     clone->on_subframe_ = on_subframe_;
     return clone;
@@ -587,7 +590,7 @@ class WorkerFetchContext final : public blink::WebWorkerFetchContext {
   }
 
  private:
-  ~WorkerFetchContext() override = default;
+  ~FetchContextOf() override = default;
 
   const scoped_refptr<Access> access_;
   const net::SiteForCookies site_for_cookies_;
@@ -596,6 +599,7 @@ class WorkerFetchContext final : public blink::WebWorkerFetchContext {
   raw_ptr<base::WaitableEvent> terminated_ = nullptr;
   std::unique_ptr<WorkerLoaderFactory> factory_;
 };
+using WorkerFetchContext = FetchContextOf<blink::WebWorkerFetchContext>;
 
 // Blink makes a thread and waits for it, but a browser starts a Worker only when
 // the one that asked has returned to its event loop. So a thread is got ready
@@ -665,6 +669,23 @@ class ThreadPreparation {
   int promised_ = 0;  // Of the idle threads.
 };
 
+mojo::PendingRemote<blink::mojom::BrowserInterfaceBroker> BrokerFor(
+    scoped_refptr<Access> access) {
+  mojo::PendingRemote<blink::mojom::BrowserInterfaceBroker> broker;
+  MainRunner()->PostTask(
+      FROM_HERE,
+      base::BindOnce(
+          [](scoped_refptr<Access> access,
+             mojo::PendingReceiver<blink::mojom::BrowserInterfaceBroker>
+                 receiver) {
+            mojo::MakeSelfOwnedReceiver(
+                std::make_unique<Broker>(std::move(access)),
+                std::move(receiver), MainRunner());
+          },
+          std::move(access), broker.InitWithNewPipeAndPassReceiver()));
+  return broker;
+}
+
 class WorkerHostFactoryClient final
     : public blink::WebDedicatedWorkerHostFactoryClient {
  public:
@@ -698,18 +719,8 @@ class WorkerHostFactoryClient final
 
  private:
   void Answer(url::Origin origin) {
-    mojo::PendingRemote<blink::mojom::BrowserInterfaceBroker> broker;
-    MainRunner()->PostTask(
-        FROM_HERE,
-        base::BindOnce(
-            [](scoped_refptr<Access> access,
-               mojo::PendingReceiver<blink::mojom::BrowserInterfaceBroker>
-                   receiver) {
-              mojo::MakeSelfOwnedReceiver(
-                  std::make_unique<Broker>(std::move(access)),
-                  std::move(receiver), MainRunner());
-            },
-            access_, broker.InitWithNewPipeAndPassReceiver()));
+    mojo::PendingRemote<blink::mojom::BrowserInterfaceBroker> broker =
+        BrokerFor(access_);
     // Nobody is at the other end of this.
     mojo::PendingRemote<blink::mojom::DedicatedWorkerHost> host;
     std::ignore = host.InitWithNewPipeAndPassReceiver();
@@ -763,6 +774,29 @@ CreateWorkerHostFactoryClient(blink::WebDedicatedWorker* worker) {
   return std::make_unique<WorkerHostFactoryClient>(
       worker, emscripten_is_main_runtime_thread() ? AccessFor(context)
                                                   : AccessOfThread());
+}
+
+scoped_refptr<blink::WebServiceWorkerFetchContext>
+CreateServiceWorkerFetchContext(const Site& site) {
+  const url::Origin origin = site.origin->ToUrlOrigin();
+  return base::MakeRefCounted<
+      FetchContextOf<blink::WebServiceWorkerFetchContext>>(
+      // Within another site's page it gets none of the cookies for its own.
+      site.partition.empty() ? net::SiteForCookies::FromOrigin(origin)
+                             : net::SiteForCookies(),
+      origin, AccessFor(site, WebSocketBinderFor(site)));
+}
+
+mojo::PendingRemote<blink::mojom::BrowserInterfaceBroker>
+CreateServiceWorkerBroker(const Site& site) {
+  return BrokerFor(AccessFor(site, WebSocketBinderFor(site)));
+}
+
+void WithThread(base::OnceClosure start) {
+  if (!MainRunner()) {
+    MainRunner() = base::SingleThreadTaskRunner::GetCurrentDefault();
+  }
+  ThreadPreparation::Get().Then(std::move(start));
 }
 
 scoped_refptr<blink::WebWorkerFetchContext> CreateWorkerFetchContext(

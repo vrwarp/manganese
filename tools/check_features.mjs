@@ -877,7 +877,7 @@ const checks = {
         // What only the main thread could do looks absent.
         all.push(await next(from(\`navigator.mediaCapabilities.decodingInfo({
             type: 'file', audio: { contentType: 'audio/mpeg' } }).then(() =>
-            postMessage(['MediaSource', 'RTCDataChannel', 'caches'].filter((one) => one in self)
+            postMessage(['MediaSource', 'RTCDataChannel'].filter((one) => one in self)
                 .concat('gpu' in navigator ? 'gpu' : []).join('+') || 'none'))\`)));
         // Direct access to a file, for one at a time; and frames, as a page has.
         all.push(await next(from(\`(async () => {
