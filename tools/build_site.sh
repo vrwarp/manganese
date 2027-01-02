@@ -21,7 +21,7 @@ touch "$OUT/.nojekyll"  # GitHub Pages: serve the files as they are.
 
 cp "$REPO"/shell/*.{js,css,svg,png,webmanifest} \
   "$REPO"/shell/{bench,compare,jit-bench}.html "$OUT/"
-cp -r "$REPO/shell/isolation" "$OUT/"
+cp -r "$REPO"/shell/{isolation,pwa-install} "$OUT/"
 sed 's/data-site="relay"/data-site="static"/' "$REPO/shell/index.html" \
   > "$OUT/index.html"
 grep -q 'data-site="static"' "$OUT/index.html"

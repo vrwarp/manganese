@@ -750,6 +750,67 @@ const checks = {
       site.close();
     }
   },
+  // Safari has no prompt of its own, so the steps are shown; Chromium's is used.
+  async install() {
+    const port = await freePort();
+    const relay = spawn('node', [path.join(ROOT, 'relay/relay.mjs')], {
+      env: { ...process.env, HOST: '127.0.0.1', PORT: String(port) }, stdio: 'ignore' });
+    await new Promise((resolve) => setTimeout(resolve, 700));
+    const browser = await chromium.launch();
+    const visit = async (context, init) => {
+      const page = await (await browser.newContext(context)).newPage();
+      await page.addInitScript(init);
+      await page.goto(`http://127.0.0.1:${port}/`);
+      return page;
+    };
+    const iPad = { hasTouch: true, viewport: { width: 1024, height: 768 },
+      userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 ' +
+          '(KHTML, like Gecko) Version/26.0 Safari/605.1.15' };
+    const touches = () => Object.defineProperty(navigator, 'maxTouchPoints', { value: 5 });
+    const settings = async (page) => {
+      await page.click('#settings-button');
+      await page.locator('#settings[open]').waitFor();
+    };
+    try {
+      let page = await visit(iPad, touches);
+      const dialog = page.locator('pwa-install .install-dialog.available.how-to');
+      for (let i = 0; i < 2; ++i) {
+        equal(await dialog.count(), 0, 'dialogs before they are asked for');
+        await settings(page);
+        await page.click('#install');
+        await dialog.getByText('Press "Add to Home Screen"').waitFor();
+        await page.waitForTimeout(700);
+        if (options.shots) {
+          mkdirSync(options.shots, { recursive: true });
+          await page.screenshot({ path: path.join(options.shots, 'install.png') });
+        }
+        await page.locator('pwa-install .close').click();
+        await page.waitForTimeout(700);
+      }
+      page = await visit(iPad, () => {
+        Object.defineProperty(navigator, 'maxTouchPoints', { value: 5 });
+        navigator.standalone = true;
+      });
+      await settings(page);
+      equal(await page.locator('#install').isVisible(), false, 'offered when installed');
+
+      page = await visit({}, () => {});
+      await settings(page);
+      equal(await page.locator('#install').isVisible(), false, 'offered without a prompt');
+      await page.evaluate(() => {
+        const event = new Event('beforeinstallprompt', { cancelable: true });
+        event.prompt = async () => { window.prompted = true; };
+        dispatchEvent(event);
+      });
+      await page.click('#install');
+      equal(await page.evaluate(() => [window.prompted, !!document.querySelector('pwa-install'),
+                                       document.getElementById('install-row').hidden]),
+            [true, false, true], 'prompt');
+    } finally {
+      await browser.close();
+      relay.kill();
+    }
+  },
   async decode(name) {
     const app = await App.open(name, { '/': `<canvas id=c></canvas>${READY}<script>
       addEventListener('load', async () => {
