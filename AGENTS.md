@@ -27,7 +27,10 @@ on one thread but for the pages' own workers. Where to look, in `third_party/bli
 `engine.cc` (what the page calls), `tab.cc` and `frame_client.cc` (views, frames,
 navigation), `browser_interfaces.cc` (what a browser process would answer),
 `fetch_loader.cc` (the network), `compositor.cc`, `workers.cc` (web workers,
-each on a thread of its own), `service_workers.cc`, `shared_workers.cc`. In `shell/`: `shell.js` (the
+each on a thread of its own), `service_workers.cc`, `shared_workers.cc`,
+`webgl.cc` (pages' WebGL, handed to the browser's; `webgl_calls.h` is made by
+`tools/webgl_calls.py`). The connection to sites is `shell/http.js`, `http2.js` and
+`tls/` (TLS, HTTP/2 and Brotli, built by `tools/build_tls.sh`). In `shell/`: `shell.js` (the
 page), `engine-worker.js` (the Worker), `calls.js` (how the Worker calls the
 engine, which every such call goes through).
 
@@ -148,6 +151,11 @@ difference over by hand.
 - Exports (`EMSCRIPTEN_KEEPALIVE`) return promises in the Worker, as the engine
   can be suspended in the middle: `await` them, and free what they were given with
   `after()` from `shell/calls.js`. `EM_JS` cannot parse function types.
+- Memory once taken from the browser is never returned, so what counts is the most
+  that is used at a time, and that what is free can be used by all. Texts and arrays
+  come from `malloc()`, not PartitionAlloc, which keeps its blocks for itself.
+  `memory_pressure.cc` tells Chromium's caches when memory is short, and when to put
+  tabs away (`Tab::PutOneAway()`).
 - A recursion over a page's tree needs `MANGANESE_STACK_LEVEL`
   (`v8/include/manganese-stack.h`): Safari gives a Worker very little stack.
 - Safari draws differently: there the page makes the engine's WebGPU calls
@@ -196,7 +204,8 @@ Settings → Developer → Timing report says what the engine spends its time on
 Speedometer how each suite divides. With the compositor on its own thread,
 that has a part of its own, which has the frames. The Memory report next to it says
 what holds memory, the GPU's too (`shell/memory.js`, and `countMemory()` in
-`shell/gpu-device.js`). Put `MANGANESE_TIMED`
+`shell/gpu-device.js`). `_manganese_heap_profile(1)` in the Worker notes who asks for memory from then on, and `(2)`
+returns text with who still holds it, most first (`heap_profile.cc`). Put `MANGANESE_TIMED`
 (`v8/include/manganese-timing.h`) where a kind of work begins. `compare.html` does
 the same small jobs in any browser, so Safari and manganese can be set side by
 side. Times from a container are a hint at most: ask for a run on the iPad.
@@ -208,7 +217,15 @@ its users at once.
 
     tools/export_patches.sh /path/to/work/src     # engine/ and patches/; minutes
     tools/optimize.sh /path/to/work/emsdk         # dist/, before the checks; minutes
+    tools/split/split.sh /path/to/work/emsdk dist/manganese.wasm   # and then this
     tools/build_site.sh /path/to/work/emsdk       # docs/ from dist/ and shell/
+
+`split.sh` takes what hardly ever runs out of `dist/`'s engine, as Safari keeps
+several times a function's size for each; it is loaded, in pieces, when something
+calls it (`tools/split/split.cc`). Everything works without, but takes some 600 MB
+more there. What runs is in `tools/split/used.bin`, by name: new code that is not
+is only slower the first time. `profile.cc` and `used.py` add to it. Take
+`dist/manganese.pieces` away when you go back to an engine as it was built.
 
 Then look at what changed in `docs/`: something that you did not touch means that your
 `dist/` is older than what is live. `tools/build_tls.sh` makes the TLS client anew.

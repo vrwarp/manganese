@@ -72,6 +72,7 @@ if (ENVIRONMENT_IS_PTHREAD && typeof WebAssembly.Suspending === 'function' &&
     runtimeKeepaliveCounter = keepAlive ? 1 : 0;
     noExitRuntime = 0;
     _manganese_start_stack_limit();
+    _manganese_look();  // So that it is found. See pieces.js.
     WebAssembly.promising(getWasmTableEntry(entry))(argument)
         .then((result) => __emscripten_thread_exit(result));
   };
@@ -87,5 +88,25 @@ if (!ENVIRONMENT_IS_PTHREAD) {
       // The one that has just come, as others can be promised (workers.cc).
       terminateWorker(PThread.unusedWorkers.pop());
     }
+  };
+}
+
+// The engine's memory never shrinks, so what made it grow is worth knowing. Says
+// how far and for what, by the numbers of the functions: a build of the same
+// version has their names. Any thread may be the one. For the memory report.
+{
+  // Not emscripten_resize_heap, which the engine has been given by now.
+  const grow = growMemory;
+  growMemory = (size) => {
+    const before = wasmMemory.buffer.byteLength;
+    const grown = grow(size);
+    // In a piece (pieces.js) they have names, by their number before it was split.
+    const functions = [...new Error().stack.matchAll(
+        /\b(f\d+)\b.*|wasm-function\[(\d+)\]/g)].map(
+        (match) => match[1] ?? match[2]);
+    const all = functions.filter((one, i) => one !== functions[i - 1]);
+    err(`Memory grew from ${before >> 20} to ${
+        wasmMemory.buffer.byteLength >> 20} MB: ${all.slice(0, 24).join(' ')}`);
+    return grown;
   };
 }

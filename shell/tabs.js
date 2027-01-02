@@ -46,6 +46,7 @@ export function createTabs({ element, header, appleHost, another, onActivate,
 
   const make = (values) => ({
     id: values.id ?? ++nextId,
+    key: crypto.randomUUID(),  // What its history is kept by (tab-store.js).
     url: undefined,  // Of the page, once it has one.
     pending: undefined,  // The address being loaded, or to be loaded.
     sent: false,  // The engine has been asked for it.
@@ -173,6 +174,7 @@ export function createTabs({ element, header, appleHost, another, onActivate,
       select.setAttribute('aria-selected', tab === front);
       close.setAttribute('aria-label', `Close ${text}`);
       item.classList.toggle('active', tab === front);
+      item.classList.toggle('asleep', !!tab.asleep);
       // Moved only if out of place: moving an element ends a press on it.
       if (list.children[index] !== item) {
         list.insertBefore(item, list.children[index] ?? null);
@@ -191,7 +193,7 @@ export function createTabs({ element, header, appleHost, another, onActivate,
     const ordinary = tabs.filter((tab) => !tab.popup);
     const kept = ordinary.map((tab) => {
       const url = tab.url ?? tab.pending;
-      return !tab.home && isWeb(url) ? { url, title: tab.title } : {};
+      return !tab.home && isWeb(url) ? { url, title: tab.title, key: tab.key } : {};
     });
     try {
       storage.setItem(KEY, JSON.stringify(
@@ -313,7 +315,8 @@ export function createTabs({ element, header, appleHost, another, onActivate,
       if (tabs.length >= MOST) break;
       const page = isWeb(one?.url) ? one.url : undefined;
       tabs.push(make({ pending: page, home: !page,
-                       title: page ? String(one.title ?? '') : '' }));
+                       title: page ? String(one.title ?? '') : '',
+                       ...typeof one?.key === 'string' && { key: one.key } }));
     }
     let front = tabs[saved?.active] ?? tabs[0];
     if (url) {

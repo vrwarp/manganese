@@ -13,6 +13,7 @@
 #include <utility>
 #include <vector>
 
+#include "base/time/time.h"
 #include "base/functional/callback.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
@@ -84,13 +85,23 @@ class Tab final : public blink::WebViewClient,
   // Whether the user can see the host's page, and so the tab in front.
   static void SetHostVisible(bool visible);
 
-  // A tab that the host opens. Its ids are positive.
+  // A tab that the host opens, or one that comes back. Its ids are positive.
   static Tab& Create(int id);
+  // Gives back the memory of the page that has been out of sight for longest, if
+  // for that long and if nothing would be lost by it. Its history stays, with where
+  // it was scrolled to and what its session storage has, and it is loaded again when
+  // the user comes back to it. Returns whether there was one.
+  static bool PutOneAway(base::TimeDelta unseen_for);
+  // That one, in the background, or says why not.
+  static std::string PutAway(int id);
+  static void CloseAway(int id);
+  // The user typed something here, which the page may not have sent yet.
+  void NoteTyped() { typed_ = true; }
   // A tab that a page or the user opens from `from`, with a negative id.
   // `by` is null for a page that gets no handle and no name.
   static Tab& Open(OpenedBy* by, bool visible);
 
-  Tab(int id, OpenedBy* by, bool visible);
+  Tab(int id, OpenedBy* by, bool visible, std::string session = {});
   Tab(const Tab&) = delete;
   Tab& operator=(const Tab&) = delete;
   ~Tab() override;
@@ -153,6 +164,8 @@ class Tab final : public blink::WebViewClient,
   void InitializeWidget(blink::WebLocalFrame* frame);
   void AskToLeave(const char* kind);
   void Destroy();
+  // Empty if it may be.
+  std::string WhyNotPutAway();
   void ReportBlockedPopups();
 
   const int id_;
@@ -170,6 +183,10 @@ class Tab final : public blink::WebViewClient,
   float scale_ = 0;
   viz::ParentLocalSurfaceIdAllocator surface_ids_;
   bool shown_ = false;
+  bool typed_ = false;
+  // The page wants to be asked before it is left; said since it was last seen.
+  bool holds_on_ = false;
+  base::TimeTicks hidden_;
   bool needs_frame_ = true;
   bool opened_popup_ = false;
   // Dispatching beforeunload for LeaveThen(), and whether the page asked.

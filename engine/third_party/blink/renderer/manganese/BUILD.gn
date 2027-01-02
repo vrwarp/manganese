@@ -125,6 +125,7 @@ executable("engine") {
     "location.h",
     "notifications.cc",
     "notifications.h",
+    "heap_profile.cc",
     "frame_policy.cc",
     "frame_policy.h",
     "host_fonts.cc",
@@ -137,6 +138,8 @@ executable("engine") {
     "host_media_source.h",
     "host_audio_device.cc",
     "host_audio_device.h",
+    "memory_pressure.cc",
+    "memory_pressure.h",
     "media_init_segment.cc",
     "media_init_segment.h",
     "media_player.cc",
@@ -150,6 +153,8 @@ executable("engine") {
     "sent_video.h",
     "video_layer.cc",
     "video_layer.h",
+    "allocator.cc",
+    "pieces.cc",
     "runtime.cc",
     "runtime.h",
     "shared_workers.cc",
@@ -177,6 +182,9 @@ executable("engine") {
     "touch_input.h",
     "websocket.cc",
     "websocket.h",
+    "webgl.cc",
+    "webgl.h",
+    "webgl_calls.h",
     "workers.cc",
     "workers.h",
   ]
@@ -227,7 +235,10 @@ executable("engine") {
     "//v8",
   ]
 
-  inputs = [ "threads.js" ]
+  inputs = [
+    "pieces.js",
+    "threads.js",
+  ]
 
   ldflags = [
     "--no-entry",
@@ -240,9 +251,16 @@ executable("engine") {
     "-sINCOMING_MODULE_JS_API=instantiateWasm,noExitRuntime,print,printErr,wasmMemory",
     "-sENVIRONMENT=web,worker,node",
     "-sSTACK_SIZE=8388608",
+    # For webgl.cc.
+    "-sMAX_WEBGL_VERSION=2",
+    "-lGL",
     # For each thread. Blink asks for no size of its own.
     "-sDEFAULT_PTHREAD_STACK_SIZE=4194304",
     "-sINITIAL_MEMORY=268435456",
+
+    # 32 MB more at a time. Otherwise it is a fifth of what there is, up to 96 MB,
+    # and what was once taken is never given back.
+    "-sMEMORY_GROWTH_LINEAR_STEP=33554432",
     "-sMAXIMUM_MEMORY=2GB",
     "-sEXPORTED_FUNCTIONS=_malloc,_free",
     "-sEXPORTED_RUNTIME_METHODS=HEAPU8,UTF8ToString,stringToUTF8,lengthBytesUTF8",
@@ -250,9 +268,13 @@ executable("engine") {
     # from the link become imports that report their name if called; data, null.
     "-sERROR_ON_UNDEFINED_SYMBOLS=0",
     "-Wl,--unresolved-symbols=ignore-all",
+    # See heap_profile.cc.
+    "-Wl,--wrap=malloc,--wrap=calloc,--wrap=realloc,--wrap=posix_memalign,--wrap=free",
     "-sMODULARIZE",
     "--post-js",
     rebase_path("threads.js", root_build_dir),
+    "--post-js",
+    rebase_path("pieces.js", root_build_dir),
     "-sEXPORT_ES6",
     "-sFILESYSTEM=1",
     "-O1",

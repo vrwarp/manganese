@@ -31,6 +31,11 @@ cp "$DIST"/{manganese.mjs,tls.mjs,tls.wasm,roots.pem,NOTICES.txt} "$OUT/dist/"
 T=$(mktemp); trap 'rm -f "$T"' EXIT
 "$1/upstream/bin/llvm-strip" --strip-all -o "$T" "$DIST/manganese.wasm"
 gzip -9nc "$T" > "$OUT/dist/manganese.wasm.gz"
+# What tools/split/split.sh took out of it, if it was run.
+if [ -f "$DIST/manganese.pieces" ]; then
+  cp "$DIST/manganese.pieces" "$OUT/dist/"
+  gzip -9nc "$DIST/manganese.data" > "$OUT/dist/manganese.data.gz"
+fi
 for font in "$DIST"/fonts/*.ttf; do
   gzip -9nc "$font" > "$OUT/dist/fonts/$(basename "$font").gz"
 done

@@ -36,6 +36,8 @@ namespace manganese {
 
 namespace {
 
+void (*g_font_wanted)(int slot) = nullptr;
+
 // Families fontconfig's default configuration prefers for text that names none,
 // best first: the sans-serif lists of its 60-latin.conf and 65-nonlatin.conf.
 int SansPreference(std::string_view name) {
@@ -479,6 +481,9 @@ class Manager final : public SkFontMgr {
   void Want(int slot) const {
     if (std::ranges::find(wanted_, slot) == wanted_.end()) {
       wanted_.push_back(slot);
+      if (g_font_wanted) {
+        g_font_wanted(slot);
+      }
     }
   }
 
@@ -796,6 +801,10 @@ bool LoadHostFont(int slot, base::span<const uint8_t> bytes) {
 void DropHostFont(int slot) {
   GetManager().Drop(slot);
   FontsChanged();
+}
+
+void SetFontWantedCallback(void (*callback)(int slot)) {
+  g_font_wanted = callback;
 }
 
 const std::vector<int>& WantedHostFonts() {

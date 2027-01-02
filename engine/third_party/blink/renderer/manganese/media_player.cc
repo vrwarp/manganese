@@ -267,6 +267,11 @@ class HostMediaPlayer final : public blink::WebMediaPlayer,
 
   ~HostMediaPlayer() override { Close(); }
 
+  bool Sounds(const blink::LocalFrame& frame) const {
+    return client_ && window_ && window_->GetFrame() == &frame && !paused_ &&
+           has_audio_ && volume_ > 0;
+  }
+
   // The host's reports. Each call into `client_` may end this player.
   void OnState(int ready,
                int network,
@@ -928,6 +933,12 @@ std::unique_ptr<blink::WebMediaPlayer> CreateHostMediaPlayer(
   // Blink's elements are all MediaPlayerClients.
   return std::make_unique<HostMediaPlayer>(
       local->DomWindow(), static_cast<blink::MediaPlayerClient*>(client));
+}
+
+bool HasPlayingMedia(const blink::LocalFrame& frame) {
+  return std::ranges::any_of(Players(), [&frame](const auto& one) {
+    return one.second->Sounds(frame);
+  });
 }
 
 }  // namespace manganese

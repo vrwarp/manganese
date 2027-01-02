@@ -93,6 +93,7 @@ function createParts(list) {
 export function createSettings({ isStatic, token, scale, setScale, compositor,
                                  setCompositor, compositorThread,
                                  setCompositorThread, translated, setTranslated,
+                                 sleepTabs, setSleepTabs,
                                  userAgent, setUserAgent,
                                  clearCookies, restart }) {
   const dialog = $('settings');
@@ -126,6 +127,7 @@ export function createSettings({ isStatic, token, scale, setScale, compositor,
     $('compositor').checked = compositor;
     $('translated').checked = translated;
     $('compositor-thread').checked = compositorThread;
+    $('sleep-tabs').checked = sleepTabs;
     $('user-agent').value = userAgent;
     $('relay-url').value = isPublic ? '' : relay?.url ?? '';
     $('relay-user').value = relay?.user ?? '';
@@ -194,6 +196,10 @@ export function createSettings({ isStatic, token, scale, setScale, compositor,
       compositorThread = !compositorThread;
       setCompositorThread(compositorThread);
       switched = true;
+    }
+    if ($('sleep-tabs').checked !== sleepTabs) {
+      sleepTabs = !sleepTabs;
+      setSleepTabs(sleepTabs);
     }
     // It becomes a header, so only what may be in one.
     const agent = $('user-agent').value.replace(/[^ -~]/g, '').trim();

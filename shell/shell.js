@@ -14,6 +14,8 @@ import { createCrashReport, watchForBadEnd } from './crash.js';
 import { appleHost, createClipboard } from './clipboard.js';
 import { createMenu } from './menu.js';
 import * as media from './media.js';
+import { createSleep } from './sleep.js';
+import { createTabStore } from './tab-store.js';
 import { createTabs } from './tabs.js';
 import { createPermissions } from './permissions.js';
 import { createPopupNotice } from './popup-notice.js';
@@ -166,7 +168,10 @@ function step(by) {
 }
 
 // Brings the engine, and what belongs to the page in view, to `tab`.
+let lastShown = null;
 function showTab(tab) {
+  if (lastShown !== tab) keepTab(lastShown);
+  lastShown = tab;
   popups.show(tab, tabs.all);
   menu.close();
   fullscreen.leave();
@@ -181,8 +186,14 @@ function showTab(tab) {
   if (tabs.front.home) home.show();
   else home.hide();
   if (!tab.popup) $('address').blur();
+  sleep.see(tab);
   if (ready) {
     tab.live = true;
+    if (tab.asleep) {  // Showing it loads its page again.
+      tab.asleep = false;
+      tabs.changed();
+      status('Loading…');
+    }
     // A pop-up and the page below it are seen at once.
     const beside = tab.popup ? tabs.front : popups.open;
     send('activateTab', { id: tab.id, popup: !!tab.popup, ...viewSize(tab),
@@ -190,7 +201,13 @@ function showTab(tab) {
     if (tab.pending && !tab.sent && !tab.home) {
       status('Loading…');
       tab.sent = true;
-      send('navigate', { url: tab.pending });
+      const url = tab.pending;
+      // As it was the last time, if that is known.
+      tabStore.get(tab.key).then((history) => {
+        // The user may be elsewhere by now. It is loaded when it is shown again.
+        if (tab === tabs.active) send('restoreTab', { id: tab.id, url, history });
+        else tab.sent = false;
+      });
     }
   }
   showToolbar();
@@ -330,6 +347,19 @@ const tabs = createTabs({
   onClose: (tab) => send('closeTab', { id: tab.id }),
   onRemove: () => popups.show(tabs.active, tabs.all),
 });
+// Each tab's history is kept after it changed, and as its page is left.
+const tabStore = createTabStore();
+const keepTab = (tab) => {
+  if (ready && tab?.live && !tab.asleep && !tab.popup) send('saveTab', { id: tab.id });
+};
+setInterval(() => { if (!document.hidden) keepTab(tabs.active); }, 20000);
+document.addEventListener('visibilitychange', () => keepTab(tabs.active));
+const SLEEP = 'manganese:sleep';
+const sleep = createSleep({
+  tabs, send, isOn: () => ready && localStorage.getItem(SLEEP) !== 'off',
+  after: Number(parameters.get('sleep-after')) || undefined,
+  least: parameters.has('sleep-after') ? 100 * 2 ** 20 : undefined,
+});
 const popups = createPopups({
   view: $('view'), surface: canvas, pane: $('pane'), panel: $('popup-window'),
   screen: popupScreen, front: () => tabs.front, activate: tabs.activate,
@@ -430,6 +460,7 @@ const handlers = {
     }
     if (tab === tabs.active) showToolbar();
     tabs.changed();
+    setTimeout(() => keepTab(tab), 2000);
   },
   history(data) {
     const tab = tabOf(data);
@@ -556,6 +587,21 @@ const handlers = {
   },
   keyboard: keyboard.change,
   chooseFiles: chooser.choose,
+  saved(data) {
+    const tab = tabOf(data);
+    if (tab && data.history) tabStore.set(tab.key, data.history);
+  },
+  startAgain() {
+    if (!sleep.idle()) return;
+    tabs.save();
+    location.reload();
+  },
+  slept(data) {
+    const tab = tabOf(data);
+    if (!tab) return;
+    tab.asleep = true;
+    tabs.changed();
+  },
   download,
   clipboardWrite: clipboard.write,
   clipboardAsk: clipboard.ask,
@@ -569,6 +615,7 @@ const handlers = {
   },
   fullscreen({ on }) { fullscreen.set(on); },
   console({ level, text }) {
+    if (text.startsWith('Memory grew')) memory.grew(text);
     crashReport.note(level, text);
     (level >= 3 ? console.error : level === 2 ? console.warn : console.log)(text);
   },
@@ -620,11 +667,14 @@ const settings = createSettings({
   },
   setCompositor(on) { localStorage.setItem(COMPOSITOR, on ? 'on' : 'off'); },
   setTranslated(on) { localStorage.setItem(TRANSLATED, on ? 'on' : 'off'); },
+  sleepTabs: localStorage.getItem(SLEEP) !== 'off',
+  setSleepTabs(on) { localStorage.setItem(SLEEP, on ? 'on' : 'off'); },
   compositorThread,
   setCompositorThread(on) {
     localStorage.setItem(COMPOSITOR_THREAD, on ? 'on' : 'off');
   },
   clearCookies() {
+    tabStore.clear();
     if (ready) send('clearCookies');
     return ready;
   },
@@ -683,7 +733,8 @@ const memory = createMemory({
     line.port1.postMessage({ type: 'gpuMemory' });
     return new Promise((resolve) => { gpuHeld = resolve; });
   },
-  countTabs: () => document.querySelectorAll('#tabs .tab').length,
+  countTabs: () => ({ tabs: tabs.all.length,
+                      asleep: tabs.all.filter((tab) => tab.asleep).length }),
 });
 $('memory-show').onclick = () => {
   $('settings').close();
@@ -1083,6 +1134,9 @@ resized.observe($('pane'));
 resized.observe(popupScreen);
 
 tabs.start(parameters.get('url'), watchForBadEnd());
+if (parameters.get('window') !== 'another') {
+  tabStore.keep(new Set(tabs.all.map((tab) => tab.key)));
+}
 
 const siteStorage = Object.fromEntries(Object.entries(localStorage)
     .filter(([key]) => key.startsWith(STORAGE))
@@ -1123,11 +1177,17 @@ worker.postMessage({
   compositorPort: line?.port2,
   // For finding good ones: GpuLimits in gpu_presenter.h, in megabytes.
   limits: parameters.get('limits')?.split(',').map(Number),
+  // For trying out V8's: #v8-flags=--max-semi-space-size=4
+  scriptFlags: parameters.get('v8-flags'),
   // For tests: 0 is what browsers that cannot share memory get.
   threads: parameters.get('threads') !== '0',
   touchScreen: touchScreen(), userAgent,
   timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
   fonts: ['./dist/fonts/Arimo.ttf', './dist/fonts/Arimo-Italic.ttf',
           './dist/fonts/Tinos.ttf', './dist/fonts/Cousine.ttf',
-          './dist/fonts/NotoSansSC.ttf', './dist/fonts/NotoColorEmoji.ttf'],
+          // Only an outline until a page has use for them: tools/outline_font.py.
+          { outline: './dist/fonts/NotoSansSC.outline.ttf',
+            whole: './dist/fonts/NotoSansSC.ttf' },
+          { outline: './dist/fonts/NotoColorEmoji.outline.ttf',
+            whole: './dist/fonts/NotoColorEmoji.ttf' }],
 }, line ? [...offscreen, line.port2] : offscreen);

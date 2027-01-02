@@ -115,6 +115,9 @@ Chromium.
 
 - No video calls (WebRTC), camera, microphone, passkeys or WebGPU for pages. They
   look absent to a page, which can then do without.
+- WebGL is the browser's own, and its pictures pass through memory to be painted
+  with the page, so a large canvas costs more than in the browser itself. Safari
+  allows few pages at once to have it. It has not been tried there.
 - Two windows of manganese are two browsers: `BroadcastChannel` and
   `navigator.locks` reach the tabs of one.
 - Web workers need shared memory, which the published page has from its second
@@ -122,13 +125,14 @@ Chromium.
   for all tabs of a site. No more than 100 workers run at once. Service workers answer for pages, but not for those
   within another site's page nor for web workers, and get no push messages.
 - Tabs share one thread, so a busy page stalls all of them, and all are in one
-  process. Pop-ups, which are windows that a page gives a size, lie over the page
+  process and its 2 GB of memory. When much of that is used, the page of a tab that
+  has been out of sight for a while is given up, and loaded again when you come back.
+  Left alone are tabs with something typed, sound, or a question before leaving. Pop-ups, which are windows that a page gives a size, lie over the page
   in a window that can be pinned, put away as a bubble or made a tab; other new
   windows are tabs. Both are blocked without a tap or a click, unless the site is
   allowed. `alert()`, `confirm()` and `prompt()` stop every
   tab until they are answered. `Cross-Origin-Opener-Policy` does not cut an opener off,
-  `BroadcastChannel` does not work, and
-  going back in a tab's history does not survive a restart.
+  and going back in a tab's history does not survive a restart.
 - The engine needs JavaScript Promise Integration (Safari 27, Chrome 137): with
   it, deep recursion goes on from an empty stack, and a dialog can wait. Without
   it, pages that nest deeply crash in Safari, and dialogs are as if cancelled.

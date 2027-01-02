@@ -41,6 +41,7 @@
 #include "mojo/public/cpp/bindings/binder_map.h"
 #include "skia/ext/font_utils.h"
 #include "skia/ext/legacy_display_globals.h"
+#include "third_party/blink/public/platform/web_graphics_context_3d_provider.h"
 #include "third_party/blink/public/platform/platform.h"
 #include "third_party/blink/public/platform/web_runtime_features.h"
 #include "third_party/blink/public/web/blink.h"
@@ -51,6 +52,8 @@
 #include "third_party/blink/renderer/manganese/browser_interfaces.h"
 #include "third_party/blink/renderer/manganese/compositor_thread.h"
 #include "third_party/blink/renderer/manganese/engine_crypto.h"
+#include "third_party/blink/renderer/manganese/webgl.h"
+#include "third_party/blink/renderer/manganese/memory_pressure.h"
 #include "third_party/blink/renderer/manganese/workers.h"
 #include "third_party/blink/public/platform/web_dedicated_worker_host_factory_client.h"
 #include "third_party/skia/include/core/SkGraphics.h"
@@ -88,7 +91,8 @@ class HeapDiscardableMemoryAllocator final
 
  private:
   friend class HeapDiscardableMemory;
-  static constexpr size_t kUnusedLimit = 64 * 1024 * 1024;
+  // Another thread decodes them again if need be.
+  static constexpr size_t kUnusedLimit = 24 * 1024 * 1024;
 
   void DiscardDownTo(size_t limit) EXCLUSIVE_LOCKS_REQUIRED(lock_);
 
@@ -187,6 +191,14 @@ bool g_user_agent_changed = false;
 
 class EnginePlatform final : public blink::Platform {
  public:
+  std::unique_ptr<blink::WebGraphicsContext3DProvider>
+  CreateWebGLGraphicsContextProvider(bool,
+                                     bool,
+                                     WebGLContextType type,
+                                     const blink::WebURL&,
+                                     WebGLContextInfo* info) override {
+    return CreateWebGlProvider(type, info);
+  }
   bool HasDataResource(int resource_id) const override {
     return ui::ResourceBundle::GetSharedInstance().HasDataResource(resource_id);
   }
@@ -295,7 +307,16 @@ class EnginePlatform final : public blink::Platform {
   EngineCrypto crypto_;
 };
 
+std::string& ScriptFlags() {
+  static base::NoDestructor<std::string> flags;
+  return *flags;
+}
+
 }  // namespace
+
+void SetScriptFlags(const char* flags) {
+  ScriptFlags() = flags;
+}
 
 void SetTimeZone(std::string_view name) {
   std::unique_ptr<icu::TimeZone> zone(
@@ -349,11 +370,16 @@ blink::scheduler::WebThreadScheduler* InitializeRuntime() {
   // One thread: no background work to hand a collection or a compile to.
   // Marking that begins in one task cannot finish in another whose stack
   // cannot be scanned; see Heap::CollectGarbage.
-  // TurboFan compiles for long, on this thread, what then runs in the simulator:
-  // it gains nothing. See "JavaScript engine design.md" for when it might.
+  // TurboFan compiles for long, on this thread, so only what runs very often gets
+  // there. Loops of numbers need it: some are 15 times as slow without.
   v8::V8::SetFlagsFromString(
       "--single-threaded --no-incremental-marking --no-idle-gc-on-context-"
-      "disposal --no-memory-reducer --stack-size=900 --no-turbofan");
+      "disposal --no-memory-reducer --stack-size=900 "
+      "--invocation-count-for-turbofan=60000 --invocation-count-for-osr=5000 "
+      "--max-semi-space-size=4");
+  if (!ScriptFlags().empty()) {
+    v8::V8::SetFlagsFromString(ScriptFlags().c_str());
+  }
 
   blink::Platform::InitializeBlink();
   static base::NoDestructor<
@@ -363,9 +389,7 @@ blink::scheduler::WebThreadScheduler* InitializeRuntime() {
   base::ThreadPool::SetSingleThreadRunner(
       base::SingleThreadTaskRunner::GetCurrentDefault());
 
-  static base::NoDestructor<
-      base::ScopedMemoryConsumerRegistry<base::DummyMemoryConsumerRegistry>>
-      memory_consumers;
+  ListenForMemoryConsumers();
   static base::NoDestructor<HeapDiscardableMemoryAllocator> discardable;
   base::DiscardableMemoryAllocator::SetInstance(discardable.get());
 

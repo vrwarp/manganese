@@ -55,6 +55,7 @@
 #include "ui/events/velocity_tracker/motion_event_generic.h"
 
 // The engine's pinch zoom, in Blink's pixels.
+extern "C" void manganese_fingers_pinch(bool on);
 extern "C" void manganese_pinch(float x,
                                 float y,
                                 float dx,
@@ -325,7 +326,7 @@ class Touch final : public ui::GestureProviderClient {
       stopping_fling_ = fling_timer_.IsRunning();
       EndFling();
       touch_action_.reset();
-      pinching_ = false;
+      StopPinching();
       scrolling_ = false;
       dragging_ = false;
     }
@@ -428,7 +429,7 @@ class Touch final : public ui::GestureProviderClient {
       pointers_.erase(pointers_.begin() + still);
     }
     if (pointers_.size() < 2) {
-      pinching_ = false;
+      StopPinching();
     }
   }
 
@@ -529,6 +530,12 @@ class Touch final : public ui::GestureProviderClient {
     const uint32_t id = web.unique_touch_event_id;
     const bool consumed = SendToPage(web, std::move(history));
     provider_->OnTouchEventAck(id, consumed && blocking, blocking);
+  }
+
+  void StopPinching() {
+    if (std::exchange(pinching_, false)) {
+      manganese_fingers_pinch(false);
+    }
   }
 
   void Gesture(const blink::WebGestureEvent& event) {
@@ -769,6 +776,7 @@ void Touch::OnGestureEvent(const ui::GestureEventData& gesture) {
     case Type::kGesturePinchBegin:
       if (Allows(TouchAction::kPinchZoom)) {
         pinching_ = true;
+        manganese_fingers_pinch(true);
         pinch_center_ = point;
       }
       break;

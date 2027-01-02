@@ -54,6 +54,11 @@ HostAudioDevice::~HostAudioDevice() {
   Devices().erase(id_);
 }
 
+bool HostAudioDevice::AnyPlaying() {
+  return std::ranges::any_of(
+      Devices(), [](const auto& one) { return one.second->started_; });
+}
+
 void HostAudioDevice::Render(float* out, int buffers) {
   for (int i = 0; i < buffers; ++i) {
     bus_->Zero();

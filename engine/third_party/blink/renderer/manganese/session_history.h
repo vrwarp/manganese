@@ -10,6 +10,7 @@
 
 #include <map>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "base/memory/raw_ptr.h"
@@ -41,6 +42,8 @@ struct FrameState {
 class HistoryFrame {
  public:
   virtual void TraverseTo(const FrameState& state, bool same_document) = 0;
+  // Has its history item say how far the page is scrolled, and what is typed.
+  virtual void NoteState() = 0;
 
  protected:
   virtual ~HistoryFrame() = default;
@@ -49,6 +52,7 @@ class HistoryFrame {
 class SessionHistory {
  public:
   explicit SessionHistory(int tab) : tab_(tab) {}
+  int length() const { return static_cast<int>(entries_.size()); }
 
   void SetView(blink::WebView* view) { view_ = view; }
   void AddFrame(const std::string& key, HistoryFrame* frame);
@@ -67,6 +71,14 @@ class SessionHistory {
   // Whether that would take the top frame to another document.
   bool LeavesDocument(int offset) const;
 
+  // Loads the current entry into the top frame, as going back to it would.
+  void LoadCurrent();
+
+  // All of it as text, with what was typed and how far each page was scrolled, and
+  // back. For the host to keep. False, and nothing is changed, if it is not one.
+  std::string Save();
+  bool Restore(std::string_view saved);
+
   // Lets go of the documents that are no longer shown. What is in their forms
   // stays. For before a collection.
   void ReleaseLeftDocuments();
@@ -74,6 +86,21 @@ class SessionHistory {
  private:
   using Entry = std::map<std::string, FrameState>;
 
+ public:
+  // What is left of a tab that is put away: see Tab::PutAway().
+  struct Kept {
+    void ReleaseLeftDocuments() { Release(entries); }
+
+    std::vector<Entry> entries;
+    int index = -1;
+  };
+  Kept Take();
+  // Loads the page that was shown, where the user left it.
+  void Restore(Kept kept);
+
+ private:
+
+  static void Release(const std::vector<Entry>& entries);
   void Report();
 
   const int tab_;
