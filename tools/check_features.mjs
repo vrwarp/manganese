@@ -1996,6 +1996,49 @@ const checks = {
     equal(await app.hears('source '), 'source /b 1', 'the one that is taken');
     return app;
   },
+  // A PDF lies over its tab, and is part of its history.
+  async pdf(name) {
+    const parts = ['<</Type/Catalog/Pages 2 0 R>>',
+      '<</Type/Pages/Kids[3 0 R 3 0 R]/Count 2>>',
+      '<</Type/Page/Parent 2 0 R/MediaBox[0 0 400 300]/Contents 4 0 R' +
+          '/Resources<</Font<</F 5 0 R>>>>>>',
+      '<</Length 42>>stream\nBT /F 24 Tf 40 200 Td (Words in a PDF) Tj ET  \nendstream',
+      '<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>'];
+    const file = '%PDF-1.4\n' + parts.map((part, i) =>
+        `${i + 1} 0 obj${part}endobj\n`).join('') + 'trailer<</Root 1 0 R>>';
+    const app = await App.open(name, {
+      '/a%20file.pdf': ['application/pdf', file],
+      '/': `<title>before</title><a href="/a%20file.pdf"
+          style="display:block;height:60px">on</a>${READY}` });
+    const { page } = app;
+    await app.click(20, 30);
+    await app.until('the text of the PDF', async () =>
+        /Words in a PDF/.test(await page.locator('#pdf').innerText().catch(() => '')));
+    equal(await page.locator('#pdf .bar output').textContent(), '1 of 2', 'its pages');
+    equal(await page.title(), 'a file.pdf', 'the title');
+    await app.button('Back').click();
+    await app.hears('ready');
+    equal(await page.locator('#pdf').isHidden(), true, 'whether it is gone');
+    await app.button('Forward').click();
+    await app.until('it again', () => page.locator('#pdf .textLayer').first().isVisible());
+    await app.button('New tab').first().click();
+    equal(await page.locator('#pdf').isHidden(), true, 'over another tab');
+    return app;
+  },
+  // What pages are told of their own speed, which some wait for.
+  async told(name) {
+    const app = await App.open(name, { '/': `<h1>Words</h1>${READY}<script>
+      for (const type of ['paint', 'largest-contentful-paint', 'first-input']) {
+        new PerformanceObserver((list) => {
+          for (const { name } of list.getEntries()) console.log('T ' + type + ' ' + name);
+        }).observe({ type, buffered: true });
+      }</script>` });
+    await app.hears('paint first-contentful-paint');
+    await app.hears('largest-contentful-paint');
+    await app.click(40, 40);
+    await app.hears('first-input pointerdown');
+    return app;
+  },
   async letgo(name) {
     const make = `
       const make = async () => {

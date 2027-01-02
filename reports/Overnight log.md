@@ -283,3 +283,11 @@ GPU: they compare builds, and say little about an iPad.
 - 14:09 The network thread again, with encryption: 400 small files over HTTP/2 in 413
   to 433 ms, 430 to 436 without it; 3 MB in 0.14 s, 0.12 without. So it costs nothing
   to speak of, and the page's thread is free meanwhile.
+- 14:12 The release with documents while they arrive passes everything (200 checks, 32
+  tests of tabs, nine pages), **but is not published**: another session, which works
+  through this night as well, published at the same time. Its work is good and merged
+  now: an engine in pieces, of which only what is needed is loaded (Safari keeps
+  several times a function's size), tabs that sleep and that outlive a restart, and
+  a pool for pages. When a tab sleeps goes by its rule, which the owner agreed to.
+  So Google's results still stop the live version until the next release, which has
+  all of this, the network thread and PDFs.

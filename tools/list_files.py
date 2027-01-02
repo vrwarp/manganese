@@ -24,8 +24,8 @@ files = {}
 for path in sorted(site.rglob('*')):
   name = path.relative_to(site).as_posix()
   if (path.is_file() and name not in LEFT_OUT and
-      # DevTools is fetched when it is first opened.
-      not name.startswith(('.', 'isolation/', 'dist/devtools/'))):
+      # DevTools and what shows PDFs are fetched when they are first used.
+      not name.startswith(('.', 'isolation/', 'dist/devtools/', 'dist/pdfjs/'))):
     files[name] = hashlib.sha256(path.read_bytes()).hexdigest()
 version = hashlib.sha256(json.dumps(files).encode()).hexdigest()[:8]
 (site / 'files.json').write_text(
