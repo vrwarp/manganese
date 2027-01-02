@@ -203,18 +203,6 @@ int Tab::Count() {
 }
 
 // static
-Tab* Tab::OfSurface(const viz::LocalSurfaceId& id) {
-  for (const auto& [_, tab] : Tabs()) {
-    if (tab->surface_ids_.HasValidLocalSurfaceId() &&
-        tab->surface_ids_.GetCurrentLocalSurfaceId().embed_token() ==
-            id.embed_token()) {
-      return tab.get();
-    }
-  }
-  return nullptr;
-}
-
-// static
 void Tab::ReleaseLeftDocuments() {
   for (const auto& [id, tab] : Tabs()) {
     tab->history_.ReleaseLeftDocuments();
@@ -325,7 +313,11 @@ Tab::Tab(int id, OpenedBy* by, bool visible)
   Fit();
 }
 
-Tab::~Tab() = default;
+Tab::~Tab() {
+  if (surface_ids_.HasValidLocalSurfaceId()) {
+    ForgetSurface(surface_ids_.GetCurrentLocalSurfaceId());
+  }
+}
 
 blink::WebLocalFrameImpl* Tab::MainFrame() {
   return web_view_ ? web_view_->MainFrameImpl() : nullptr;
@@ -381,6 +373,7 @@ void Tab::Fit() {
   if (g_composited) {
     // The compositor draws nothing for a surface without an id.
     surface_ids_.GenerateId();
+    SetSurface(surface_ids_.GetCurrentLocalSurfaceId(), id_, shown_);
     Widget()->UpdateSurfaceAndScreenInfo(surface_ids_.GetCurrentLocalSurfaceId(),
                                          gfx::Rect(size_),
                                          ScreenOf(size_, scale_));
@@ -436,6 +429,9 @@ void Tab::Hide() {
 // A browser process would tell the widget, apart from the page. Without that, a
 // hidden tab goes on drawing, and keeps its tiles.
 void Tab::UpdateCompositor() {
+  if (surface_ids_.HasValidLocalSurfaceId()) {
+    SetSurface(surface_ids_.GetCurrentLocalSurfaceId(), id_, shown_);
+  }
   if (g_composited && MainFrame()) {
     Widget()->SetCompositorVisible(shown_ && g_host_visible);
   }

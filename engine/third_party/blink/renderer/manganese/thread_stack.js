@@ -7,8 +7,41 @@
 // that can be suspended as well, and recursion goes on from an empty stack. See
 // v8/include/manganese-stack.h, and shell/calls.js for the main thread.
 
+if (!ENVIRONMENT_IS_PTHREAD) {
+  // For the host: resolves to the Worker of a thread, which the next one that is
+  // started will be, if nothing else starts one.
+  Module['prepareThread'] = async () => {
+    const worker = PThread.allocateUnusedWorker();
+    await PThread.loadWasmModuleToWorker(worker);
+    return worker;
+  };
+}
+
 if (ENVIRONMENT_IS_PTHREAD && typeof WebAssembly.Suspending === 'function' &&
     typeof WebAssembly.promising === 'function') {
+  // For the compositor's thread: see compositor_thread.cc. What it waits for may
+  // come from the browser too, which then calls the engine in the meantime.
+  const turn = new MessageChannel();
+  wasmImports['manganese_js_wait_for_work'] =
+      new WebAssembly.Suspending(async (word, ms, yielding) => {
+    if (yielding) {
+      await new Promise((resolve) => {
+        turn.port1.onmessage = resolve;
+        turn.port2.postMessage(0);
+      });
+    }
+    if (ms <= 0) return;
+    await Atomics.waitAsync(new Int32Array(wasmMemory.buffer), word >>> 2, 0,
+                            ms).value;
+  });
+  // The host's own messages have no `cmd`. The first brings what that thread
+  // needs from it.
+  addEventListener('message', async ({ data }) => {
+    if (!data.compositor) return;
+    const { serve } = await import(data.compositor);
+    await serve(data, Module, () => ({ frame: _manganese_video_frame,
+                                       ready: _manganese_gpu_ready }));
+  });
   let runOnStack;
   wasmImports['manganese_js_fresh_stack'] =
       new WebAssembly.Suspending(async (run, data) => {

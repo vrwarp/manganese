@@ -19,7 +19,8 @@ namespace manganese {
 // This header names no WebGPU type: Blink is compiled against Dawn's headers
 // and the presenter against Emscripten's.
 
-// False if the host gave no device. Call once.
+// False if the host gave no device. Call once, on the thread that draws: for
+// others there is no GPU, and the functions here return null.
 bool InitializeGpu();
 
 // The canvas for one frame of this size on the host's canvas, or null.
@@ -39,7 +40,8 @@ class VideoTexture {
   static std::unique_ptr<VideoTexture> Create(int width, int height);
   virtual ~VideoTexture() = default;
 
-  // Has the host copy the newest frame of `player` into the texture.
+  // Has the host copy the newest frame of `player` into the texture, or for 0
+  // the one that came from another thread.
   virtual bool Upload(int player) = 0;
   virtual sk_sp<SkImage> image() const = 0;
 };

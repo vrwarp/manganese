@@ -76,8 +76,6 @@ class Tab final : public blink::WebViewClient,
   static Tab* Find(int id);
   // The tab that `view` is the view of, or null.
   static Tab* Of(const blink::WebView* view);
-  // The tab whose frames have this surface id, or null.
-  static Tab* OfSurface(const viz::LocalSurfaceId& id);
   static int Count();
   // See SessionHistory.
   static void ReleaseLeftDocuments();

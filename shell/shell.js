@@ -528,7 +528,8 @@ const handlers = {
     crashReport.show(data);
   },
 };
-worker.onmessage = ({ data }) => handlers[data.type]?.(data);
+const onMessage = ({ data }) => handlers[data.type]?.(data);
+worker.onmessage = onMessage;
 worker.onerror = (event) =>
     handlers.crash({ text: event.message || 'engine worker failed to load' });
 
@@ -1007,8 +1008,15 @@ const report = (text) => handlers.console({ level: 3, text });
 const device = drawsHere && await openDevice(
     report, (text) => handlers.crash({ text })).catch(
     ({ message }) => void report(`WebGPU: ${message}`));
+// The compositor on a thread of its own, if there can be one, which then makes
+// the calls to the GPU. It has its own line to this page.
+const line = compositor && parameters.get('compositor-thread') === '1' &&
+    parameters.get('threads') !== '0' && crossOriginIsolated &&
+    WebAssembly.Suspending && Atomics.waitAsync && new MessageChannel();
+const drawer = line ? line.port1 : worker;
+if (line) line.port1.onmessage = onMessage;
 const served = device && servePage(
-    device, [screen_, popupScreen], (...message) => worker.postMessage(...message), report);
+    device, [screen_, popupScreen], (...message) => drawer.postMessage(...message), report);
 if (served) handlers.gpu = served.receive;
 const offscreen = served ? [] : [screen_, popupScreen].map(
     (one) => one.transferControlToOffscreen());
@@ -1017,10 +1025,11 @@ worker.postMessage({
   relay, packed: isStatic, compositor, mediaTypes: media.playableTypes(),
   // For tests: how many of the engine's calls may nest. See calls.js.
   stack: Number(parameters.get('stack')) || undefined,
+  compositorPort: line?.port2,
   // For tests: 0 is what browsers that cannot share memory get.
   threads: parameters.get('threads') !== '0',
   touchScreen: touchScreen(), userAgent,
   fonts: ['./dist/fonts/Arimo.ttf', './dist/fonts/Arimo-Italic.ttf',
           './dist/fonts/Tinos.ttf', './dist/fonts/Cousine.ttf',
           './dist/fonts/NotoSansSC.ttf', './dist/fonts/NotoColorEmoji.ttf'],
-}, offscreen);
+}, line ? [...offscreen, line.port2] : offscreen);
