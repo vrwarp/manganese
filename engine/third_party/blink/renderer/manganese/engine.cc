@@ -98,6 +98,7 @@ class Engine final {
     composited_ = use_compositor && has_gpu_;
     // For good: the compositor has pages painted whenever tasks run.
     SetPaintingForGpu(composited_);
+    SetVideoLayers(composited_);
     Tab::Initialize(scheduler, composited_);
     Resize(width, height, scale);
     // Lets idle callbacks run whenever nothing else is ready. Nothing ends the

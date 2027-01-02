@@ -5701,17 +5701,19 @@ index da85ced..bb34907 100644
    bool is_inside_fragment_child = false;
    if (pre_paint_info) {
 diff --git a/third_party/blink/renderer/core/paint/video_painter.cc b/third_party/blink/renderer/core/paint/video_painter.cc
-index d1f3b52..8e22968 100644
+index d1f3b52..2dd1d39 100644
 --- a/third_party/blink/renderer/core/paint/video_painter.cc
 +++ b/third_party/blink/renderer/core/paint/video_painter.cc
-@@ -80,6 +80,11 @@ void VideoPainter::PaintReplaced(const PaintInfo& paint_info,
+@@ -80,6 +80,13 @@ void VideoPainter::PaintReplaced(const PaintInfo& paint_info,
    bool paint_with_foreign_layer = paint_info.phase == PaintPhase::kForeground &&
                                    !should_display_poster &&
                                    !force_software_video_paint;
 +#if defined(__EMSCRIPTEN__)
-+  // No compositor submits frames: the frame is painted with everything else.
-+  paint_with_foreign_layer = false;
-+  force_software_video_paint = !should_display_poster;
++  // Without the compositor a video has no layer, and its frame is painted with
++  // everything else.
++  paint_with_foreign_layer &= !!layout_video_.MediaElement()->CcLayer();
++  force_software_video_paint =
++      !should_display_poster && !paint_with_foreign_layer;
 +#endif
    if (paint_with_foreign_layer) {
      if (cc::Layer* layer = layout_video_.MediaElement()->CcLayer()) {
