@@ -1183,6 +1183,86 @@ const checks = {
     await app.hears('caches again one,kept,6', 40000);
     return app;
   },
+  // The system takes the GPU away: once, it starts again; at once again, it says so.
+  async gpu(name) {
+    const app = await App.open(name, { '/': READY }, { init: () => {
+      const request = GPUAdapter.prototype.requestDevice;
+      GPUAdapter.prototype.requestDevice = async function(...all) {
+        return self.device = await request.apply(this, all);
+      };
+    } });
+    if (!options['page-gpu']) return app;  // Else the device is out of reach.
+    await app.page.evaluate(() => device.destroy());
+    await app.hears('ready', 40000);
+    await app.page.evaluate(() => device.destroy());
+    await app.until('the report', () => app.page.evaluate(() =>
+        [...document.querySelectorAll('#view textarea, #view pre')].some((one) =>
+            /WebGPU device lost/.test(one.value ?? one.textContent))));
+    return app;
+  },
+  // A site whose service worker keeps it opens without its server, also in another
+  // engine.
+  async serviceworker(name) {
+    const js = (body) => ['text/javascript', body];
+    const app = await App.open(name, {
+      '/style.css': ['text/css', 'h1 { color: rgb(1, 2, 3) }'],
+      '/direct': ['text/plain', 'direct'],
+      '/bad.js': js('throw new Error("bad")'),
+      '/sw.js': js(`
+        addEventListener('install', (e) => e.waitUntil((async () => {
+          const cache = await caches.open('v1');
+          await cache.addAll(['/', '/style.css']);
+          skipWaiting();
+        })()));
+        addEventListener('activate', (e) => e.waitUntil(clients.claim()));
+        addEventListener('message', (e) => e.source.postMessage('got ' + e.data));
+        addEventListener('fetch', (e) => {
+          const { pathname } = new URL(e.request.url);
+          if (pathname === '/made') {
+            e.respondWith(e.request.text().then((text) => new Response(
+                e.request.method + ' ' + text, { status: 203 })));
+          } else if (pathname === '/fails') {
+            e.respondWith(Promise.reject(new Error()));
+          } else if (pathname !== '/direct') {
+            e.respondWith(caches.match(e.request).then((kept) => kept ?? fetch(e.request)));
+          }
+        });`),
+      '/': `<link rel=stylesheet href=/style.css><h1 id=h>site</h1>${READY}<script>
+        const test = async () => {
+          const workers = navigator.serviceWorker;
+          if (!workers) return 'none';
+          if (workers.controller) return 'kept ' + getComputedStyle(h).color;
+          const said = [];
+          const registration = await workers.register('/sw.js');
+          await workers.ready;
+          while (!workers.controller) {
+            await new Promise((done) => setTimeout(done, 50));
+          }
+          const reply = new Promise((done) => workers.onmessage = (e) => done(e.data));
+          registration.active.postMessage('hello');
+          said.push(await reply);
+          const made = await fetch('/made', { method: 'POST', body: 'body' });
+          said.push(made.status + await made.text());
+          said.push(await (await fetch('/direct')).text());
+          said.push(await fetch('/fails').catch(({ name }) => name));
+          said.push(await workers.register('/bad.js', { scope: '/bad/' }).catch(
+              ({ name }) => name));
+          said.push((await workers.getRegistrations()).length);
+          return said.join();
+        };
+        onload = () => test().then((text) => console.log('T worker ' + text),
+            (error) => console.log('T worker failed ' + error));</script>` });
+    const first = await app.hears('worker ');
+    if (options['no-threads']) return app;
+    equal(first, 'worker got hello,203POST body,direct,TypeError,TypeError,1', 'it');
+    app.site.close();
+    app.site.closeAllConnections();
+    await app.page.locator('#reload').click();
+    await app.hears('worker kept rgb(1, 2, 3)');
+    await app.page.reload();
+    await app.hears('worker kept rgb(1, 2, 3)', 40000);
+    return app;
+  },
   // The compositor draws the next picture without having heard from the page.
   async animated(name) {
     const gif = Buffer.from('GIF89a', 'latin1');

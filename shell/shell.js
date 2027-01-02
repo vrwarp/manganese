@@ -336,6 +336,29 @@ let hasGpu = false;
 const tabOf = (data) =>
     data.tab === undefined ? tabs.active : tabs.byId(data.tab);
 
+// An iPad can take the GPU from a page, above all from one that it has put in the
+// background. All that was drawn is gone with it, but nothing else is wrong: so
+// this starts again with the same tabs, once it is in view. Not if that has just
+// been tried. Returns whether it will.
+const LOST_GPU = 'manganese:lost-gpu';
+let starting = false;
+function startAgain() {
+  if (starting) return true;
+  const last = Number(sessionStorage.getItem(LOST_GPU) ?? 0);
+  if (Date.now() - last < 60000) return false;
+  starting = true;
+  const start = async () => {
+    if (document.hidden) return;
+    document.removeEventListener('visibilitychange', start);
+    sessionStorage.setItem(LOST_GPU, Date.now());
+    tabs.save();
+    await useNextVersion();
+    location.reload();
+  };
+  document.addEventListener('visibilitychange', start);
+  start();
+  return true;
+}
 const crashReport = createCrashReport({
   view: $('view'),
   about: () => ({ page: tabs.active.pending ?? tabs.active.url, scale,
@@ -537,6 +560,7 @@ const handlers = {
     (level >= 3 ? console.error : level === 2 ? console.warn : console.log)(text);
   },
   crash(data) {
+    if (/^WebGPU device lost/.test(data.text) && startAgain()) return;
     if (data.dead !== false) status('Crashed');
     crashReport.show(data);
   },
