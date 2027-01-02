@@ -818,7 +818,7 @@ function crash(error, doing) {
       !started;
   let memory = null;
   try {
-    memory = engine.HEAPU8.length >> 20;
+    memory = engine.HEAPU8.length / 2 ** 20;
   } catch {}
   postMessage({ type: 'crash', dead, doing, memory, threads,
                 stack: dead ? `${measureStack()}; calls nest ${nesting}` : '',
