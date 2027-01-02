@@ -44,6 +44,7 @@ std::vector<int> piece_of;       // By function; -1 for those that stay.
 std::vector<uint32_t> new_index; // In OUT, by function.
 std::vector<uint32_t> slot;      // In the table, by function; 0 for none.
 std::vector<uint32_t> table;     // What it has, from m.table_offset on.
+std::vector<std::vector<uint32_t>> pointers;  // All that it had, by function.
 constexpr uint32_t kHelper = 1u << 31;  // In `table`: one of the helpers.
 
 // Functions that OUT gets for the pieces.
@@ -364,10 +365,15 @@ Bytes PieceOf(const std::vector<uint32_t>& functions) {
   Bytes segments;
   uint32_t count = 0;
   for (uint32_t f : functions) {
-    if (slot[f]) {
+    // Alike functions were made one, which then has several places.
+    std::vector<uint32_t> places = pointers[f];
+    if (places.empty() && slot[f]) {
+      places.push_back(slot[f]);
+    }
+    for (uint32_t place : places) {
       ++count;
       segments.insert(segments.end(), {0, 0x41});
-      PutS(segments, slot[f]);
+      PutS(segments, place);
       segments.insert(segments.end(), {0x0b, 1});
       PutU(segments, own[f]);
     }
@@ -455,10 +461,41 @@ int main(int argc, char** argv) {
          });
   }
 
+  // What runs before the host could place the pieces.
+  std::vector<uint32_t> early = {find};
+  for (const Export& one : m.exports) {
+    if (one.name == "malloc" || one.name == "manganese_pieces") {
+      early.push_back(one.index);
+    }
+  }
+  if (!m.sections[8].empty()) {
+    const uint8_t* p = m.sections[8].data();
+    early.push_back(ReadU(p));
+  }
+  std::vector<bool> seen(all);
+  while (!early.empty()) {
+    const uint32_t i = early.back();
+    early.pop_back();
+    if (i < imported || seen[i]) {
+      continue;
+    }
+    seen[i] = true;
+    hot[i] = 1;
+    Walk(BodyOf(i).code, BodyOf(i).end,
+         [&](auto*, int, Immediate immediate, auto* at, auto*) {
+           if (immediate == Immediate::kFunction) {
+             const uint8_t* p = at;
+             early.push_back(ReadU(p));
+           }
+         });
+  }
+
   table = m.table;
   slot.resize(all);
+  pointers.resize(all);
   for (size_t i = 0; i < table.size(); ++i) {
     slot[table[i]] = m.table_offset + i;
+    pointers[table[i]].push_back(m.table_offset + i);
   }
 
   if (find == ~0u || !missing) {

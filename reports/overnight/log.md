@@ -82,3 +82,8 @@ shrinks. Storage does not count.
 - Real pages, one run each, and they change from one to the next: The Verge 384 both times, with 66 MB empty and not 127; YouTube 320 both times (122 and 130 empty).
 - Together with the pool, a new space of at most 2 MB: 256 and not 288, in the same time. What it costs in speed elsewhere is to be measured.
 
+### 7. Together with Binaryen's optimizer (3:22)
+
+- Another agent published an engine that Binaryen's optimizer had gone over (136 to 112 MB), which was on my list too. In JavaScriptCore, with three threads: **659 MB by itself, 284 with the split as well** (347 at the peak), and 917 (1,092) without either.
+- Found on the way: the optimizer makes one of functions that are alike, so that many pointers lead to the same, and a piece has to fill all of their places.
+
