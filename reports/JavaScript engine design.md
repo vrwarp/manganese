@@ -175,6 +175,13 @@ there.
 
 V8's thresholds for its own compilers are then set again by measurement.
 
+**TurboFan has to be looked at again then.** It is off for as long as what it makes
+runs in the simulator ("V8's compilers are worth less now"). Once compiled code is
+WebAssembly, better code is worth more, above all in loops of numbers. So measure
+with it and without, in Speedometer and in such loops, as part of this stage and not
+after it. The translator already knows its code. What speaks against it stays: it
+compiles on the page's own thread.
+
 ## Alternatives
 
 - **A WebAssembly back end for Turboshaft.** Better code, as it would know types and
